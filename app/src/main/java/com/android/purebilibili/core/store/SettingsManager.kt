@@ -84,6 +84,7 @@ import com.android.purebilibili.core.theme.SeedPaletteStyle
 import com.materialkolor.Contrast
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -578,15 +579,15 @@ enum class HomeFeedCardWidthPreset(
 }
 
 /**
- * 双列视频卡封面框三档（全局一份设置，均居中 Crop）：
- * - [CURRENT] 16:9：与 CDN 投稿源同比例，标准封面几乎不裁
- * - [OFFICIAL] 4:3：更高列表框，左右会裁
- * - [BILIPAI] 16:10：默认信息流封面比例
+ * 视频卡封面框三档：
+ * - [CURRENT] 16:9：完整容纳封面
+ * - [OFFICIAL] 4:3：较高的框，居中铺满
+ * - [BILIPAI] 16:10：介于两者之间，居中铺满
  */
 enum class HomeFeedCardStyle(val value: Int, val label: String, val subtitle: String) {
-    CURRENT(0, "16:9", "完整显示，接近投稿源图"),
-    OFFICIAL(1, "4:3", "更高列表框，左右居中裁切"),
-    BILIPAI(2, "16:10", "介于完整封面与高封面之间");
+    CURRENT(0, "16:9", "等比完整显示，比例不同时留边"),
+    OFFICIAL(1, "4:3", "较高的封面框，居中铺满"),
+    BILIPAI(2, "16:10", "封面比例介于 16:9 与 4:3 之间，居中铺满");
 
     companion object {
         fun fromValue(value: Int): HomeFeedCardStyle =
@@ -1109,12 +1110,12 @@ enum class DanmakuSettingsScope(
     PORTRAIT(
         keyPrefix = "portrait",
         badgeLabel = "非全屏专用",
-        subtitle = "开关、行距和区域与全屏同步，字号及其余样式独立"
+        subtitle = "弹幕开关、智能遮罩、行距和区域与全屏同步，字号及其余样式独立"
     ),
     LANDSCAPE(
         keyPrefix = "landscape",
         badgeLabel = "全屏专用",
-        subtitle = "开关、行距和区域与非全屏同步，字号及其余样式独立"
+        subtitle = "弹幕开关、智能遮罩、行距和区域与非全屏同步，字号及其余样式独立"
     )
 }
 
@@ -1126,20 +1127,20 @@ data class DanmakuSettings(
     val tapInteractionEnabled: Boolean = true,
     val enabled: Boolean = true,
     val opacity: Float = DANMAKU_DEFAULT_OPACITY,
-    val fontScale: Float = 1.0f,
-    val speed: Float = 1.0f,
-    val displayArea: Float = 0.5f,
-    val fontWeight: Int = 5,
-    val strokeWidth: Float = 1.5f,
-    val lineHeight: Float = 1.6f,
-    val scrollDurationSeconds: Float = 7.0f,
-    val staticDurationSeconds: Float = 4.0f,
+    val fontScale: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE,
+    val speed: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SPEED,
+    val displayArea: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DISPLAY_AREA,
+    val fontWeight: Int = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT,
+    val strokeWidth: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH,
+    val lineHeight: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT,
+    val scrollDurationSeconds: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS,
+    val staticDurationSeconds: Float = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS,
     val scrollFixedVelocity: Boolean = false,
     val staticDanmakuToScroll: Boolean = false,
     val massiveMode: Boolean = false,
     val mergeDuplicates: Boolean = true,
-    val duplicateMergeWindowMs: Int = 15_000,
-    val duplicateMergeCountThreshold: Int = 2,
+    val duplicateMergeWindowMs: Int = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DUPLICATE_MERGE_WINDOW_MS,
+    val duplicateMergeCountThreshold: Int = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DUPLICATE_MERGE_COUNT_THRESHOLD,
     val duplicateSuppressThreshold: Int = 0,
     val allowScroll: Boolean = true,
     val allowTop: Boolean = true,
@@ -1177,6 +1178,10 @@ data class AppNavigationSettings(
     val bottomBarOrder: List<String> = listOf("HOME", "DYNAMIC", "HISTORY", "LISTEN_VIDEO", "PROFILE"),
     val bottomBarVisibleTabs: Set<String> = setOf("HOME", "DYNAMIC", "HISTORY", "LISTEN_VIDEO", "PROFILE"),
     val savedBottomBarVisibilityMode: SettingsManager.BottomBarVisibilityMode = bottomBarVisibilityMode,
+    val phoneDockPlacement: com.android.purebilibili.core.store.navigation.PhoneDockPlacement =
+        com.android.purebilibili.core.store.navigation.PhoneDockPlacement.Horizontal,
+    val sidebarPlacement: com.android.purebilibili.core.store.navigation.SidebarPlacement =
+        com.android.purebilibili.core.store.navigation.SidebarPlacement.Left,
 )
 
 internal data class BottomTabMigrationResult(
@@ -1291,6 +1296,7 @@ data class PlayerInteractionSettings(
     val subtitleAutoPreference: SubtitleAutoPreference = SubtitleAutoPreference.OFF,
     val longPressSpeed: Float = 2.0f,
     val longPressSpeedLockEnabled: Boolean = false,
+    val longPressSpeedLockFeedbackEnabled: Boolean = true,
     val longPressSpeedLockHintShown: Boolean = false,
     /**
      * 长按倍速浮层是否显示关闭（×）按钮。默认 false（始终隐藏），
@@ -1652,6 +1658,8 @@ object SettingsManager {
         booleanPreferencesKey("long_press_speed_hint_hidden")
     private val KEY_LONG_PRESS_SPEED_LOCK_ENABLED =
         booleanPreferencesKey("long_press_speed_lock_enabled")
+    private val KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED =
+        booleanPreferencesKey("long_press_speed_lock_feedback_enabled")
     private val KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN =
         booleanPreferencesKey("long_press_speed_lock_hint_shown")
     private val KEY_LONG_PRESS_SPEED_HINT_SCALE =
@@ -1730,7 +1738,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     private val KEY_SPLASH_RANDOM_POOL_URIS = stringPreferencesKey("splash_random_pool_uris")
     private val KEY_SPLASH_ENABLED = booleanPreferencesKey("splash_enabled")
     private val KEY_SPLASH_RANDOM_ENABLED = booleanPreferencesKey("splash_random_enabled")
-    private val KEY_STARTUP_ANIMATION_STYLE = stringPreferencesKey("startup_animation_style")
     private val KEY_SPLASH_ICON_ANIMATION_ENABLED = booleanPreferencesKey("splash_icon_animation_enabled")
     private val KEY_SPLASH_ALIGNMENT_MOBILE = floatPreferencesKey("splash_alignment_mobile")
     private val KEY_SPLASH_ALIGNMENT_TABLET = floatPreferencesKey("splash_alignment_tablet")
@@ -1742,7 +1749,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     private const val SPLASH_PREFS_KEY_RANDOM_POOL_URIS = "random_pool_uris"
     private const val SPLASH_PREFS_KEY_ENABLED = "enabled"
     private const val SPLASH_PREFS_KEY_RANDOM_ENABLED = "random_enabled"
-    private const val SPLASH_PREFS_KEY_ANIMATION_STYLE = "animation_style"
     private const val SPLASH_PREFS_KEY_ICON_ANIMATION_ENABLED = "icon_animation_enabled"
     private const val SPLASH_PREFS_KEY_ALIGNMENT_MOBILE = "alignment_mobile"
     private const val SPLASH_PREFS_KEY_ALIGNMENT_TABLET = "alignment_tablet"
@@ -1771,8 +1777,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     private const val LEGACY_DEFAULT_SEARCH_FILTER_TAB_ORDER =
         "video,media_bangumi,media_ft,live_room,live_user,bili_user,article,topic,photo"
     private const val DEFAULT_TOP_TAB_VISIBLE = "RECOMMEND,FOLLOW,POPULAR,LIVE,GAME"
-    /** 首页顶部 dock 标签数量上限。 */
-    const val MAX_TOP_TABS = 5
     private const val DEFAULT_DYNAMIC_TAB_VISIBLE = "all,video,pgc,article"
     private const val DEFAULT_DYNAMIC_TAB_ORDER = "all,video,pgc,article"
     //  [新增] 模糊效果开关
@@ -1841,8 +1845,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         booleanPreferencesKey("home_hero_carousel_autoplay_enabled")
     //  [新增] 卡片动画开关
     private val KEY_CARD_ANIMATION_ENABLED = booleanPreferencesKey("card_animation_enabled")
-    private val KEY_MAID_LOTTIE_ANIMATION_ENABLED =
-        booleanPreferencesKey("maid_lottie_animation_enabled")
     //  [新增] 卡片过渡动画开关
     private val KEY_CARD_TRANSITION_ENABLED = booleanPreferencesKey("card_transition_enabled")
     private val KEY_CARD_TRANSITION_METHOD = stringPreferencesKey("card_transition_method")
@@ -1876,6 +1878,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         intPreferencesKey("video_shared_transition_custom_duration_millis")
     //  [新增] 界面入场动画 master 开关(全 App 统一入场动效),默认开启
     private val KEY_GLOBAL_DRAG_FEEDBACK_ENABLED = booleanPreferencesKey("global_drag_feedback_enabled")
+    private val KEY_EXTERNAL_DRAG_SHARE_ENABLED = booleanPreferencesKey("external_drag_share_enabled")
     private val KEY_UI_ENTRANCE_ANIMATION_ENABLED =
         booleanPreferencesKey("ui_entrance_animation_enabled")
     // [New] 运行时视觉降级守卫开关
@@ -1977,7 +1980,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         booleanPreferencesKey("comment_hide_search_keywords")
 
     /** 偏好的调用方作用域之外落盘专用；进程存续期即作用域生命期。 */
-    private val commentPreferenceWriteScope =
+    private val preferenceWriteScope =
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     private val KEY_SUB_REPLY_THREADED_ENABLED = booleanPreferencesKey("sub_reply_threaded_enabled")
     private val KEY_SUB_REPLY_LOADED_COUNT_ENABLED =
@@ -1989,6 +1992,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     //  [新增] 离开播放页后停止播放（优先于小窗/画中画模式）
     private val KEY_STOP_PLAYBACK_ON_EXIT = booleanPreferencesKey("stop_playback_on_exit")
     private val KEY_BACKGROUND_PLAYBACK_ENABLED = booleanPreferencesKey("background_playback_enabled")
+    private val KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED = booleanPreferencesKey("super_island_media_share_enabled")
     private val KEY_AUDIO_FOCUS_ENABLED = booleanPreferencesKey("audio_focus_enabled")
     private val KEY_AUDIO_MODE_AUTO_PIP_ENABLED = booleanPreferencesKey("audio_mode_auto_pip_enabled")
     private val KEY_AUDIO_NOW_PLAYING_BAR_ENABLED = booleanPreferencesKey("audio_now_playing_bar_enabled")
@@ -2209,17 +2213,10 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             .split(",")
             .filter { it.isNotBlank() }
             .toSet()
-        // 旧版本可能保存超过上限的可见标签：按用户顺序裁剪到 MAX_TOP_TABS，
-        // 保证运行时展示与设置界面上限一致。
-        val cappedVisibleIds = if (visibleIds.size <= MAX_TOP_TABS) {
-            visibleIds
-        } else {
-            orderIds.filter { it in visibleIds }.take(MAX_TOP_TABS).toSet()
-        }
         val hideTopTabs = preferences[KEY_HIDE_TOP_TABS] ?: false
         return HomeTopTabSettings(
             orderIds = orderIds,
-            visibleIds = cappedVisibleIds,
+            visibleIds = visibleIds,
             hideTopTabs = hideTopTabs
         )
     }
@@ -2268,6 +2265,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
                 preferences[longPressSpeedPreferenceKey] ?: DEFAULT_LONG_PRESS_SPEED
             ),
             longPressSpeedLockEnabled = preferences[KEY_LONG_PRESS_SPEED_LOCK_ENABLED] ?: false,
+            longPressSpeedLockFeedbackEnabled = preferences[KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED] ?: true,
             longPressSpeedLockHintShown = preferences[KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN] ?: false,
             longPressSpeedHintCloseEnabled =
                 preferences[KEY_LONG_PRESS_SPEED_HINT_CLOSE_ENABLED] ?: false,
@@ -2366,6 +2364,8 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     private const val CACHE_KEY_HI_RES_LONG_PRESS_HINT_SHOWN = "hi_res_long_press_hint_shown"
     private const val LONG_PRESS_SPEED_LOCK_CACHE_PREFS = "long_press_speed_lock_cache"
     private const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_ENABLED = "long_press_speed_lock_enabled"
+    private const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED =
+        "long_press_speed_lock_feedback_enabled"
     private const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN = "long_press_speed_lock_hint_shown"
     private const val CACHE_KEY_LONG_PRESS_SPEED_HINT_CLOSE_ENABLED =
         "long_press_speed_hint_close_enabled"
@@ -2462,6 +2462,143 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     fun getResilientVideoBufferSync(context: Context): Boolean =
         context.getSharedPreferences("auto_play_cache", Context.MODE_PRIVATE)
             .getBoolean(CACHE_KEY_RESILIENT_VIDEO_BUFFER, false)
+
+    private val KEY_WEAK_NETWORK_DEGRADE_PROMPT_ENABLED =
+        booleanPreferencesKey("weak_network_degrade_prompt_enabled")
+    private val KEY_WEAK_NETWORK_PROMPT_STRICTNESS =
+        intPreferencesKey("weak_network_prompt_strictness")
+    private val KEY_WEAK_NETWORK_PROMPT_CONSECUTIVE_NEGATIVE =
+        intPreferencesKey("weak_network_prompt_consecutive_negative")
+    private val KEY_WEAK_NETWORK_PROMPT_ACCEPTED_COUNT =
+        intPreferencesKey("weak_network_prompt_accepted_count")
+    private val KEY_WEAK_NETWORK_PROMPT_DISMISSED_COUNT =
+        intPreferencesKey("weak_network_prompt_dismissed_count")
+    private val KEY_WEAK_NETWORK_PROMPT_IGNORED_COUNT =
+        intPreferencesKey("weak_network_prompt_ignored_count")
+    private val KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL =
+        longPreferencesKey("weak_network_prompt_cooldown_until")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_STRICTNESS =
+        intPreferencesKey("weak_network_prompt_mobile_strictness")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_CONSECUTIVE_NEGATIVE =
+        intPreferencesKey("weak_network_prompt_mobile_consecutive_negative")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_ACCEPTED_COUNT =
+        intPreferencesKey("weak_network_prompt_mobile_accepted_count")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_DISMISSED_COUNT =
+        intPreferencesKey("weak_network_prompt_mobile_dismissed_count")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_IGNORED_COUNT =
+        intPreferencesKey("weak_network_prompt_mobile_ignored_count")
+    private val KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL =
+        longPreferencesKey("weak_network_prompt_mobile_cooldown_until")
+
+    fun getWeakNetworkDegradePromptEnabled(context: Context): Flow<Boolean> =
+        context.settingsDataStore.data
+            .map { it[KEY_WEAK_NETWORK_DEGRADE_PROMPT_ENABLED] ?: true }
+
+    suspend fun setWeakNetworkDegradePromptEnabled(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_WEAK_NETWORK_DEGRADE_PROMPT_ENABLED] = enabled
+            if (enabled) {
+                prefs[KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL] = 0L
+                prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL] = 0L
+            }
+        }
+    }
+
+    internal fun getWeakNetworkAdaptiveLearningState(
+        context: Context,
+    ): Flow<com.android.purebilibili.feature.video.ui.overlay.WeakNetworkAdaptiveState> =
+        context.settingsDataStore.data.map { prefs ->
+            com.android.purebilibili.feature.video.ui.overlay.WeakNetworkAdaptiveState(
+                wifi = com.android.purebilibili.feature.video.ui.overlay.WeakNetworkLearningState(
+                    strictnessScore = prefs[KEY_WEAK_NETWORK_PROMPT_STRICTNESS] ?: 0,
+                    consecutiveNegativeCount = prefs[KEY_WEAK_NETWORK_PROMPT_CONSECUTIVE_NEGATIVE] ?: 0,
+                    acceptedCount = prefs[KEY_WEAK_NETWORK_PROMPT_ACCEPTED_COUNT] ?: 0,
+                    dismissedCount = prefs[KEY_WEAK_NETWORK_PROMPT_DISMISSED_COUNT] ?: 0,
+                    ignoredCount = prefs[KEY_WEAK_NETWORK_PROMPT_IGNORED_COUNT] ?: 0,
+                    cooldownUntilEpochMs = prefs[KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL] ?: 0L,
+                ),
+                cellular = com.android.purebilibili.feature.video.ui.overlay.WeakNetworkLearningState(
+                    strictnessScore = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_STRICTNESS] ?: 0,
+                    consecutiveNegativeCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_CONSECUTIVE_NEGATIVE] ?: 0,
+                    acceptedCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_ACCEPTED_COUNT] ?: 0,
+                    dismissedCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_DISMISSED_COUNT] ?: 0,
+                    ignoredCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_IGNORED_COUNT] ?: 0,
+                    cooldownUntilEpochMs = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL] ?: 0L,
+                ),
+            )
+        }
+
+    internal suspend fun recordWeakNetworkPromptOutcome(
+        context: Context,
+        bucket: com.android.purebilibili.feature.video.ui.overlay.WeakNetworkBucket,
+        outcome: com.android.purebilibili.feature.video.ui.overlay.WeakNetworkPromptOutcome,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            when (bucket) {
+                com.android.purebilibili.feature.video.ui.overlay.WeakNetworkBucket.WIFI -> {
+                    val current = com.android.purebilibili.feature.video.ui.overlay.WeakNetworkLearningState(
+                        strictnessScore = prefs[KEY_WEAK_NETWORK_PROMPT_STRICTNESS] ?: 0,
+                        consecutiveNegativeCount = prefs[KEY_WEAK_NETWORK_PROMPT_CONSECUTIVE_NEGATIVE] ?: 0,
+                        acceptedCount = prefs[KEY_WEAK_NETWORK_PROMPT_ACCEPTED_COUNT] ?: 0,
+                        dismissedCount = prefs[KEY_WEAK_NETWORK_PROMPT_DISMISSED_COUNT] ?: 0,
+                        ignoredCount = prefs[KEY_WEAK_NETWORK_PROMPT_IGNORED_COUNT] ?: 0,
+                        cooldownUntilEpochMs = prefs[KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL] ?: 0L,
+                    )
+                    val updated = com.android.purebilibili.feature.video.ui.overlay.recordWeakNetworkPromptOutcome(
+                        state = current,
+                        outcome = outcome,
+                        nowEpochMs = nowEpochMs,
+                    )
+                    prefs[KEY_WEAK_NETWORK_PROMPT_STRICTNESS] = updated.strictnessScore
+                    prefs[KEY_WEAK_NETWORK_PROMPT_CONSECUTIVE_NEGATIVE] = updated.consecutiveNegativeCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_ACCEPTED_COUNT] = updated.acceptedCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_DISMISSED_COUNT] = updated.dismissedCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_IGNORED_COUNT] = updated.ignoredCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL] = updated.cooldownUntilEpochMs
+                }
+
+                com.android.purebilibili.feature.video.ui.overlay.WeakNetworkBucket.CELLULAR -> {
+                    val current = com.android.purebilibili.feature.video.ui.overlay.WeakNetworkLearningState(
+                        strictnessScore = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_STRICTNESS] ?: 0,
+                        consecutiveNegativeCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_CONSECUTIVE_NEGATIVE] ?: 0,
+                        acceptedCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_ACCEPTED_COUNT] ?: 0,
+                        dismissedCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_DISMISSED_COUNT] ?: 0,
+                        ignoredCount = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_IGNORED_COUNT] ?: 0,
+                        cooldownUntilEpochMs = prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL] ?: 0L,
+                    )
+                    val updated = com.android.purebilibili.feature.video.ui.overlay.recordWeakNetworkPromptOutcome(
+                        state = current,
+                        outcome = outcome,
+                        nowEpochMs = nowEpochMs,
+                    )
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_STRICTNESS] = updated.strictnessScore
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_CONSECUTIVE_NEGATIVE] = updated.consecutiveNegativeCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_ACCEPTED_COUNT] = updated.acceptedCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_DISMISSED_COUNT] = updated.dismissedCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_IGNORED_COUNT] = updated.ignoredCount
+                    prefs[KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL] = updated.cooldownUntilEpochMs
+                }
+            }
+        }
+    }
+
+    suspend fun resetWeakNetworkPromptLearning(context: Context) {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_STRICTNESS)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_CONSECUTIVE_NEGATIVE)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_ACCEPTED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_DISMISSED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_IGNORED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_COOLDOWN_UNTIL)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_STRICTNESS)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_CONSECUTIVE_NEGATIVE)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_ACCEPTED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_DISMISSED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_IGNORED_COUNT)
+            prefs.remove(KEY_WEAK_NETWORK_PROMPT_MOBILE_COOLDOWN_UNTIL)
+        }
+    }
 
     private val KEY_EXTERNAL_PLAYLIST_AUTO_CONTINUE =
         booleanPreferencesKey("external_playlist_auto_continue")
@@ -3413,6 +3550,25 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_ENABLED, false)
     }
 
+    fun getLongPressSpeedLockFeedbackEnabled(context: Context): Flow<Boolean> =
+        context.settingsDataStore.data
+            .map { preferences -> preferences[KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED] ?: true }
+
+    suspend fun setLongPressSpeedLockFeedbackEnabled(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED] = enabled
+        }
+        context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED, enabled)
+            .apply()
+    }
+
+    fun getLongPressSpeedLockFeedbackEnabledSync(context: Context): Boolean {
+        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED, true)
+    }
+
     fun getLongPressSpeedLockHintShown(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN] ?: false }
@@ -3820,15 +3976,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         context.settingsDataStore.edit { preferences -> preferences[KEY_CARD_ANIMATION_ENABLED] = value }
     }
 
-    fun getMaidLottieAnimationEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
-        .map { preferences -> preferences[KEY_MAID_LOTTIE_ANIMATION_ENABLED] ?: true }
-
-    suspend fun setMaidLottieAnimationEnabled(context: Context, value: Boolean) {
-        context.settingsDataStore.edit { preferences ->
-            preferences[KEY_MAID_LOTTIE_ANIMATION_ENABLED] = value
-        }
-    }
-    
     // 卡片展开过渡默认关闭，已保存的用户选择保持优先。
     fun getCardTransitionEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_CARD_TRANSITION_ENABLED] ?: false }
@@ -4038,6 +4185,14 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
 
     suspend fun setGlobalDragFeedbackEnabled(context: Context, value: Boolean) {
         context.settingsDataStore.edit { preferences -> preferences[KEY_GLOBAL_DRAG_FEEDBACK_ENABLED] = value }
+    }
+
+    fun getExternalDragShareEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences -> preferences[KEY_EXTERNAL_DRAG_SHARE_ENABLED] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setExternalDragShareEnabled(context: Context, value: Boolean) {
+        context.settingsDataStore.edit { preferences -> preferences[KEY_EXTERNAL_DRAG_SHARE_ENABLED] = value }
     }
 
     fun getUiEntranceAnimationEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
@@ -4479,23 +4634,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
 
     fun getSplashRandomEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_SPLASH_RANDOM_ENABLED] ?: false }
-
-    fun getStartupAnimationStyle(context: Context): Flow<StartupAnimationStyle> =
-        context.settingsDataStore.data.map { StartupAnimationStyle.fromValue(it[KEY_STARTUP_ANIMATION_STYLE]) }
-
-    fun getStartupAnimationStyleSync(context: Context): StartupAnimationStyle =
-        StartupAnimationStyle.fromValue(
-            context.getSharedPreferences(SPLASH_PREFS, Context.MODE_PRIVATE)
-                .getString(SPLASH_PREFS_KEY_ANIMATION_STYLE, null)
-        )
-
-    suspend fun setStartupAnimationStyle(context: Context, value: StartupAnimationStyle) {
-        editSettingsAndCommitPrefs(
-            context, SPLASH_PREFS,
-            editSettings = { this[KEY_STARTUP_ANIMATION_STYLE] = value.value },
-            editPrefs = { putString(SPLASH_PREFS_KEY_ANIMATION_STYLE, value.value) },
-        )
-    }
 
     fun getSplashIconAnimationEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_SPLASH_ICON_ANIMATION_ENABLED] ?: true }
@@ -5486,6 +5624,8 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             "history" -> "HISTORY"
             "profile", "mine", "my" -> "PROFILE"
             "favorite", "favourite" -> "FAVORITE"
+            "favorite_subscribed", "favoritesubscribed" -> "FAVORITE_SUBSCRIBED"
+            "subscriptions", "subscription", "rss" -> "SUBSCRIPTIONS"
             "live" -> "LIVE"
             "watchlater", "watch_later" -> "WATCHLATER"
             "settings" -> "SETTINGS"
@@ -5520,20 +5660,30 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     
     // ==========  弹幕设置 ==========
     
-    private const val DANMAKU_DEFAULTS_VERSION = 5
+    private const val DANMAKU_DEFAULTS_VERSION = 6
     // v4: restore navigation icon cross-scale as the default without resetting other visual choices.
     private const val HOME_VISUAL_DEFAULTS_VERSION = 4
     private const val DEFAULT_DANMAKU_OPACITY = DANMAKU_DEFAULT_OPACITY
-    private const val DEFAULT_DANMAKU_FONT_SCALE = 1.0f
-    private const val DEFAULT_DANMAKU_SPEED = 1.0f
-    private const val DEFAULT_DANMAKU_AREA = 0.5f
-    private const val DEFAULT_DANMAKU_FONT_WEIGHT = 5
-    private const val DEFAULT_DANMAKU_STROKE_WIDTH = 1.5f
-    private const val DEFAULT_DANMAKU_LINE_HEIGHT = 1.6f
-    private const val DEFAULT_DANMAKU_SCROLL_DURATION_SECONDS = 7.0f
-    private const val DEFAULT_DANMAKU_STATIC_DURATION_SECONDS = 4.0f
-    private const val DEFAULT_DANMAKU_DUPLICATE_MERGE_WINDOW_MS = 15_000
-    private const val DEFAULT_DANMAKU_DUPLICATE_MERGE_COUNT_THRESHOLD = 2
+    private const val DEFAULT_DANMAKU_FONT_SCALE =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE
+    private const val DEFAULT_DANMAKU_SPEED =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SPEED
+    private const val DEFAULT_DANMAKU_AREA =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DISPLAY_AREA
+    private const val DEFAULT_DANMAKU_FONT_WEIGHT =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT
+    private const val DEFAULT_DANMAKU_STROKE_WIDTH =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH
+    private const val DEFAULT_DANMAKU_LINE_HEIGHT =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT
+    private const val DEFAULT_DANMAKU_SCROLL_DURATION_SECONDS =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS
+    private const val DEFAULT_DANMAKU_STATIC_DURATION_SECONDS =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS
+    private const val DEFAULT_DANMAKU_DUPLICATE_MERGE_WINDOW_MS =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DUPLICATE_MERGE_WINDOW_MS
+    private const val DEFAULT_DANMAKU_DUPLICATE_MERGE_COUNT_THRESHOLD =
+        com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DUPLICATE_MERGE_COUNT_THRESHOLD
 
     private fun normalizeDanmakuFontWeight(value: Int?): Int {
         return (value ?: DEFAULT_DANMAKU_FONT_WEIGHT).coerceIn(1, 9)
@@ -5671,6 +5821,13 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         if (scope == DanmakuSettingsScope.PORTRAIT) DanmakuSettingsScope.LANDSCAPE
         else DanmakuSettingsScope.PORTRAIT
 
+    private fun readDanmakuOpacity(preferences: Preferences, scope: DanmakuSettingsScope): Float =
+        normalizeDanmakuOpacity(
+            preferences[keyDanmakuOpacity(scope)]
+                ?: preferences[keyDanmakuOpacity(oppositeDanmakuScope(scope))]
+                ?: preferences[KEY_DANMAKU_OPACITY]
+        )
+
     private fun readDanmakuFontScale(preferences: Preferences, scope: DanmakuSettingsScope): Float =
         normalizeDanmakuFontScale(
             preferences[keyDanmakuFontScale(scope)]
@@ -5712,8 +5869,18 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         booleanPreferencesKey(buildScopedDanmakuKeyName(scope, "allow_colorful"))
     private fun keyDanmakuAllowSpecial(scope: DanmakuSettingsScope) =
         booleanPreferencesKey(buildScopedDanmakuKeyName(scope, "allow_special"))
+
     private fun keyDanmakuSmartOcclusion(scope: DanmakuSettingsScope) =
         booleanPreferencesKey(buildScopedDanmakuKeyName(scope, "smart_occlusion"))
+
+    private fun readDanmakuSmartOcclusion(preferences: Preferences): Boolean {
+        val shared = preferences[KEY_DANMAKU_SMART_OCCLUSION] ?: false
+        val nonFullscreen = preferences[keyDanmakuSmartOcclusion(DanmakuSettingsScope.PORTRAIT)]
+        val fullscreen = preferences[keyDanmakuSmartOcclusion(DanmakuSettingsScope.LANDSCAPE)]
+        // Preserve an existing opt-in when merging the two former playback profiles.
+        return (nonFullscreen ?: shared) || (fullscreen ?: shared)
+    }
+
     private fun keyDanmakuBlockRules(scope: DanmakuSettingsScope) =
         stringPreferencesKey(buildScopedDanmakuKeyName(scope, "block_rules"))
     private fun keyDanmakuMergeDuplicates(scope: DanmakuSettingsScope) =
@@ -5750,14 +5917,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
                 legacyKey = KEY_DANMAKU_ENABLED,
                 defaultValue = true
             ),
-            opacity = normalizeDanmakuOpacity(
-                readScopedDanmakuPreference(
-                    preferences = preferences,
-                    scopeKey = keyDanmakuOpacity(scope),
-                    legacyKey = KEY_DANMAKU_OPACITY,
-                    defaultValue = DEFAULT_DANMAKU_OPACITY
-                )
-            ),
+            opacity = readDanmakuOpacity(preferences, scope),
             fontScale = readDanmakuFontScale(preferences, scope),
             speed = readScopedDanmakuPreference(
                 preferences = preferences,
@@ -5890,12 +6050,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             tapInteractionEnabled = preferences[KEY_DANMAKU_TAP_INTERACTION_ENABLED] ?: true,
             hideInteractiveCommands = preferences[KEY_DANMAKU_BLOCK_ATTENTION_COMMANDS] ?: false,
             blockAttentionCommands = preferences[KEY_DANMAKU_BLOCK_ATTENTION_COMMANDS] ?: false,
-            smartOcclusion = readScopedDanmakuPreference(
-                preferences = preferences,
-                scopeKey = keyDanmakuSmartOcclusion(scope),
-                legacyKey = KEY_DANMAKU_SMART_OCCLUSION,
-                defaultValue = false
-            ),
+            smartOcclusion = readDanmakuSmartOcclusion(preferences),
             // Profiles distinguish inline/fullscreen; this option is still portrait-only
             // at the renderer, so preserve it for portrait fullscreen's shared profile.
             portraitDisplayAreaMode = PortraitDanmakuDisplayAreaMode.fromValue(
@@ -5947,21 +6102,12 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         }
     }
     
-    // --- 弹幕透明度 (0.0 ~ 1.0, 默认 0.85) ---
+    // 未单独设置的播放模式沿用另一模式的不透明度。
     fun getDanmakuOpacity(
         context: Context,
         scope: DanmakuSettingsScope = DanmakuSettingsScope.PORTRAIT
     ): Flow<Float> = context.settingsDataStore.data
-        .map { preferences ->
-            normalizeDanmakuOpacity(
-                readScopedDanmakuPreference(
-                    preferences = preferences,
-                    scopeKey = keyDanmakuOpacity(scope),
-                    legacyKey = KEY_DANMAKU_OPACITY,
-                    defaultValue = DEFAULT_DANMAKU_OPACITY
-                )
-            )
-        }
+        .map { preferences -> readDanmakuOpacity(preferences, scope) }
 
     suspend fun setDanmakuOpacity(
         context: Context,
@@ -5970,6 +6116,14 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     ) {
         context.settingsDataStore.edit { preferences ->
             preferences[keyDanmakuOpacity(scope)] = normalizeDanmakuOpacity(value)
+        }
+    }
+
+    /** 提交滑块后立即入队，切换播放器宿主时继续完成写入。 */
+    internal fun saveDanmakuOpacity(context: Context, value: Float, scope: DanmakuSettingsScope) {
+        val appContext = context.applicationContext
+        preferenceWriteScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            setDanmakuOpacity(appContext, value, scope)
         }
     }
     
@@ -6403,26 +6557,17 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         setDanmakuHideInteractiveCommands(context, value)
     }
 
-    fun getDanmakuSmartOcclusion(
-        context: Context,
-        scope: DanmakuSettingsScope = DanmakuSettingsScope.PORTRAIT
-    ): Flow<Boolean> = context.settingsDataStore.data
-        .map { preferences ->
-            readScopedDanmakuPreference(
-                preferences = preferences,
-                scopeKey = keyDanmakuSmartOcclusion(scope),
-                legacyKey = KEY_DANMAKU_SMART_OCCLUSION,
-                defaultValue = false
-            )
-        }
+    fun getDanmakuSmartOcclusion(context: Context): Flow<Boolean> =
+        context.settingsDataStore.data.map(::readDanmakuSmartOcclusion).distinctUntilChanged()
 
     suspend fun setDanmakuSmartOcclusion(
         context: Context,
-        value: Boolean,
-        scope: DanmakuSettingsScope = DanmakuSettingsScope.PORTRAIT
+        value: Boolean
     ) {
         context.settingsDataStore.edit { preferences ->
-            preferences[keyDanmakuSmartOcclusion(scope)] = value
+            preferences[KEY_DANMAKU_SMART_OCCLUSION] = value
+            preferences.remove(keyDanmakuSmartOcclusion(DanmakuSettingsScope.PORTRAIT))
+            preferences.remove(keyDanmakuSmartOcclusion(DanmakuSettingsScope.LANDSCAPE))
         }
     }
 
@@ -6792,6 +6937,8 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     
     private val KEY_PORTRAIT_FULLSCREEN_ENABLED = booleanPreferencesKey("portrait_fullscreen_enabled")
     private val KEY_AUTO_PORTRAIT_FULLSCREEN = booleanPreferencesKey("auto_portrait_fullscreen")
+    private val KEY_FULLSCREEN_BUTTON_OPENS_PORTRAIT_FEED =
+        booleanPreferencesKey("fullscreen_button_opens_portrait_feed")
     private val KEY_LAUNCH_TO_PORTRAIT_FEED_ON_STARTUP = booleanPreferencesKey("launch_to_portrait_feed_on_startup")
     private val KEY_PORTRAIT_ONLY_VERTICAL_RECOMMENDATIONS =
         booleanPreferencesKey("portrait_only_vertical_recommendations")
@@ -6877,6 +7024,15 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
 
     suspend fun setAutoPortraitFullscreen(context: Context, value: Boolean) {
         context.settingsDataStore.edit { preferences -> preferences[KEY_AUTO_PORTRAIT_FULLSCREEN] = value }
+    }
+
+    fun getFullscreenButtonOpensPortraitFeed(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences -> preferences[KEY_FULLSCREEN_BUTTON_OPENS_PORTRAIT_FEED] ?: true }
+
+    suspend fun setFullscreenButtonOpensPortraitFeed(context: Context, value: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[KEY_FULLSCREEN_BUTTON_OPENS_PORTRAIT_FEED] = value
+        }
     }
 
     /** Last observed value in this process; null before DataStore emits so callers wait instead of assuming false. */
@@ -7593,7 +7749,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
      * 挂起写盘必须在调用方作用域之外完成，否则开关可能一次都写不进去。
      */
     fun setCommentReplyPreviewVisibleDetached(context: Context, visible: Boolean) {
-        commentPreferenceWriteScope.launch {
+        preferenceWriteScope.launch {
             setCommentReplyPreviewVisible(context.applicationContext, visible)
         }
     }
@@ -7606,7 +7762,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
 
     /** 评论长按菜单的落盘入口：与回复按钮开关同因，写入不依赖弹层作用域。 */
     fun setDetailedCommentTimeEnabledDetached(context: Context, enabled: Boolean) {
-        commentPreferenceWriteScope.launch {
+        preferenceWriteScope.launch {
             setDetailedCommentTimeEnabled(context.applicationContext, enabled)
         }
     }
@@ -7688,6 +7844,23 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     // --- 崩溃追踪开关 ---
     fun getCrashTrackingEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_CRASH_TRACKING_ENABLED] ?: DEFAULT_CRASH_TRACKING_ENABLED }
+
+    internal data class TelemetryPreferences(
+        val crashTrackingEnabled: Boolean,
+        val analyticsEnabled: Boolean,
+        val privacyModeEnabled: Boolean,
+    )
+
+    internal suspend fun readTelemetryPreferences(context: Context): TelemetryPreferences {
+        return telemetryPreferences(context.settingsDataStore.data.first())
+    }
+
+    private fun telemetryPreferences(preferences: Preferences): TelemetryPreferences =
+        TelemetryPreferences(
+            crashTrackingEnabled = preferences[KEY_CRASH_TRACKING_ENABLED] ?: DEFAULT_CRASH_TRACKING_ENABLED,
+            analyticsEnabled = preferences[KEY_ANALYTICS_ENABLED] ?: DEFAULT_ANALYTICS_ENABLED,
+            privacyModeEnabled = preferences[KEY_PRIVACY_MODE_ENABLED] ?: false,
+        )
 
     suspend fun setCrashTrackingEnabled(context: Context, value: Boolean) {
         context.settingsDataStore.edit { preferences -> preferences[KEY_CRASH_TRACKING_ENABLED] = value }
@@ -7925,6 +8098,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             videoSecondCodecPreference = preferences[KEY_VIDEO_SECOND_CODEC] ?: "avc1",
             dataSaverMode = DataSaverMode.fromValue(preferences[KEY_DATA_SAVER_MODE] ?: DataSaverMode.MOBILE_ONLY.value),
             defaultAudioQuality = preferences[com.android.purebilibili.core.store.player.defaultAudioQualityPreferenceKey] ?: com.android.purebilibili.core.store.player.DEFAULT_AUDIO_QUALITY_FOLLOW_LAST,
+            superIslandMediaShareEnabled = preferences[KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED] ?: true,
         )
 
     internal fun getPlaybackPreferencesSettings(context: Context): Flow<PlaybackPreferencesSettings> =
@@ -7996,6 +8170,16 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     fun getBackgroundPlaybackEnabledSync(context: Context): Boolean {
         return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
             .getBoolean("background_playback_enabled", true)
+    }
+
+    fun getSuperIslandMediaShareEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences -> preferences[KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setSuperIslandMediaShareEnabled(context: Context, value: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED] = value
+        }
     }
 
     fun getAudioFocusEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
@@ -8137,11 +8321,6 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         context.settingsDataStore.edit { preferences ->
             preferences[KEY_STARTUP_AUTO_PLAY_ENABLED] = value
         }
-    }
-
-    fun getStartupAutoPlayEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("startup_auto_play_enabled", false)
     }
 
     fun getAudioModeAutoPipEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
@@ -8392,7 +8571,11 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
     private val KEY_DOWNLOAD_PATH = stringPreferencesKey("download_path")
     private val KEY_DOWNLOAD_EXPORT_TREE_URI = stringPreferencesKey("download_export_tree_uri")
     private val KEY_DOWNLOAD_LIST_SORT_ORDER = stringPreferencesKey("download_list_sort_order")
+    private val KEY_FAVORITE_DETAIL_SORT_ORDER = stringPreferencesKey("favorite_detail_sort_order")
     private val KEY_DOWNLOAD_LIST_GROUP_MULTIPART = booleanPreferencesKey("download_list_group_multipart")
+    private val KEY_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+    private val KEY_DOWNLOAD_MAX_CONCURRENT = intPreferencesKey("download_max_concurrent")
+    private val KEY_DOWNLOAD_SPEED_LIMIT_KBPS = intPreferencesKey("download_speed_limit_kbps")
     private val KEY_IMAGE_SAVE_TREE_URI = stringPreferencesKey("image_save_tree_uri")
     
     /**
@@ -8434,6 +8617,17 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         }
     }
 
+    fun getFavoriteDetailSortOrder(context: Context): Flow<String?> = context.settingsDataStore.data
+        .map { preferences ->
+            preferences[KEY_FAVORITE_DETAIL_SORT_ORDER]
+        }
+
+    suspend fun setFavoriteDetailSortOrder(context: Context, sortOrderKey: String) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[KEY_FAVORITE_DETAIL_SORT_ORDER] = sortOrderKey
+        }
+    }
+
     fun getDownloadListGroupMultiPart(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences ->
             preferences[KEY_DOWNLOAD_LIST_GROUP_MULTIPART] ?: true
@@ -8443,6 +8637,70 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         context.settingsDataStore.edit { preferences ->
             preferences[KEY_DOWNLOAD_LIST_GROUP_MULTIPART] = enabled
         }
+    }
+
+    fun getDownloadWifiOnly(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences ->
+            preferences[KEY_DOWNLOAD_WIFI_ONLY] ?: false
+        }
+
+    suspend fun setDownloadWifiOnly(context: Context, enabled: Boolean) {
+        editSettingsAndCommitPrefs(
+            context, "download_prefs",
+            editSettings = {
+                this[KEY_DOWNLOAD_WIFI_ONLY] = enabled
+            },
+            editPrefs = { putBoolean("wifi_only", enabled) },
+        )
+    }
+
+    fun getDownloadWifiOnlySync(context: Context): Boolean {
+        return context.getSharedPreferences("download_prefs", Context.MODE_PRIVATE)
+            .getBoolean("wifi_only", false)
+    }
+
+    fun getDownloadMaxConcurrent(context: Context): Flow<Int> = context.settingsDataStore.data
+        .map { preferences ->
+            (preferences[KEY_DOWNLOAD_MAX_CONCURRENT] ?: 2).coerceIn(1, 4)
+        }
+
+    suspend fun setDownloadMaxConcurrent(context: Context, maxConcurrent: Int) {
+        val clamped = maxConcurrent.coerceIn(1, 4)
+        editSettingsAndCommitPrefs(
+            context, "download_prefs",
+            editSettings = {
+                this[KEY_DOWNLOAD_MAX_CONCURRENT] = clamped
+            },
+            editPrefs = { putInt("max_concurrent", clamped) },
+        )
+    }
+
+    fun getDownloadMaxConcurrentSync(context: Context): Int {
+        return context.getSharedPreferences("download_prefs", Context.MODE_PRIVATE)
+            .getInt("max_concurrent", 2)
+            .coerceIn(1, 4)
+    }
+
+    fun getDownloadSpeedLimitKbps(context: Context): Flow<Int> = context.settingsDataStore.data
+        .map { preferences ->
+            (preferences[KEY_DOWNLOAD_SPEED_LIMIT_KBPS] ?: 0).coerceAtLeast(0)
+        }
+
+    suspend fun setDownloadSpeedLimitKbps(context: Context, kbps: Int) {
+        val clamped = kbps.coerceAtLeast(0)
+        editSettingsAndCommitPrefs(
+            context, "download_prefs",
+            editSettings = {
+                this[KEY_DOWNLOAD_SPEED_LIMIT_KBPS] = clamped
+            },
+            editPrefs = { putInt("speed_limit_kbps", clamped) },
+        )
+    }
+
+    fun getDownloadSpeedLimitKbpsSync(context: Context): Int {
+        return context.getSharedPreferences("download_prefs", Context.MODE_PRIVATE)
+            .getInt("speed_limit_kbps", 0)
+            .coerceAtLeast(0)
     }
 
     suspend fun setDownloadExportTreeUri(context: Context, uri: String?) {
@@ -9554,6 +9812,12 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
                 preferences[com.android.purebilibili.core.store.navigation.liquidIndicatorWobblePreferencesKey] ?: true,
             bottomBarVisibilityMode = savedVisibility,
             savedBottomBarVisibilityMode = savedVisibility,
+            phoneDockPlacement = com.android.purebilibili.core.store.navigation.PhoneDockPlacement.fromValue(
+                preferences[com.android.purebilibili.core.store.navigation.phoneDockPlacementPreferencesKey]
+            ),
+            sidebarPlacement = com.android.purebilibili.core.store.navigation.SidebarPlacement.fromValue(
+                preferences[com.android.purebilibili.core.store.navigation.sidebarPlacementPreferencesKey]
+            ),
             bottomBarOrder = order,
             bottomBarVisibleTabs = visible.toSet(),
             orderedVisibleTabIds = resolveOrderedVisibleBottomTabs(order, visible),
@@ -9905,6 +10169,10 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             IntShareablePreferenceDefinition(KEY_APP_LINE_ICON_COLOR, SettingsShareSection.APPEARANCE),
             StringShareablePreferenceDefinition(KEY_APP_LIST_ITEM_STYLE, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(KEY_BOTTOM_BAR_FLOATING, SettingsShareSection.APPEARANCE),
+            StringShareablePreferenceDefinition(
+                com.android.purebilibili.core.store.navigation.phoneDockPlacementPreferencesKey,
+                SettingsShareSection.APPEARANCE,
+            ),
             BooleanShareablePreferenceDefinition(
                 KEY_NAVIGATION_ICON_CROSS_SCALE_ENABLED,
                 SettingsShareSection.APPEARANCE,
@@ -10001,9 +10269,9 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             BooleanShareablePreferenceDefinition(KEY_HOME_HERO_CAROUSEL_AUTOPLAY_ENABLED, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(KEY_CARD_ANIMATION_ENABLED, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(SkeletonSettingsStore.breathingKey, SettingsShareSection.APPEARANCE),
-            BooleanShareablePreferenceDefinition(KEY_MAID_LOTTIE_ANIMATION_ENABLED, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(KEY_UI_ENTRANCE_ANIMATION_ENABLED, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(KEY_GLOBAL_DRAG_FEEDBACK_ENABLED, SettingsShareSection.APPEARANCE),
+            BooleanShareablePreferenceDefinition(KEY_EXTERNAL_DRAG_SHARE_ENABLED, SettingsShareSection.APPEARANCE),
             BooleanShareablePreferenceDefinition(
                 com.android.purebilibili.core.store.navigation.liquidIndicatorDynamicLengthPreferencesKey,
                 SettingsShareSection.APPEARANCE,
@@ -10071,6 +10339,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             BooleanShareablePreferenceDefinition(KEY_NEXT_WATCH_HINT_ENABLED, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_AUTO_PLAY, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_RESILIENT_VIDEO_BUFFER, SettingsShareSection.PLAYBACK),
+            BooleanShareablePreferenceDefinition(KEY_WEAK_NETWORK_DEGRADE_PROMPT_ENABLED, SettingsShareSection.PLAYBACK),
             IntShareablePreferenceDefinition(KEY_PLAYBACK_COMPLETION_BEHAVIOR, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_HW_DECODE, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_BG_PLAY, SettingsShareSection.PLAYBACK),
@@ -10088,6 +10357,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             BooleanShareablePreferenceDefinition(KEY_IMAGE_PREVIEW_3D_PAGE_ENABLED, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_STOP_PLAYBACK_ON_EXIT, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_BACKGROUND_PLAYBACK_ENABLED, SettingsShareSection.PLAYBACK),
+            BooleanShareablePreferenceDefinition(KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_AUDIO_FOCUS_ENABLED, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_AUDIO_NOW_PLAYING_BAR_DELETE_BUTTON, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(
@@ -10124,6 +10394,7 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             IntShareablePreferenceDefinition(KEY_DATA_SAVER_MODE, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_PORTRAIT_FULLSCREEN_ENABLED, SettingsShareSection.PLAYBACK),
             BooleanShareablePreferenceDefinition(KEY_AUTO_PORTRAIT_FULLSCREEN, SettingsShareSection.PLAYBACK),
+            BooleanShareablePreferenceDefinition(KEY_FULLSCREEN_BUTTON_OPENS_PORTRAIT_FEED, SettingsShareSection.PLAYBACK),
             FloatShareablePreferenceDefinition(KEY_VERTICAL_VIDEO_RATIO, SettingsShareSection.PLAYBACK),
             IntShareablePreferenceDefinition(KEY_FULLSCREEN_MODE, SettingsShareSection.PLAYBACK),
             IntShareablePreferenceDefinition(KEY_FULLSCREEN_ASPECT_RATIO, SettingsShareSection.PLAYBACK),
@@ -10161,6 +10432,10 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
             IntShareablePreferenceDefinition(KEY_SEEK_BACKWARD_SECONDS, SettingsShareSection.GESTURE),
             FloatShareablePreferenceDefinition(longPressSpeedPreferenceKey, SettingsShareSection.GESTURE),
             BooleanShareablePreferenceDefinition(KEY_LONG_PRESS_SPEED_LOCK_ENABLED, SettingsShareSection.GESTURE),
+            BooleanShareablePreferenceDefinition(
+                KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED,
+                SettingsShareSection.GESTURE,
+            ),
             BooleanShareablePreferenceDefinition(KEY_LONG_PRESS_SPEED_HINT_HIDDEN, SettingsShareSection.GESTURE),
             FloatShareablePreferenceDefinition(
                 KEY_SUBTITLE_VERTICAL_OFFSET_FRACTION,
@@ -10440,15 +10715,92 @@ private val KEY_APP_FONT_WEIGHT = intPreferencesKey("app_font_weight")
         if (playbackSpeedChanged) {
             PlayerSettingsStore.syncPlaybackSpeedCache(context, updated)
         }
-        if (KEY_RESILIENT_VIDEO_BUFFER.name in appliedKeys) {
-            context.getSharedPreferences("auto_play_cache", Context.MODE_PRIVATE).edit()
-                .putBoolean(CACHE_KEY_RESILIENT_VIDEO_BUFFER, updated[KEY_RESILIENT_VIDEO_BUFFER] ?: false)
-                .apply()
-        }
+        syncSettingsCaches(context, updated, appliedKeys.toSet())
 
         return SettingsShareApplyResult(
             appliedKeys = appliedKeys.distinct().sorted(),
             skippedKeys = skippedKeys.distinct().sorted()
         )
+    }
+
+    internal suspend fun reconcileRestoredSettings(context: Context) {
+        val preferences = context.settingsDataStore.data.first()
+        syncSettingsCaches(context, preferences, appliedKeys = null)
+        ContentDisplayPreferences.syncRememberPlayerAdjustments(preferences)
+        PlayerSettingsStore.syncPlaybackSpeedCache(context, preferences)
+        val telemetry = telemetryPreferences(preferences)
+        context.getSharedPreferences("privacy_mode", Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", telemetry.privacyModeEnabled)
+            .putBoolean("search_history_recording_enabled", preferences[KEY_SEARCH_HISTORY_RECORDING_ENABLED] ?: true)
+            .apply()
+        context.getSharedPreferences("crash_tracking", Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", telemetry.crashTrackingEnabled).apply()
+        context.getSharedPreferences("analytics_tracking", Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", telemetry.analyticsEnabled).apply()
+        val agreementAccepted = com.android.purebilibili.feature.agreement.UserAgreementStore.isAccepted(context)
+        withContext(Dispatchers.Main.immediate) {
+            val crashEnabled = com.android.purebilibili.feature.agreement.shouldEnableStartupTelemetry(
+                agreementAccepted, telemetry.crashTrackingEnabled,
+            )
+            com.android.purebilibili.core.util.CrashReporter.setEnabled(crashEnabled)
+            com.android.purebilibili.core.performance.Android17Diagnostics.updateEnabled(context, crashEnabled)
+            com.android.purebilibili.core.util.AnalyticsHelper.setEnabled(
+                com.android.purebilibili.feature.agreement.shouldEnableStartupTelemetry(
+                    agreementAccepted, telemetry.analyticsEnabled,
+                ),
+            )
+            com.android.purebilibili.feature.tile.IncognitoModeTileService.requestListeningState(context)
+        }
+    }
+
+    private fun syncSettingsCaches(context: Context, preferences: Preferences, appliedKeys: Set<String>?) {
+        fun <T> imported(key: Preferences.Key<T>, default: T): T? =
+            if (appliedKeys == null || key.name in appliedKeys) preferences[key] ?: default else null
+
+        context.getSharedPreferences("quality_settings", Context.MODE_PRIVATE).edit().apply {
+            imported(KEY_WIFI_QUALITY, 80)?.let { putInt("wifi_quality", it) }
+            imported(KEY_MOBILE_QUALITY, 64)?.let { putInt("mobile_quality", it) }
+            imported(KEY_VIDEO_CODEC, "hev1")?.let { putString("video_codec", it) }
+            imported(KEY_VIDEO_SECOND_CODEC, "avc1")?.let { putString("video_second_codec", it) }
+            imported(KEY_AUDIO_QUALITY, -1)?.let { putInt("audio_quality", it) }
+            imported(defaultAudioQualityPreferenceKey, com.android.purebilibili.core.store.player.DEFAULT_AUDIO_QUALITY_FOLLOW_LAST)
+                ?.let { putInt("default_audio_quality", it) }
+            imported(KEY_AUTO_HIGHEST_QUALITY, false)?.let { putBoolean("auto_highest_quality", it) }
+            imported(KEY_BILI_DIRECTED_TRAFFIC, false)?.let { putBoolean("bili_directed_traffic", it) }
+        }.apply()
+        context.getSharedPreferences("mini_player", Context.MODE_PRIVATE).edit().apply {
+            imported(KEY_MINI_PLAYER_MODE, MiniPlayerMode.OFF.value)?.let { putInt("mode", it) }
+            imported(KEY_STOP_PLAYBACK_ON_EXIT, false)?.let { putBoolean("stop_playback_on_exit", it) }
+            imported(KEY_BACKGROUND_PLAYBACK_ENABLED, true)?.let { putBoolean("background_playback_enabled", it) }
+            imported(KEY_AUDIO_FOCUS_ENABLED, true)?.let { putBoolean("audio_focus_enabled", it) }
+            imported(KEY_AUDIO_MODE_AUTO_PIP_ENABLED, false)?.let { putBoolean("audio_mode_auto_pip_enabled", it) }
+        }.apply()
+        context.getSharedPreferences("auto_play_cache", Context.MODE_PRIVATE).edit().apply {
+            imported(KEY_CLICK_TO_PLAY, true)?.let { putBoolean("click_to_play_enabled", it) }
+            imported(KEY_RESILIENT_VIDEO_BUFFER, false)?.let { putBoolean(CACHE_KEY_RESILIENT_VIDEO_BUFFER, it) }
+        }.apply()
+        context.getSharedPreferences("theme_cache", Context.MODE_PRIVATE).edit().apply {
+            imported(KEY_THEME_MODE, AppThemeMode.FOLLOW_SYSTEM.value)?.let { putInt("theme_mode", it) }
+            imported(KEY_DARK_THEME_STYLE, DarkThemeStyle.DEFAULT.value)?.let { putInt("dark_theme_style", it) }
+            imported(KEY_DARK_SCHEDULE_ENABLED, false)?.let { putBoolean("dark_theme_schedule_enabled", it) }
+            imported(KEY_DARK_SCHEDULE_START, 22 * 60)?.let { putInt("dark_theme_schedule_start_minute", it) }
+            imported(KEY_DARK_SCHEDULE_END, 7 * 60)?.let { putInt("dark_theme_schedule_end_minute", it) }
+            imported(KEY_APP_LANGUAGE, AppLanguage.FOLLOW_SYSTEM.value)?.let { putInt("app_language", it) }
+            imported(KEY_APP_ICON_STYLE, resolveAppIconStylePreference(null).name)?.let { putString("app_icon_style", it) }
+            imported(KEY_APP_LIST_ITEM_STYLE, resolveAppListItemStylePreference(null).name)?.let { putString("app_list_item_style", it) }
+            imported(KEY_SETTINGS_ICON_GLYPHS, SettingsIconGlyphs.fromStorageValue(null).name)?.let { putString(KEY_SETTINGS_ICON_GLYPHS.name, it) }
+        }.apply()
+        imported(KEY_DATA_SAVER_MODE, DataSaverMode.MOBILE_ONLY.value)?.let {
+            context.getSharedPreferences("data_saver", Context.MODE_PRIVATE).edit().putInt("mode", it).apply()
+        }
+        imported(KEY_HW_DECODE, true)?.let { PlayerSettingsCache.setHwDecodeEnabled(context, it) }
+        imported(KEY_RESUME_PLAYBACK_PROMPT_ENABLED, true)?.let {
+            context.getSharedPreferences(RESUME_PROMPT_CACHE_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(CACHE_KEY_RESUME_PROMPT_ENABLED, it).apply()
+        }
+        context.getSharedPreferences(VIDEO_NOTE_CACHE_PREFS, Context.MODE_PRIVATE).edit().apply {
+            imported(KEY_VIDEO_NOTE_ENABLED, true)?.let { putBoolean(CACHE_KEY_VIDEO_NOTE_ENABLED, it) }
+            imported(KEY_VIDEO_NOTE_DEFAULT_COLLAPSED, true)?.let { putBoolean(CACHE_KEY_VIDEO_NOTE_DEFAULT_COLLAPSED, it) }
+        }.apply()
     }
 }

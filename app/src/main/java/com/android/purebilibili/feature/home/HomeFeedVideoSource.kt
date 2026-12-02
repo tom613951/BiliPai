@@ -1,12 +1,14 @@
 package com.android.purebilibili.feature.home
 
 import com.android.purebilibili.data.model.response.VideoItem
+import com.android.purebilibili.data.repository.HomeStartupFeedKey
 import com.android.purebilibili.data.repository.VideoRepository
 import com.android.purebilibili.plugin.sdk.FeedKind
 
 internal data class HomeFeedVideoResponse(
     val videos: List<VideoItem>,
     val notice: String? = null,
+    val startupFeedKey: HomeStartupFeedKey? = null,
 )
 
 /** 仅选择视频信息流接口，不持有页面状态、请求协程或账号缓存。 */
@@ -15,7 +17,6 @@ internal suspend fun loadHomeFeedVideos(
     popularSubCategory: PopularSubCategory,
     pageToFetch: Int,
     recommendRequestIndex: Int,
-    columns: Int,
     refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
     isLoadMore: Boolean,
     isManualRefresh: Boolean,
@@ -24,10 +25,9 @@ internal suspend fun loadHomeFeedVideos(
         return VideoRepository.getHomeFeed(
             idx = recommendRequestIndex,
             refreshCount = com.android.purebilibili.core.store.normalizeHomeRefreshCount(refreshCount),
-            columns = columns,
             flush = resolveHomeFeedFlush(isLoadMore, isManualRefresh),
             hdFeedIndex = pageToFetch - 1,
-        ).map { HomeFeedVideoResponse(it.videos, it.notice) }
+        ).map { HomeFeedVideoResponse(it.videos, it.notice, it.startupFeedKey) }
     }
     val videos = if (category == HomeCategory.POPULAR) {
         when (popularSubCategory) {

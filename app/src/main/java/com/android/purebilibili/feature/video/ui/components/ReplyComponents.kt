@@ -23,6 +23,7 @@ import coil3.request.crossfade
 import coil3.request.transformations
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import android.content.Intent
@@ -45,6 +46,8 @@ import androidx.compose.ui.layout.onSizeChanged
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyListState
@@ -89,6 +92,11 @@ import coil3.transform.Transformation
 import coil3.imageLoader
 //  已改用 AppContentColors.accent()
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.DataSaverState
+import com.android.purebilibili.core.ui.components.LocalContentImageSettings
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
+import com.android.purebilibili.core.util.withBiliImageQuality
+import com.android.purebilibili.core.store.ContentFilterRules
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.ui.LocalDetailedCommentTimeEnabled
 import com.android.purebilibili.core.theme.calculateContrastRatio
@@ -633,6 +641,7 @@ internal enum class ReplyActionSheetAction {
     SAVE,
     SHARE,
     REPLY,
+    AI_FEEDBACK,
     BLOCK_USER,
     REPORT,
     CHECK_FRAUD,
@@ -648,6 +657,7 @@ internal fun buildReplyActionSheetActions(
     canCopyUsername: Boolean = true,
     canQueryAuthorHistory: Boolean = false,
     canToggleReplyPreview: Boolean = false,
+    canMarkAi: Boolean = false,
 ): List<ReplyActionSheetAction> {
     return buildList {
         add(ReplyActionSheetAction.COPY_ALL)
@@ -665,6 +675,7 @@ internal fun buildReplyActionSheetActions(
             add(ReplyActionSheetAction.SHARE)
         }
         add(ReplyActionSheetAction.REPLY)
+        if (canMarkAi) add(ReplyActionSheetAction.AI_FEEDBACK)
         if (canBlockUser) {
             add(ReplyActionSheetAction.BLOCK_USER)
         }
@@ -680,9 +691,11 @@ internal fun buildReplyActionSheetActions(
     }
 }
 
+@Composable
 private fun resolveReplyActionSheetLabel(
     action: ReplyActionSheetAction,
-    topActionLabel: String?
+    topActionLabel: String?,
+    aiConfirmed: Boolean,
 ): String {
     return when (action) {
         ReplyActionSheetAction.COPY_ALL -> "复制全部"
@@ -694,6 +707,9 @@ private fun resolveReplyActionSheetLabel(
         ReplyActionSheetAction.SAVE -> "存图 / 分享图片"
         ReplyActionSheetAction.SHARE -> "分享评论"
         ReplyActionSheetAction.REPLY -> "回复"
+        ReplyActionSheetAction.AI_FEEDBACK -> stringResource(
+            if (aiConfirmed) R.string.ai_reply_feedback_remove else R.string.ai_reply_feedback_mark,
+        )
         ReplyActionSheetAction.BLOCK_USER -> "屏蔽用户"
         ReplyActionSheetAction.REPORT -> "举报"
         ReplyActionSheetAction.CHECK_FRAUD -> "检测评论状态"
@@ -1403,6 +1419,7 @@ fun ReplyItemView(
     // Null preserves the native MD3/Miuix layout and all other comment callers.
     avatarListState: LazyListState? = null,
     avatarItemKey: Any = item.rpid,
+    enableAiFeedback: Boolean = false,
     onAvatarClick: (String) -> Unit
 ) {
     val replyShareContext = com.android.purebilibili.feature.share.LocalReplyShareContext.current
@@ -1701,6 +1718,8 @@ fun ReplyItemView(
 
     if (showActionSheet) {
         val accountIdentity by TokenManager.accountIdentity.collectAsStateWithLifecycle()
+        val canMarkAi = enableAiFeedback && replyMemberMid > 0L &&
+            replyMemberMid != upMid && replyMemberMid != accountIdentity.mid
         ReplyActionSheet(
             source = actionSource,
             carriedPress = actionCarriedPress,
@@ -1736,6 +1755,13 @@ fun ReplyItemView(
             onBlockUser = {
                 confirmBlockUser = true
             },
+            onAiFeedback = if (canMarkAi) { confirmed ->
+                scope.launch {
+                    ContentFilterRules.setAiReplyAuthorConfirmed(context, replyMemberMid, confirmed)
+                    val message = if (confirmed) R.string.ai_reply_feedback_saved else R.string.ai_reply_feedback_removed
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            } else null,
             onReport = {
                 showReportDialog = true
             },
@@ -1846,8 +1872,9 @@ fun ReplyItemView(
             )
             .appCombinedClickable(
                 onClick = appActionWithFeedback {
-                    // 主列表空白可直接回复；详情正文不冒泡到回复输入框。
-                    if (onReplyClick != null && !hideSubPreview) {
+                    if (enableAiFeedback) {
+                        openButtonActions()
+                    } else if (onReplyClick != null && !hideSubPreview) {
                         onReplyClick()
                     } else if (openThreadFromRootClick) {
                         onSubClick(previewRoot, 0L)
@@ -2033,10 +2060,10 @@ fun ReplyItemView(
                         noteCvidStr = item.noteCvidStr,
                         prefix = contentPrefix,
                         onLongPress = openLongPressActions,
-                        onPlainTextClick = if (openThreadFromRootClick) {
-                            { onSubClick(previewRoot, 0L) }
-                        } else {
-                            null
+                        onPlainTextClick = when {
+                            enableAiFeedback -> appActionWithFeedback(openButtonActions)
+                            openThreadFromRootClick -> { { onSubClick(previewRoot, 0L) } }
+                            else -> null
                         }
                     )
 
@@ -2064,6 +2091,16 @@ fun ReplyItemView(
                     }
 
                     Spacer(modifier = Modifier.height(2.dp))
+
+                    if (item.aiBotFolded && filteredBodyExpanded && replyMemberMid > 0L) {
+                        AppTextButton(onClick = {
+                            scope.launch {
+                                ContentFilterRules.updateAiReplyAllowlist(context, addedMids = setOf(replyMemberMid))
+                            }
+                        }) {
+                            AppText(stringResource(R.string.ai_reply_filter_allow_user))
+                        }
+                    }
 
                     // Footer Actions；"隐藏回复"开启时收起回复快捷入口（长按菜单仍可回复）。
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3476,6 +3513,7 @@ internal fun ReplyActionSheet(
     onShare: () -> Unit = {},
     onReply: () -> Unit,
     onBlockUser: () -> Unit = {},
+    onAiFeedback: ((Boolean) -> Unit)? = null,
     onReport: () -> Unit,
     onCheckFraud: () -> Unit = {},
     source: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
@@ -3495,7 +3533,13 @@ internal fun ReplyActionSheet(
     val replyPreviewVisible by SettingsManager
         .getCommentReplyPreviewVisible(sheetContext)
         .collectAsStateWithLifecycle(initialValue = true)
+    val aiConfirmed = if (onAiFeedback != null) {
+        val rules by ContentFilterRules.current.collectAsStateWithLifecycle()
+        rules?.let { queryAuthorUid in it.aiReplyConfirmedMids }
+    } else null
+    val canMarkAi = aiConfirmed != null
     val actions = remember(
+        canMarkAi,
         canQueryAuthorHistory,
         canCheckFraud,
         canReport,
@@ -3514,6 +3558,7 @@ internal fun ReplyActionSheet(
             canCopyUsername = canCopyUsername,
             canQueryAuthorHistory = canQueryAuthorHistory,
             canToggleReplyPreview = canToggleReplyPreview,
+            canMarkAi = canMarkAi,
         )
     }
     val actionItems: @Composable () -> Unit = {
@@ -3525,7 +3570,7 @@ internal fun ReplyActionSheet(
                 } else if (action == ReplyActionSheetAction.TOGGLE_REPLY_PREVIEW) {
                     if (replyPreviewVisible) "隐藏回复按钮" else "显示回复按钮"
                 } else {
-                    resolveReplyActionSheetLabel(action, topActionLabel)
+                    resolveReplyActionSheetLabel(action, topActionLabel, aiConfirmed == true)
                 },
                 isDestructive = isReplyActionDestructive(action),
                 onClick = {
@@ -3562,6 +3607,7 @@ internal fun ReplyActionSheet(
                         ReplyActionSheetAction.SAVE -> onSave()
                         ReplyActionSheetAction.SHARE -> onShare()
                         ReplyActionSheetAction.REPLY -> onReply()
+                        ReplyActionSheetAction.AI_FEEDBACK -> onAiFeedback?.invoke(aiConfirmed != true)
                         ReplyActionSheetAction.BLOCK_USER -> onBlockUser()
                         ReplyActionSheetAction.REPORT -> onReport()
                         ReplyActionSheetAction.CHECK_FRAUD -> onCheckFraud()
@@ -3582,6 +3628,7 @@ internal fun ReplyActionSheet(
                 .fillMaxWidth()
                 // 保留原生面板和平板居中路径的导航栏避让。
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 12.dp)
         ) { actionItems() }
     }
@@ -3720,7 +3767,10 @@ private fun CommentPictureThumbnail(
     decodeSize: ImageDecodeSize,
 ) {
     val context = LocalContext.current
-    val request = remember(context, imageUrl, decodeSize) {
+    val dataSaver by remember(context) { DataSaverState.get(context).active }
+    val listQuality = LocalContentImageSettings.current.listQuality
+    val colorFilter = rememberContentImageDimFilter()
+    val request = remember(context, imageUrl, decodeSize, dataSaver, listQuality) {
         ImageRequest.Builder(context)
             .data(imageUrl)
             // Preserve the source cache key used by the preview's first-frame placeholder.
@@ -3729,10 +3779,12 @@ private fun CommentPictureThumbnail(
             .httpHeaders(COMMENT_BILIBILI_REFERER_HEADERS)
             .crossfade(false)
             .build()
+            .withBiliImageQuality(dataSaver, listQuality, targetWidthPx = decodeSize.widthPx)
     }
-    var retryAttempt by remember(imageUrl) { mutableIntStateOf(0) }
-    var loadError by remember(imageUrl) { mutableStateOf<Throwable?>(null) }
-    var hasLoadedImage by remember(imageUrl) { mutableStateOf(false) }
+    val requestData = request.data
+    var retryAttempt by remember(requestData) { mutableIntStateOf(0) }
+    var loadError by remember(requestData) { mutableStateOf<Throwable?>(null) }
+    var hasLoadedImage by remember(requestData) { mutableStateOf(false) }
     val previewImage = if (!hasLoadedImage) rememberImagePreviewSourceImage(imageUrl) else null
     if (previewImage != null) {
         // Wait until the overlay releases its painter, especially for animated drawables.
@@ -3742,6 +3794,7 @@ private fun CommentPictureThumbnail(
                 painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -3749,7 +3802,7 @@ private fun CommentPictureThumbnail(
     }
     val error = loadError
     if (error != null && retryAttempt < COMMENT_PICTURE_MAX_RETRIES) {
-        LaunchedEffect(imageUrl, retryAttempt, error) {
+        LaunchedEffect(requestData, retryAttempt, error) {
             if (retryAttempt == 0) {
                 Logger.w("CommentPictures", "缩略图加载失败，最多重试3次: $imageUrl", error)
             }
@@ -3761,7 +3814,7 @@ private fun CommentPictureThumbnail(
 
     // A failed painter does not reload an unchanged model. Replace only the image subtree;
     // disposing the thumbnail also cancels any pending retry through LaunchedEffect.
-    key(imageUrl, retryAttempt) {
+    key(requestData, retryAttempt) {
         AsyncImage(
             model = request,
             contentDescription = null,
@@ -3772,6 +3825,7 @@ private fun CommentPictureThumbnail(
                 loadError = null
             },
             contentScale = ContentScale.Crop,
+            colorFilter = colorFilter,
             modifier = Modifier.fillMaxSize(),
         )
     }

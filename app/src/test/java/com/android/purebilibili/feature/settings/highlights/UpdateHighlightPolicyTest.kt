@@ -173,6 +173,18 @@ class UpdateHighlightPolicyTest {
     }
 
     @Test
+    fun release626HighlightsExcludePinnedDonateAndUseDistinctSemanticIcons() {
+        val highlights = latestReleaseHighlights(626)
+        assertEquals(5, highlights.size)
+        assertTrue(highlights.all { it.introducedVersionCode == 626 })
+        assertTrue(highlights.none { it.action == UpdateHighlightAction.OPEN_DONATE })
+        assertEquals("一周年特别纪念版", resolveReleaseEditionLabel("0.10.7"))
+        val icons = highlights.map { it.icon }
+        assertTrue(icons.all { it != null })
+        assertEquals(highlights.size, icons.toSet().size)
+    }
+
+    @Test
     fun formatDisplayVersionNameStripsBuildVariantSuffix() {
         assertEquals("0.10.6", formatDisplayVersionName("0.10.6-debug"))
         assertEquals("0.10.6", formatDisplayVersionName("0.10.6-dev"))

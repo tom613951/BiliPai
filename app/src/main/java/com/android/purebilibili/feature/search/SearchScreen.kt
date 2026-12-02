@@ -1,6 +1,7 @@
 // 文件路径: feature/search/SearchScreen.kt
 package com.android.purebilibili.feature.search
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
@@ -1699,7 +1700,6 @@ fun SearchScreen(
                                     targetSearchType = targetSearchType,
                                     activeSearchType = state.searchType,
                                     searchSessionId = state.searchSessionId,
-                                    isPageVisible = { searchPagerState.currentPage == page },
                                     resultGridState = resultGridState,
                                     resultListState = resultListState,
                                     scrollToTopSearchType = scrollToTopSearchType,
@@ -2875,7 +2875,8 @@ fun SearchResultCard(
                 .clip(AppShapes.mediaCover())
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(coverUrl)
                     .crossfade(150)
@@ -3206,7 +3207,8 @@ internal fun BangumiSearchResultCard(
             verticalAlignment = Alignment.Top
         ) {
             // 封面
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(item.cover)
                     .crossfade(true)
@@ -3437,7 +3439,8 @@ internal fun LiveSearchResultCard(
         ) {
             // 封面
             Box {
-                AsyncImage(
+                PageAwareAsyncImage(
+                    dimInDarkTheme = item.cover.isNotBlank(),
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(item.cover.ifBlank { item.uface })
                         .crossfade(true)
@@ -3567,27 +3570,11 @@ internal fun SearchNativeMessageState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    animation: com.android.purebilibili.core.ui.MaidAnimation? = null,
-    isVisible: Boolean = true
+    primaryAction: Boolean = false
 ) {
-    com.android.purebilibili.core.ui.MaidStateViewport(
+    com.android.purebilibili.core.ui.ContentStateViewport(
         modifier = modifier.padding(24.dp)
     ) {
-        if (animation != null) {
-            var replayKey by remember(animation, title, message) { mutableIntStateOf(0) }
-            com.android.purebilibili.core.ui.BlueSnowMaidAnimation(
-                animation = animation,
-                isVisible = isVisible,
-                replayKey = replayKey,
-                modifier = Modifier
-                    .size(com.android.purebilibili.core.ui.maidStateIllustrationSize())
-                    .appActionClickable(
-                        role = androidx.compose.ui.semantics.Role.Button,
-                        onClickLabel = "重播蓝雪女仆动画"
-                    ) { replayKey++ }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-        }
         AppText(
             text = title,
             style = MaterialTheme.typography.titleMedium,
@@ -3603,7 +3590,7 @@ internal fun SearchNativeMessageState(
         }
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.height(16.dp))
-            if (animation == com.android.purebilibili.core.ui.MaidAnimation.RETRY) {
+            if (primaryAction) {
                 com.android.purebilibili.core.ui.components.AppButton(onClick = onAction) {
                     AppText(actionLabel)
                 }
@@ -3718,7 +3705,8 @@ internal fun TopicSearchResultCard(
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(cleaned.cover)
                     .crossfade(true)
@@ -3782,7 +3770,8 @@ internal fun PhotoSearchResultCard(
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(cleaned.cover)
                     .crossfade(true)
@@ -3900,7 +3889,8 @@ internal fun ArticleSearchResultCard(
                 horizontalCoverMaxWidthDp = com.android.purebilibili.feature.home.components.cards.WIDE_LIST_COVER_MAX_WIDTH_DP,
                 modifier = Modifier.fillMaxWidth(),
                 coverContent = {
-                    AsyncImage(
+                    PageAwareAsyncImage(
+                        dimInDarkTheme = true,
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(FormatUtils.buildSizedImageUrl(item.imageUrls.first(), width = 480, height = 320))
                             .crossfade(true)

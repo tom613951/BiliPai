@@ -6,6 +6,9 @@
     <string name="history_activity_stats">阅读与观看统计</string>
     <string name="mini_player_notification_channel">小窗播放</string>
     <string name="app_name">BiliPai</string>
+    <string name="navigation_dock_placement_title">导航栏位置</string>
+    <string name="navigation_dock_placement_summary">将导航栏放在底部、左侧或右侧，适用于手机和平板</string>
+    <string name="navigation_dock_placement_overrides_sidebar">左侧或右侧竖栏启用时，优先显示悬浮导航栏</string>
 
     <string name="common_back">返回</string>
     <string name="common_more">更多</string>
@@ -48,6 +51,8 @@
     <string name="common_retry">重试</string>
     <string name="common_delete">删除</string>
     <string name="common_clear">清空</string>
+    <string name="search_history_clear_title">清空搜索历史？</string>
+    <string name="search_history_clear_message">将删除全部搜索记录。</string>
     <string name="common_search">搜索</string>
     <string name="common_save">保存</string>
     <string name="common_cancel">取消</string>
@@ -58,6 +63,9 @@
     <string name="animation_effects_title">动效与反馈</string>
     <string name="icon_settings_title">应用图标</string>
     <string name="bottom_bar_management_title">导航设置</string>
+    <string name="home_top_tabs_enabled">已启用的标签</string>
+    <string name="home_top_tabs_compact_limit">可调整顶部标签的显示和顺序。窄窗口显示前 %1$d 个已启用的标签，其余标签会在宽窗口显示。</string>
+    <string name="home_top_tabs_wide_description">可启用所有可用标签并调整顺序。窗口放不下时，可左右滑动浏览。</string>
     <string name="permission_management_title">权限管理</string>
     <string name="plugins_center_title">插件中心 (Beta)</string>
     <string name="open_source_licenses_title">开源许可证</string>
@@ -107,6 +115,8 @@
     <string name="dynamic_detail_title">动态详情</string>
     <string name="dynamic_detail_load_failed">动态详情加载失败</string>
     <string name="bottom_nav_home">推荐</string>
+    <string name="vertical_dock_expand">展开导航栏</string>
+    <string name="vertical_dock_collapse">收起导航栏</string>
     <string name="bottom_nav_dynamic">动态</string>
     <string name="bottom_nav_story">刷视频</string>
     <string name="bottom_nav_history">历史</string>
@@ -117,6 +127,10 @@
     <string name="bottom_nav_profile_desc">个人中心</string>
     <string name="bottom_nav_favorite">收藏</string>
     <string name="bottom_nav_favorite_desc">收藏夹</string>
+    <string name="bottom_nav_favorite_subscribed">合集订阅</string>
+    <string name="bottom_nav_favorite_subscribed_desc">订阅合集与收藏夹</string>
+    <string name="bottom_nav_subscriptions">订阅</string>
+    <string name="bottom_nav_subscriptions_desc">订阅源</string>
     <string name="bottom_nav_live">直播</string>
     <string name="bottom_nav_watch_later">稍后看</string>
     <string name="bottom_nav_watch_later_desc">稍后再看</string>
@@ -375,8 +389,6 @@
     <string name="animation_haptic_summary">切换页面或完成操作时轻微振动</string>
     <string name="animation_tap_copy_summary">点按正文文字即可复制</string>
     <string name="animation_reduced_motion_notice">系统已开启「减弱动效」，入场动画已自动关闭。</string>
-    <string name="animation_section_maid">蓝雪女仆</string>
-    <string name="animation_maid_summary">关闭后隐藏女仆动画和静态图</string>
     <string name="animation_card_entrance_summary">打开首页时卡片依次淡入</string>
     <string name="animation_card_transition_summary">从来源卡片或按钮连续展开和返回</string>
     <string name="animation_card_removal_dissolve_title">卡片移除粒子消散</string>
@@ -448,7 +460,6 @@
     <string name="animation_title_drag_feedback">全局拖拽反馈</string>
     <string name="animation_title_haptic">触感反馈</string>
     <string name="animation_title_tap_copy">点按文字复制</string>
-    <string name="animation_title_maid">蓝雪女仆动画</string>
     <string name="animation_title_card_entrance">首页卡片淡入</string>
     <string name="animation_title_card_transition">一镜到底动画</string>
     <string name="animation_title_live_transition">用当前画面过渡</string>
@@ -522,6 +533,7 @@
     <string name="settings_build_source_local">本地构建</string>
     <string name="settings_build_fingerprint_unavailable">未读取</string>
     <string name="settings_download_folder_set">已设置导出目录</string>
+    <string name="settings_download_folder_permission_failed">无法保存导出目录授权，请选择可写入的目录</string>
     <string name="settings_image_folder_set">已设置图片保存目录</string>
     <string name="settings_update_checking">检查中…</string>
     <string name="settings_update_failed">检查失败</string>
@@ -818,9 +830,7 @@
     <string name="appearance_splash_no_visible">暂无可见壁纸，请先进入“选择开屏壁纸”加载列表</string>
     <string name="appearance_splash_remaining_count">还有 %1$d 张</string>
     <string name="appearance_splash_animation_title">开屏图标动画</string>
-    <string name="appearance_splash_animation_summary">关闭后不播放图标飞出或蓝雪女仆动画</string>
-    <string name="appearance_startup_animation_style_title">启动动画样式</string>
-    <string name="appearance_startup_animation_style_summary">蓝雪女仆与自定义启动壁纸可同时展示</string>
+    <string name="appearance_splash_animation_summary">关闭后不播放启动图标飞出动画</string>
     <string name="appearance_splash_choose_wallpaper">选择开屏壁纸</string>
     <string name="appearance_splash_wallpaper_set_summary">已设置壁纸，可从官方库或相册更换</string>
     <string name="appearance_splash_wallpaper_empty_summary">从官方壁纸库或相册选择</string>
@@ -828,8 +838,6 @@
     <string name="appearance_search_splash_random_title">随机开屏壁纸</string>
 
     <!-- Startup animation choices -->
-    <string name="appearance_startup_animation_icon_flyout">原图标飞出</string>
-    <string name="appearance_startup_animation_maid">蓝雪女仆</string>
 
     <!-- Home layout settings -->
     <string name="home_settings_section_list">首页与列表</string>
@@ -868,9 +876,9 @@
     <string name="home_settings_full_card_on">标题不截断，卡片高度可能不一致</string>
     <string name="home_settings_full_card_off">标题最多两行，其余信息不变</string>
     <string name="home_settings_card_ratio_title">卡片封面比例</string>
-    <string name="home_settings_card_ratio_current">完整显示，接近投稿源图</string>
-    <string name="home_settings_card_ratio_official">更高列表框，左右居中裁切</string>
-    <string name="home_settings_card_ratio_bilipai">介于完整封面与高封面之间</string>
+    <string name="home_settings_card_ratio_current">等比完整显示，比例不同时留边</string>
+    <string name="home_settings_card_ratio_official">较高的封面框，居中铺满</string>
+    <string name="home_settings_card_ratio_bilipai">介于 16:9 与 4:3 之间，居中铺满</string>
     <string name="home_settings_card_ratio_sync">（首页、搜索、相关推荐、历史、收藏和稍后再看等视频卡片同步）</string>
     <string name="home_settings_search_full_card_title">完整显示标题</string>
     <string name="home_settings_search_card_ratio_title">卡片封面比例</string>
@@ -1087,12 +1095,17 @@
     <string name="video_companion_title">大屏视频分栏</string>
     <string name="video_companion_summary">大屏下从各页面打开视频时保留来源页，可拖动调整宽度或切换单栏</string>
     <string name="ai_reply_filter_title">AI 挂机评论过滤</string>
-    <string name="ai_reply_filter_description">在本机识别疑似 AI 挂机账号。随内容过滤插件启停</string>
+    <string name="ai_reply_filter_description">在本机折叠疑似 AI 挂机评论，点击可展开</string>
     <string name="ai_reply_filter_on">已开启</string>
     <string name="ai_reply_filter_off">已关闭</string>
-    <string name="ai_reply_filter_hide">折叠疑似挂机账号的评论</string>
-    <string name="ai_reply_filter_allowlist">识别白名单 UID</string>
-    <string name="ai_reply_filter_allowlist_hint">每行一个 UID。白名单仅豁免 AI 挂机识别。</string>
+    <string name="ai_reply_filter_allowlist">AI 评论白名单</string>
+    <string name="ai_reply_filter_uid_label">每行一个 UID</string>
+    <string name="ai_reply_filter_allow_user">不再自动折叠此用户</string>
+    <string name="ai_reply_feedback_mark">标记为 AI 挂机账号</string>
+    <string name="ai_reply_feedback_remove">撤销 AI 挂机标记</string>
+    <string name="ai_reply_feedback_saved">已记住此账号的 AI 挂机标记</string>
+    <string name="ai_reply_feedback_removed">已撤销 AI 挂机标记</string>
+    <string name="ai_reply_filter_allowlist_hint">白名单仅豁免 AI 挂机识别。</string>
     <string name="ai_reply_filter_invalid_uid">请填写有效的正整数 UID</string>
     <string name="ai_reply_filter_save">保存</string>
     <string name="ai_reply_filter_expand">疑似 AI 挂机评论 · 点击展开</string>
@@ -1163,4 +1176,6 @@
     <string name="watchlater_bangumi_widget_tab_bangumi">今日追番</string>
     <string name="watchlater_bangumi_widget_refresh">刷新小组件</string>
     <string name="watchlater_bangumi_widget_loading">正在读取列表…</string>
+    <string name="playback_http3_notice">HTTP/3 已生效</string>
+    <string name="about_honeycomb_show_developer_details">显示开发者资料</string>
 </resources>

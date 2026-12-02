@@ -41,8 +41,6 @@ import com.android.purebilibili.core.lifecycle.BackgroundImageCacheBudget
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.network.WbiKeyManager
 import com.android.purebilibili.core.plugin.PluginManager
-import com.android.purebilibili.core.store.DEFAULT_ANALYTICS_ENABLED
-import com.android.purebilibili.core.store.DEFAULT_CRASH_TRACKING_ENABLED
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.store.allManagedAppIconLauncherAliases
@@ -57,7 +55,6 @@ import com.android.purebilibili.core.util.CrashReporter
 import com.android.purebilibili.core.util.LogCollector
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.feature.agreement.UserAgreementStore
-import com.android.purebilibili.feature.agreement.shouldEnableStartupTelemetry
 import com.android.purebilibili.feature.settings.applyAppLanguage
 import com.android.purebilibili.feature.settings.AppThemeMode
 import com.android.purebilibili.feature.settings.resolveThemeModePreference
@@ -291,23 +288,9 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
         LogCollector.init(this)
         com.android.purebilibili.core.performance.ProcessExitContextRecorder.initialize(this)
         CrashReporter.installGlobalExceptionHandler()
-        // Apply stored collection choices before startup work or the first screen can report.
-        val agreementAccepted = UserAgreementStore.isAccepted(this)
-        CrashReporter.prepare(
-            shouldEnableStartupTelemetry(
-                agreementAccepted = agreementAccepted,
-                preferenceEnabled = getSharedPreferences("crash_tracking", Context.MODE_PRIVATE)
-                    .getBoolean("enabled", DEFAULT_CRASH_TRACKING_ENABLED),
-            )
-        )
-        AnalyticsHelper.prepare(
-            this,
-            shouldEnableStartupTelemetry(
-                agreementAccepted = agreementAccepted,
-                preferenceEnabled = getSharedPreferences("analytics_tracking", Context.MODE_PRIVATE)
-                    .getBoolean("enabled", DEFAULT_ANALYTICS_ENABLED),
-            )
-        )
+        // 冷启动期间先关闭收集，等 DataStore 读取已恢复的隐私设置再启用。
+        CrashReporter.prepare(false)
+        AnalyticsHelper.prepare(this, false)
         StartupRecovery.beginLaunch(this)
         if (StartupRecovery.isRecoveryMode) {
             super.onCreate()
@@ -525,9 +508,6 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
                         isPrivacyModeEnabled = SettingsManager::isPrivacyModeEnabledSync,
                     ),
                 )
-                AppScope.ioScope.launch {
-                    NetworkModule.prewarmCoreHosts()
-                }
             }
             "token_manager_init" -> TokenManager.init(this)
             "wbi_key_restore" -> WbiKeyManager.restoreFromStorage(this)
@@ -567,15 +547,21 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
     private fun initTelemetryNow() {
         if (!UserAgreementStore.isAccepted(this)) return
         if (!telemetryInitialized.compareAndSet(false, true)) return
-        initCrashlytics()
-        val crashDiagnosticsEnabled = getSharedPreferences("crash_tracking", Context.MODE_PRIVATE)
-            .getBoolean("enabled", DEFAULT_CRASH_TRACKING_ENABLED)
-        com.android.purebilibili.core.performance.Android17Diagnostics.initialize(
-            this,
-            crashDiagnosticsEnabled
-        )
-        initAnalytics()
-        attachTelemetryListener()
+        AppScope.mainScope.launch {
+            val preferences = try {
+                SettingsManager.readTelemetryPreferences(this@PureApplication)
+            } catch (error: java.io.IOException) {
+                Logger.e("PureApplication", "Unable to read telemetry preferences", error)
+                return@launch
+            }
+            initCrashlytics(preferences)
+            com.android.purebilibili.core.performance.Android17Diagnostics.initialize(
+                this@PureApplication,
+                preferences.crashTrackingEnabled,
+            )
+            initAnalytics(preferences)
+            attachTelemetryListener()
+        }
     }
 
     fun onUserAgreementAccepted(
@@ -628,12 +614,19 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
 
     private fun requestDex2OatProfileInstallNow() {
         AppScope.ioScope.launch {
-            runCatching {
-                ProfileInstaller.writeProfile(this@PureApplication)
-            }.onSuccess {
-                Logger.d(PureApplicationRuntimeConfig.TAG, "📦 Requested ART profile installation for dex2oat")
-            }.onFailure { throwable ->
-                Logger.w(PureApplicationRuntimeConfig.TAG, "⚠️ ART profile installation request failed", throwable)
+            val previousPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+            try {
+                // 更新后首启解压转码大体积 Baseline Profile 时降低线程优先级，避免与 UI/RenderThread/JIT 抢核。
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                runCatching {
+                    ProfileInstaller.writeProfile(this@PureApplication)
+                }.onSuccess {
+                    Logger.d(PureApplicationRuntimeConfig.TAG, "📦 Requested ART profile installation for dex2oat")
+                }.onFailure { throwable ->
+                    Logger.w(PureApplicationRuntimeConfig.TAG, "⚠️ ART profile installation request failed", throwable)
+                }
+            } finally {
+                android.os.Process.setThreadPriority(previousPriority)
             }
         }
     }
@@ -648,11 +641,9 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
     }
     
     //  初始化 Firebase Crashlytics
-    private fun initCrashlytics() {
+    private fun initCrashlytics(preferences: SettingsManager.TelemetryPreferences) {
         try {
-            //  读取用户设置（默认开启）
-            val prefs = getSharedPreferences("crash_tracking", Context.MODE_PRIVATE)
-            val enabled = prefs.getBoolean("enabled", DEFAULT_CRASH_TRACKING_ENABLED)
+            val enabled = preferences.crashTrackingEnabled
             
             CrashReporter.setEnabled(enabled)
             CrashReporter.init(this)
@@ -662,7 +653,7 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
                 CrashReporter.syncUserContext(
                     mid = TokenManager.midCache,
                     isVip = TokenManager.isVipCache,
-                    privacyModeEnabled = SettingsManager.isPrivacyModeEnabledSync(this)
+                    privacyModeEnabled = preferences.privacyModeEnabled,
                 )
             }
             
@@ -673,11 +664,9 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
     }
     
     // � 初始化 Firebase Analytics
-    private fun initAnalytics() {
+    private fun initAnalytics(preferences: SettingsManager.TelemetryPreferences) {
         try {
-            //  读取用户设置（默认开启）
-            val prefs = getSharedPreferences("analytics_tracking", Context.MODE_PRIVATE)
-            val enabled = prefs.getBoolean("enabled", DEFAULT_ANALYTICS_ENABLED)
+            val enabled = preferences.analyticsEnabled
             
             //  根据用户设置启用/禁用 Analytics
             AnalyticsHelper.init(this, enabled)
@@ -686,7 +675,7 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
                 AnalyticsHelper.syncUserContext(
                     mid = TokenManager.midCache,
                     isVip = TokenManager.isVipCache,
-                    privacyModeEnabled = SettingsManager.isPrivacyModeEnabledSync(this)
+                    privacyModeEnabled = preferences.privacyModeEnabled,
                 )
                 // 记录应用打开事件
                 AnalyticsHelper.logAppOpen()
@@ -780,6 +769,7 @@ class PureApplication : Application(), SingletonImageLoader.Factory, ComponentCa
         com.android.purebilibili.feature.video.viewmodel.sharedVideoCommentCache.clear()
         com.android.purebilibili.feature.video.ui.components.clearReplyPreviewCache()
         com.android.purebilibili.feature.dynamic.components.DynamicEmoteCatalog.clear()
+        com.android.purebilibili.feature.audio.screen.trimMusicArtworkPaletteCacheForBackground()
         com.android.purebilibili.core.plugin.js.ExternalMediaLaunchStore.trimToSize(4)
     }
 

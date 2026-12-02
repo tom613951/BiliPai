@@ -54,6 +54,7 @@ import com.android.purebilibili.feature.video.playback.session.PlaybackPauseOwne
 import com.android.purebilibili.feature.video.playback.session.PendingPlaybackUserAction
 import com.android.purebilibili.feature.video.playback.session.PlaybackFirstFrameTracker
 import com.android.purebilibili.feature.video.playback.session.PlaybackUserActionTracker
+import com.android.purebilibili.feature.video.playback.session.schedulePlaybackRelease
 import com.android.purebilibili.feature.video.ui.overlay.PlaybackDebugInfo
 import com.android.purebilibili.feature.video.viewmodel.resolvePlaybackCompletionRepeatMode
 import kotlinx.coroutines.CoroutineScope
@@ -1108,6 +1109,11 @@ class VideoPlayerState(
     private suspend fun loadBitmap(context: Context, url: String): Bitmap? = null
 }
 
+private fun MiniPlayerManager.hasDetailPlayerOwner(player: ExoPlayer): Boolean =
+    isPlayerRetainedByPage(player) ||
+        (isPlayerManaged(player) &&
+            (isActive || com.android.purebilibili.feature.audio.player.AudioNowPlayingSession.active.value))
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun rememberVideoPlayerState(
@@ -1236,16 +1242,7 @@ fun rememberVideoPlayerState(
             // Pair retain/release on the same manager, even if its singleton is later replaced.
             miniPlayerManager.releasePlayerFromPage(player)
             holder.release()
-            val shouldKeepPlayer = miniPlayerManager.isPlayerRetainedByPage(player) ||
-                (
-                    miniPlayerManager.isPlayerManaged(player) &&
-                        (
-                            miniPlayerManager.isActive ||
-                                com.android.purebilibili.feature.audio.player.AudioNowPlayingSession.active.value
-                        )
-                )
-            
-            if (shouldKeepPlayer) {
+            if (miniPlayerManager.hasDetailPlayerOwner(player)) {
                 // Another page or the mini/audio session still owns this instance.
                 Logger.d("VideoPlayerState", "Keep player retained by another page or playback session")
             } else {
@@ -1257,17 +1254,20 @@ fun rememberVideoPlayerState(
                 // 仅当引用匹配时才清理，避免误清理新页面正在使用的 player
                 miniPlayerManager.clearExternalPlayerIfMatches(player)
                 
-                // 释放仍在播放器所属主线程执行；post 只退出当前 dispose 调用栈，
-                // 不代表下一帧或导航动画已经完成。
-                val playerToRelease = player
+                // 先停止退场实例的播放，再为下一页的绘制留出时间。
+                player.pause()
                 val appContext = context.applicationContext
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    com.android.purebilibili.core.util.Logger.d("VideoPlayerState", "⚡ 延迟释放播放器资源")
+                val windowView = context.findActivity()?.window?.decorView
+                schedulePlaybackRelease(windowView) {
+                    if (miniPlayerManager.hasDetailPlayerOwner(player)) return@schedulePlaybackRelease
                     com.android.purebilibili.core.ui.transition.VideoCardTransitionDiagnostics.measureWork(
                         "player_release",
-                    ) { playerToRelease.release() }
-                    val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    notificationManager.cancel(NOTIFICATION_ID)
+                    ) { player.release() }
+                    val currentPlayer = miniPlayerManager.player
+                    if (currentPlayer == null || currentPlayer === player) {
+                        val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        notificationManager.cancel(NOTIFICATION_ID)
+                    }
                 }
             }
             
@@ -1509,7 +1509,8 @@ fun rememberVideoPlayerState(
                     maxCdnSwitches = maxCdnSwitches,
                     isDecoderLikeFailure = isDecoderLikeFailure(
                         errorMessage = error.message,
-                        causeClassName = causeName
+                        causeClassName = causeName,
+                        errorCode = error.errorCode,
                     ),
                     isPremiumAudioFailure = isPremiumAudioFailure
                 )
@@ -1656,27 +1657,28 @@ fun rememberVideoPlayerState(
         }
     }
 
-    // 玻璃与原生路径共用：活跃会话提前绑定并允许暂停准备，入场只约束正式播放。
-    // 先绑定再开放准备许可，保证缓冲使用当前播放器。
-    SideEffect {
-        viewModel.setRelatedPublicationAllowed(relatedPublicationAllowed)
-    }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.setRelatedPublicationAllowed(true) }
-    }
-    DisposableEffect(viewModel, player, entryTransitionFinished, playbackSessionActive) {
+    // 先绑定当前播放器，再让活跃会话暂停准备媒体。
+    DisposableEffect(viewModel, player, playbackSessionActive) {
         if (playbackSessionActive) {
             viewModel.attachPlayer(player)
         }
         viewModel.setPlaybackPreparationAllowed(playbackSessionActive)
-        viewModel.setPlaybackStartAllowed(playbackSessionActive && entryTransitionFinished)
         if (!playbackSessionActive && !miniPlayerManager.isPlayerManaged(player)) {
             viewModel.cancelPendingVideoLoad()
         }
         onDispose { }
     }
+    SideEffect {
+        viewModel.setRelatedPublicationAllowed(relatedPublicationAllowed)
+        viewModel.setPlaybackStartAllowed(playbackSessionActive && entryTransitionFinished)
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.setRelatedPublicationAllowed(true) }
+    }
 
+    // 入场完成只放行已有的准备任务。切换媒体或重建播放器时才重新校正会话。
     LaunchedEffect(
+        viewModel,
         player,
         bvid,
         cid,
@@ -1684,9 +1686,6 @@ fun rememberVideoPlayerState(
         fallbackResumePositionMs,
         linkStartPositionMs,
         playbackSessionActive,
-        // A retained detail can recreate its player before the entry gate opens. Reconcile again
-        // after attachPlayer runs; otherwise the cached restore targets the released instance.
-        entryTransitionFinished,
     ) {
         if (!playbackSessionActive) {
             Logger.d("VideoPlayerState", "Back preview keeps UI only; skip playback session: request=$bvid/$cid")
@@ -1715,7 +1714,7 @@ fun rememberVideoPlayerState(
         }
         Logger.d(
             "VideoPlayerState",
-            "SUB_DBG attach player + decide restore/load: request=$bvid/$cid, reuse=$reuseFromMiniPlayerAtEntry, entryFinished=$entryTransitionFinished"
+            "SUB_DBG attach player + decide restore/load: request=$bvid/$cid, reuse=$reuseFromMiniPlayerAtEntry"
         )
 
         // 2️⃣ 尝试从缓存恢复 UI 状态 (仅当复用播放器时)
@@ -1750,7 +1749,7 @@ fun rememberVideoPlayerState(
         // loadVideo 内部会保留已恢复的 Success UI，只恢复健康 player，失效时才重新 prepare。
         Logger.w(
             "VideoReturnTrace",
-            "player state reconciles load: $bvid/$cid, cachedUiRestored=$restored, entryFinished=$entryTransitionFinished"
+            "player state reconciles load: $bvid/$cid, cachedUiRestored=$restored"
         )
         com.android.purebilibili.core.util.Logger.d("VideoPlayerState", "SUB_DBG call loadVideo: request=$bvid/$cid")
         viewModel.loadVideo(

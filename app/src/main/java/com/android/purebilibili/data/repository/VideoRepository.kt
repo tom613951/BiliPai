@@ -62,13 +62,6 @@ internal fun shouldReuseInFlightPreloadForHomeRequest(
     return idx == 0 && isPreloading && !hasPreloadedData
 }
 
-internal fun shouldReportHomeDataReadyForSplash(
-    hasCompletedPreload: Boolean,
-    hasPreloadedData: Boolean
-): Boolean {
-    return hasCompletedPreload || hasPreloadedData
-}
-
 internal data class HomePreloadSession(
     val identity: AccountSessionIdentity,
     val cachedMid: Long? = identity.mid,
@@ -78,6 +71,7 @@ internal data class HomePreloadSession(
     val feedApiType: SettingsManager.FeedApiType = SettingsManager.FeedApiType.WEB,
     val refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
     val anonymousWeb: Boolean = false,
+    val recommendationScope: String = "",
 ) {
     val isConsistent: Boolean
         get() = identity.mid == cachedMid?.takeIf { it > 0L }
@@ -124,14 +118,6 @@ internal class HomePreloadState<T>(
 
     fun ensureCurrent(session: HomePreloadSession) {
         synchronized(lock) { requestedEntryLocked(session) }
-    }
-
-    fun isReady(): Boolean = synchronized(lock) {
-        val current = currentEntryLocked(currentSession())
-        shouldReportHomeDataReadyForSplash(
-            hasCompletedPreload = current?.completed == true,
-            hasPreloadedData = current?.cached != null,
-        )
     }
 
     fun start(
@@ -430,14 +416,25 @@ object VideoRepository {
             ?: SettingsManager.FeedApiType.WEB,
         refreshCount = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
         anonymousWeb = com.android.purebilibili.core.network.policy.HomeFeedAnonymizerRuntime.enabled,
+        recommendationScope = recommendationAccountScope(),
     )
+
+    private fun HomePreloadSession.startupFeedKey() =
+        HomeStartupFeedKey(
+            mainAccountMid = identity.mid,
+            recommendationScope = recommendationScope,
+            source = feedApiType.name,
+            anonymousWeb = anonymousWeb,
+            wideMobileCovers = feedApiType != SettingsManager.FeedApiType.WEB,
+        )
+
+    internal fun currentHomeStartupFeedKey() = currentHomePreloadSession().startupFeedKey()
 
     private val homePreloadState = HomePreloadState<HomeFeedPage>(::currentHomePreloadSession)
 
-    fun isHomeDataReady(): Boolean = homePreloadState.isReady()
-
     // 等待冷启动凭据恢复后再绑定身份，不将已登录账号的预加载误绑定为匿名会话。
     fun preloadHomeData(scope: CoroutineScope = AppScope.ioScope) {
+        scope.launch(Dispatchers.IO) { NetworkModule.prewarmHomeHosts() }
         scope.launch(Dispatchers.IO) {
             TokenManager.awaitRestore()
             homePreloadState.start(this) {
@@ -458,7 +455,6 @@ object VideoRepository {
                     getHomeVideosInternal(
                         idx = 0,
                         refreshCount = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
-                        columns = 4,
                         flush = HOME_FEED_FLUSH_DEFAULT,
                     ).also { result ->
                         com.android.purebilibili.core.util.Logger.d(
@@ -664,7 +660,6 @@ object VideoRepository {
     internal suspend fun getHomeFeed(
         idx: Int = 0,
         refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
-        columns: Int = 4,
         flush: Int = HOME_FEED_FLUSH_DEFAULT,
         hdFeedIndex: Int = idx,
     ): Result<HomeFeedPage> = withContext(Dispatchers.IO) {
@@ -675,20 +670,19 @@ object VideoRepository {
             if (preloaded != null) {
                 homePreloadState.ensureCurrent(session)
                 com.android.purebilibili.core.util.Logger.d("VideoRepo", "✅ Using preloaded home data!")
-                return@withContext preloaded
+                return@withContext preloaded.map { it.copy(startupFeedKey = session.startupFeedKey()) }
             }
         }
-        getHomeVideosInternal(idx, refreshCount, columns, flush, hdFeedIndex).also {
+        getHomeVideosInternal(idx, refreshCount, flush, hdFeedIndex).also {
             currentCoroutineContext().ensureActive()
             homePreloadState.ensureCurrent(session)
-        }
+        }.map { it.copy(startupFeedKey = session.startupFeedKey()) }
     }
 
     // [重构] 内部加载逻辑
     private suspend fun getHomeVideosInternal(
         idx: Int,
         refreshCount: Int,
-        columns: Int,
         flush: Int,
         hdFeedIndex: Int = idx,
     ): Result<HomeFeedPage> {
@@ -700,7 +694,6 @@ object VideoRepository {
             } else {
                 com.android.purebilibili.core.store.SettingsManager.FeedApiType.WEB
             }
-            // 条数由调用方按网格列数决定（见 HomeViewModel.resolveHomeFeedPageSize）。
             
             com.android.purebilibili.core.util.Logger.d(
                 "VideoRepo",
@@ -709,7 +702,7 @@ object VideoRepository {
             
             return when (feedApiType) {
                 SettingsManager.FeedApiType.MOBILE -> {
-                    val mobileResult = fetchMobileFeed(idx, columns, flush, hdFeedIndex, allowAnonymous = true)
+                    val mobileResult = fetchMobileFeed(idx, flush, hdFeedIndex, allowAnonymous = true)
                     if (mobileResult.getOrNull()?.isNotEmpty() == true) {
                         Result.success(HomeFeedPage(mobileResult.getOrThrow(), setOf(HomeFeedSource.MOBILE)))
                     } else {
@@ -721,7 +714,7 @@ object VideoRepository {
                 SettingsManager.FeedApiType.MERGED -> coroutineScope {
                     val web = async { fetchMergedWebFeed(idx, refreshCount) }
                     // 合并推荐只混入已登录的移动端结果。
-                    val mobile = async { fetchMobileFeed(idx, columns, flush, hdFeedIndex, allowAnonymous = false) }
+                    val mobile = async { fetchMobileFeed(idx, flush, hdFeedIndex, allowAnonymous = false) }
                     mergeHomeFeedResults(web.await(), mobile.await())
                 }
                 else -> fetchWebFeed(idx, refreshCount).map {
@@ -799,7 +792,6 @@ object VideoRepository {
     // 推荐凭证在签名前固定；查询参数与账号身份使用同一会话。
     private suspend fun fetchMobileFeed(
         idx: Int,
-        columns: Int,
         flush: Int,
         hdFeedIndex: Int,
         allowAnonymous: Boolean,
@@ -837,7 +829,6 @@ object VideoRepository {
                     idx = idx,
                     accessToken = token,
                     platform = platform,
-                    columns = columns,
                     flush = flush,
                 ),
                 session,
@@ -856,7 +847,6 @@ object VideoRepository {
                                 idx = idx,
                                 accessToken = refreshedToken,
                                 platform = platform,
-                                columns = columns,
                                 flush = flush,
                             ),
                             session,

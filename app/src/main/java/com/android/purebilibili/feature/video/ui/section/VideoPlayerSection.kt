@@ -1,6 +1,7 @@
 // 文件路径: feature/video/VideoPlayerSection.kt
 package com.android.purebilibili.feature.video.ui.section
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.util.toUserFriendlyMessage
 
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
@@ -12,6 +13,7 @@ import com.android.purebilibili.feature.video.ui.overlay.NextWatchOverlay
 
 import coil3.request.crossfade
 
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.key.Key
@@ -62,6 +64,7 @@ import com.android.purebilibili.feature.video.ui.components.schedulePlayerViewVi
 import com.android.purebilibili.feature.video.ui.components.cancelPlayerViewViewportRefresh
 import com.android.purebilibili.feature.video.ui.components.shouldUseFillMaxPlayerViewport
 import com.android.purebilibili.feature.video.ui.components.toAnime4KDisplayScaleMode
+import com.android.purebilibili.feature.video.ui.components.toDanmakuMaskScaleMode
 import com.android.purebilibili.feature.video.ui.components.toFullscreenAspectRatio
 import com.android.purebilibili.feature.video.ui.components.toVideoAspectRatio
 import com.android.purebilibili.feature.video.ui.gesture.GestureLevelOverlayHost
@@ -202,6 +205,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.VideoSize
 import androidx.media3.ui.PlayerView
+import com.android.purebilibili.core.store.DanmakuSettings
+import com.android.purebilibili.core.store.DanmakuSettingsScope
 import com.android.purebilibili.core.store.FullscreenAspectRatio
 import com.android.purebilibili.core.plugin.PluginManager
 import com.android.purebilibili.core.store.SettingsManager
@@ -220,6 +225,7 @@ import com.android.purebilibili.core.ui.transition.resolveVideoSharedTransitionS
 import com.android.purebilibili.core.ui.transition.resolveVideoSharedTransitionVisualSpec
 import com.android.purebilibili.core.ui.transition.videoSharedElementBoundsTransformSpec
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.core.util.homeCoverDecodePolicy
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.core.util.applyPlayerRequestedOrientation
@@ -485,7 +491,7 @@ private fun BoxScope.VideoSubtitleOverlayHost(
 }
 
 @Composable
-private fun BoxScope.VideoPlayerJumpAheadChip(
+internal fun BoxScope.VideoPlayerJumpAheadChip(
     candidate: com.android.purebilibili.feature.video.ui.overlay.JumpAheadCandidate?,
     generation: Long,
     enabled: Boolean,
@@ -599,20 +605,47 @@ private fun BoxScope.VideoPlayerUpNextAndDrawerOverlays(
         .coerceAtLeast(0)
     val hasNextVideoPage = videoPagesForEndScreen.size > 1 &&
         activePageIndexForEndScreen in 0 until (videoPagesForEndScreen.size - 1)
+    val isCompactEndScreen = !isFullscreen && !isPortraitFullscreen
+    val showEndScreenNextCard = com.android.purebilibili.feature.video.ui.components.shouldShowEndScreenNextCard(
+        enabled = endScreenNextCountdownEnabled,
+        isInPipMode = isInPipMode,
+        isScreenLocked = isScreenLocked,
+        dismissed = endScreenCountdownDismissed || showFullscreenRelatedDrawer,
+        nextVideo = endScreenNextVideo,
+        countdownSeconds = endScreenCountdownSeconds,
+        allowAutoNext = endScreenAllowsAutoNext,
+        hasNextPage = hasNextVideoPage,
+    )
+    val targetEndScreenBottomPadding = when {
+        !isCompactEndScreen -> 78.dp
+        showControls -> 46.dp
+        else -> 12.dp
+    }
+    val endScreenBottomPaddingAnim = remember {
+        androidx.compose.animation.core.Animatable(
+            initialValue = targetEndScreenBottomPadding,
+            typeConverter = androidx.compose.ui.unit.Dp.VectorConverter,
+        )
+    }
+    var wasEndScreenVisible by remember { mutableStateOf(showEndScreenNextCard) }
+    LaunchedEffect(showEndScreenNextCard, targetEndScreenBottomPadding) {
+        // 仅在卡片可见时驱动间距动画，隐藏期间半屏控件显隐不触发逐帧动画与重组。
+        if (showEndScreenNextCard && wasEndScreenVisible) {
+            endScreenBottomPaddingAnim.animateTo(
+                targetValue = targetEndScreenBottomPadding,
+                animationSpec = tween(durationMillis = 180),
+            )
+        } else if (showEndScreenNextCard) {
+            endScreenBottomPaddingAnim.snapTo(targetEndScreenBottomPadding)
+        }
+        wasEndScreenVisible = showEndScreenNextCard
+    }
     com.android.purebilibili.feature.video.ui.components.EndScreenUpNextCountdownCard(
-        visible = com.android.purebilibili.feature.video.ui.components.shouldShowEndScreenNextCard(
-            enabled = endScreenNextCountdownEnabled,
-            isInPipMode = isInPipMode,
-            isScreenLocked = isScreenLocked,
-            dismissed = endScreenCountdownDismissed || showFullscreenRelatedDrawer,
-            nextVideo = endScreenNextVideo,
-            countdownSeconds = endScreenCountdownSeconds,
-            allowAutoNext = endScreenAllowsAutoNext,
-            hasNextPage = hasNextVideoPage,
-        ),
+        visible = showEndScreenNextCard,
         nextVideo = endScreenNextVideo,
         countdownSeconds = endScreenCountdownSeconds,
         fromQueue = queuedNextItem != null && endScreenNextVideo?.bvid == queuedNextItem.bvid,
+        compact = isCompactEndScreen,
         onPlayNow = { video ->
             onDismissEndScreenCountdown()
             onRelatedVideoClick(video.bvid, null)
@@ -620,7 +653,14 @@ private fun BoxScope.VideoPlayerUpNextAndDrawerOverlays(
         onDismiss = onDismissEndScreenCountdown,
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(end = 16.dp, bottom = if (isFullscreen) 78.dp else 50.dp)
+            .padding(end = if (isCompactEndScreen) 10.dp else 16.dp)
+            // 在 layout 阶段读取动画偏移，避免每帧触发组合阶段重组。
+            .offset {
+                androidx.compose.ui.unit.IntOffset(
+                    x = 0,
+                    y = -endScreenBottomPaddingAnim.value.roundToPx(),
+                )
+            }
             .zIndex(123f),
     )
 
@@ -666,7 +706,7 @@ internal fun VideoPlayerDanmakuPoolHost(
     bvid: String,
     cid: Long,
     danmakuManager: DanmakuManager,
-    activeDanmakuScope: com.android.purebilibili.core.store.DanmakuSettingsScope,
+    activeDanmakuScope: DanmakuSettingsScope,
     currentPositionMs: Long,
     likedDanmakuIdsFlow: kotlinx.coroutines.flow.StateFlow<Set<Long>>,
     onSeekTo: (Long) -> Unit,
@@ -1035,6 +1075,8 @@ private fun VideoPlayerSectionContent(
             initialValue = com.android.purebilibili.core.store.PlayerInteractionSettings(
                 longPressSpeedLockEnabled = com.android.purebilibili.core.store.SettingsManager
                     .getLongPressSpeedLockEnabledSync(context),
+                longPressSpeedLockFeedbackEnabled = com.android.purebilibili.core.store.SettingsManager
+                    .getLongPressSpeedLockFeedbackEnabledSync(context),
                 longPressSpeedLockHintShown = com.android.purebilibili.core.store.SettingsManager
                     .getLongPressSpeedLockHintShownSync(context),
                 longPressSpeedHintCloseEnabled = com.android.purebilibili.core.store.SettingsManager
@@ -1108,6 +1150,8 @@ private fun VideoPlayerSectionContent(
     //  [新增] 长按倍速设置和状态
     val longPressSpeed = playerInteractionSettings.longPressSpeed
     val longPressSpeedLockEnabled = playerInteractionSettings.longPressSpeedLockEnabled
+    val longPressSpeedLockFeedbackEnabled = playerInteractionSettings.longPressSpeedLockFeedbackEnabled
+    val currentLongPressSpeedLockFeedbackEnabled by rememberUpdatedState(longPressSpeedLockFeedbackEnabled)
     val longPressSpeedHintCloseEnabled = playerInteractionSettings.longPressSpeedHintCloseEnabled
     val longPressSpeedHintHidden = playerInteractionSettings.longPressSpeedHintHidden
     val twoFingerVerticalSpeedEnabled = playerInteractionSettings.twoFingerVerticalSpeedEnabled
@@ -1947,6 +1991,10 @@ private fun VideoPlayerSectionContent(
     val lockHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.PLAYER_GESTURES)
     //  共享弹幕管理器（用于所有 seek 路径的一致同步）
     val danmakuManager = rememberDanmakuManager(bvid)
+    LaunchedEffect(currentAspectRatio, isFullscreen, isPortraitFullscreen, danmakuManager) {
+        val effectiveAspectRatio = if (isFullscreen || isPortraitFullscreen) currentAspectRatio else VideoAspectRatio.FIT
+        danmakuManager.updateMaskScaleMode(effectiveAspectRatio.toDanmakuMaskScaleMode())
+    }
     val captureScreenshot = rememberVideoScreenshotAction(
         onScreenshotSaved = { savedUri ->
             val capturedPosMs = (playerState.player?.currentPosition ?: 0L).coerceAtLeast(0L)
@@ -2161,7 +2209,9 @@ private fun VideoPlayerSectionContent(
         longPressSpeedStartX = -1f
         longPressSpeedStartY = -1f
         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-        showPlayerFeedback("已解除倍速锁定")
+        if (currentLongPressSpeedLockFeedbackEnabled) {
+            showPlayerFeedback("已解除倍速锁定")
+        }
         com.android.purebilibili.core.util.Logger.d("VideoPlayerSection") {
             "🔓 LongPress unlocked: speed ${originalPlaybackParameters.speed}x"
         }
@@ -2832,7 +2882,9 @@ private fun VideoPlayerSectionContent(
                                         applyLongPressPlaybackParameters(originalPlaybackParameters.withSpeed(speed))
                                     }
                                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    showPlayerFeedback("已锁定 ${formatLongPressSpeedLabel(effectiveLongPressSpeed)}")
+                                    if (currentLongPressSpeedLockFeedbackEnabled) {
+                                        showPlayerFeedback("已锁定 ${formatLongPressSpeedLabel(effectiveLongPressSpeed)}")
+                                    }
                                 }
                                 change.consume()
                                 return@detectEdgeSafeDragGestures
@@ -3177,7 +3229,9 @@ private fun VideoPlayerSectionContent(
                                 applyLongPressPlaybackParameters(originalPlaybackParameters.withSpeed(speed))
                             }
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            showPlayerFeedback("已锁定 ${formatLongPressSpeedLabel(effectiveLongPressSpeed)}")
+                            if (currentLongPressSpeedLockFeedbackEnabled) {
+                                showPlayerFeedback("已锁定 ${formatLongPressSpeedLabel(effectiveLongPressSpeed)}")
+                            }
                         }
                         change.consume()
                     }
@@ -3377,16 +3431,22 @@ private fun VideoPlayerSectionContent(
                 useTabletLayout = useTabletDanmakuStyle,
             )
         }
-        val useFullscreenDanmakuBaseline =
-            activeDanmakuScope == com.android.purebilibili.core.store.DanmakuSettingsScope.LANDSCAPE
+        val useFullscreenDanmakuBaseline = activeDanmakuScope == DanmakuSettingsScope.LANDSCAPE
 
-        val danmakuSettings by remember(context, activeDanmakuScope) {
-            com.android.purebilibili.core.store.SettingsManager.getDanmakuSettings(context, activeDanmakuScope)
-        }.collectAsStateWithLifecycle(
-                initialValue = com.android.purebilibili.core.store.DanmakuSettings(),
-                lifecycle = lifecycleOwner.lifecycle
-            )
-        val danmakuEnabled = danmakuSettings.enabled
+        // 两份设置均提前读取，切换全屏时直接使用对应配置。
+        val inlineDanmakuSettings by remember(context) {
+            SettingsManager.getDanmakuSettings(context, DanmakuSettingsScope.PORTRAIT)
+        }.collectAsStateWithLifecycle<DanmakuSettings?>(initialValue = null, lifecycle = lifecycleOwner.lifecycle)
+        val fullscreenDanmakuSettings by remember(context) {
+            SettingsManager.getDanmakuSettings(context, DanmakuSettingsScope.LANDSCAPE)
+        }.collectAsStateWithLifecycle<DanmakuSettings?>(initialValue = null, lifecycle = lifecycleOwner.lifecycle)
+        val loadedDanmakuSettings = if (useFullscreenDanmakuBaseline) {
+            fullscreenDanmakuSettings
+        } else {
+            inlineDanmakuSettings
+        }
+        val danmakuSettings = loadedDanmakuSettings ?: DanmakuSettings()
+        val danmakuEnabled = loadedDanmakuSettings?.enabled == true
         val danmakuOpacity = danmakuSettings.opacity
         val danmakuFontScale = danmakuSettings.fontScale
         val danmakuFontWeight = danmakuSettings.fontWeight
@@ -3439,11 +3499,16 @@ private fun VideoPlayerSectionContent(
             hostLifecycleStarted = hostLifecycleStarted,
             isPortraitFullscreen = isPortraitFullscreen,
         )
-        LaunchedEffect(danmakuManager, cid, aid, danmakuEnabled, runDanmakuHostEffects) {
+        LaunchedEffect(danmakuManager, loadedDanmakuSettings, runDanmakuHostEffects) {
+            if (runDanmakuHostEffects && loadedDanmakuSettings != null) {
+                danmakuManager.updateSettings(settings = loadedDanmakuSettings)
+            }
+        }
+        val danmakuSettingsLoaded = loadedDanmakuSettings != null
+        LaunchedEffect(danmakuManager, cid, aid, danmakuEnabled, danmakuSettingsLoaded, runDanmakuHostEffects) {
             // 相关推荐 push 会让新旧详情页在转场期间同时处于 STARTED。旧页不得再次
             // Enable/load 同一播放身份的 Session，否则会取消新 cid 请求或把新数据同步到旧播放器。
-            if (!runDanmakuHostEffects) return@LaunchedEffect
-            danmakuManager.updateSettings(settings = danmakuSettings)
+            if (!runDanmakuHostEffects || !danmakuSettingsLoaded) return@LaunchedEffect
             when (
                 resolveVideoPlayerDanmakuEngineSyncAction(
                     danmakuEnabled = danmakuEnabled,
@@ -3782,11 +3847,6 @@ private fun VideoPlayerSectionContent(
             ) {
                 player.play()
             }
-        }
-
-        //  弹幕设置变化时实时应用
-        LaunchedEffect(danmakuManager, danmakuSettings) {
-            danmakuManager.updateSettings(settings = danmakuSettings)
         }
 
         // 每个 Compose owner 严格成对绑定/解绑；SessionFactory 负责跨渲染目标复用。
@@ -4753,35 +4813,66 @@ private fun VideoPlayerSectionContent(
                     }
                     val decodeW = stationaryListCoverDecodeWidthPx
                     val decodeH = stationaryListCoverDecodeHeightPx
-                    AsyncImage(
-                        model = coil3.request.ImageRequest.Builder(LocalContext.current)
+                    val context = LocalContext.current
+                    val coverRequest = remember(context, currentCoverUrl, sharedCoverCacheKey, useStationaryListCover, decodeW, decodeH) {
+                        coil3.request.ImageRequest.Builder(context)
                             .data(currentCoverUrl)
                             .apply {
-                                if (useStationaryListCover && decodeW > 0 && decodeH > 0) {
-                                    size(decodeW, decodeH)
+                                if (useStationaryListCover) {
+                                    homeCoverDecodePolicy()
+                                    if (decodeW > 0 && decodeH > 0) size(decodeW, decodeH)
                                 }
                             }
-                            // Same memory/disk key as list AsyncImage when stationary is set.
                             .placeholderMemoryCacheKey(sharedCoverCacheKey)
                             .memoryCacheKey(sharedCoverCacheKey)
                             .diskCacheKey(sharedCoverCacheKey)
-                            // 交接动画由视频层负责，封面请求在退场时也保持同一配置。
                             .crossfade(false)
-                            .build(),
+                            .build()
+                    }
+                    val blendOpeningCover = openingCoverPainter != null &&
+                        videoSharedPlaybackIntent == VideoSharedTransitionPlaybackIntent.CoverFirst
+                    var openingCoverTargetAlpha by remember(coverRequest, blendOpeningCover) {
+                        mutableStateOf(if (blendOpeningCover) 0f else 1f)
+                    }
+                    var openingCoverNeedsBlend by remember(coverRequest, blendOpeningCover) {
+                        mutableStateOf(false)
+                    }
+                    val openingCoverAlpha = if (blendOpeningCover) {
+                        val reduceMotion = rememberSystemReduceMotion() ||
+                            !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
+                        animateFloatAsState(
+                            targetValue = openingCoverTargetAlpha,
+                            animationSpec = if (openingCoverNeedsBlend && !reduceMotion) {
+                                continuityTween(coverMotionSpec.enterFadeDurationMillis)
+                            } else snap(),
+                            label = "openingCoverImageBlend",
+                        )
+                    } else null
+                    AsyncImage(
+                        colorFilter = rememberContentImageDimFilter(),
+                        model = coverRequest,
                         contentDescription = null,
                         contentScale = when (entryPresentationSpec.coverContentScaleMode) {
                             VideoPlayerCoverContentScaleMode.Crop -> ContentScale.Crop
                             VideoPlayerCoverContentScaleMode.Fit -> ContentScale.Fit
                         },
-                        onSuccess = if (statusBarBackdrop != null) {
-                            { success ->
+                        onSuccess = { success ->
+                            if (blendOpeningCover) {
+                                openingCoverNeedsBlend = !useStationaryListCover ||
+                                    success.result.dataSource != coil3.decode.DataSource.MEMORY_CACHE
+                                openingCoverTargetAlpha = 1f
+                            }
+                            if (statusBarBackdrop != null) {
                                 val bitmap = (success.result.image as? BitmapImage)?.bitmap
                                 if (bitmap != null && success.result.request.data == currentCoverUrl) {
                                     statusBarBackdrop.coverImage.value = InlineStatusBarImage(bitmap.asImageBitmap())
                                 }
                             }
-                        } else null,
-                        modifier = Modifier.fillMaxSize()
+                        },
+                        modifier = Modifier.fillMaxSize().then(
+                            if (openingCoverAlpha != null) Modifier.graphicsLayer { alpha = openingCoverAlpha.value }
+                            else Modifier,
+                        ),
                     )
                 }
 
@@ -5990,8 +6081,9 @@ private fun VideoPlayerSectionContent(
         }
     }
     if (!isInPipMode) {
-        com.android.purebilibili.core.ui.components.AppSnackbarHost(
+        PlayerFeedbackSnackbarHost(
             hostState = playerSnackbarHostState,
+            hintAlpha = longPressSpeedHintAlpha,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)

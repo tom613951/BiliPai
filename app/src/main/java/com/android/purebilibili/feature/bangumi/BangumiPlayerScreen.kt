@@ -1,6 +1,7 @@
 // 文件路径: feature/bangumi/BangumiPlayerScreen.kt
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.util.toUserFriendlyMessage
 
 import com.android.purebilibili.core.player.withAppVideoDecoderDiagnostics
@@ -10,7 +11,18 @@ import com.android.purebilibili.core.player.withDynamicScheduling
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.feature.video.player.basicPlayerKeyboardShortcuts
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppModalBottomSheet
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.appElasticPress
+import com.android.purebilibili.core.ui.rememberAppCollectionIcon
+import com.android.purebilibili.core.ui.rememberAppDownloadIcon
+import com.android.purebilibili.feature.download.BatchDownloadCandidate
+import com.android.purebilibili.feature.download.buildBangumiBatchDownloadCandidates
+import com.android.purebilibili.feature.download.BatchDownloadDialog
+import com.android.purebilibili.feature.download.DownloadManager
+import com.android.purebilibili.feature.download.DownloadQualityDialog
+import androidx.compose.foundation.clickable
 
 
 import com.android.purebilibili.feature.video.player.PlayerBackgroundPlaybackSessions
@@ -58,6 +70,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -160,6 +173,9 @@ fun BangumiPlayerScreen(
     val configuration = LocalConfiguration.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val coinDialogVisible by viewModel.coinDialogVisible.collectAsStateWithLifecycle()
+    var showCourseDownloadMenu by remember { mutableStateOf(false) }
+    var showCourseQualityDialog by remember { mutableStateOf(false) }
+    var showCourseBatchDialog by remember { mutableStateOf(false) }
     val favoriteFolders by viewModel.favoriteFolders.collectAsStateWithLifecycle()
     val completionKeepsakePrompt by viewModel.completionKeepsakePrompt.collectAsStateWithLifecycle()
     val userCoinBalance by viewModel.userCoinBalance.collectAsStateWithLifecycle()
@@ -202,23 +218,31 @@ fun BangumiPlayerScreen(
     )
     val isTablet = windowSizeClass.shouldUseSplitLayout || appWindowAdaptiveInfo.shouldAvoidHinge
     val hostActivity = remember(context) { context.findActivity() }
+    val isActivityInMultiWindowMode = hostActivity?.let {
+        com.android.purebilibili.feature.video.screen.isActivityInMultiWindowOrFloatingMode(
+            activity = it,
+            displayContext = displayContext,
+        )
+    } ?: displayContext.isInMultiWindowMode
     val playerWindowOrientationPolicy = remember(displayContext) {
         resolvePlayerWindowOrientationPolicy(displayContext)
     }
     val usesInWindowFullscreen = playerWindowOrientationPolicy.usesInWindowFullscreen
     var userRequestedFullscreen by rememberSaveable(seasonId) { mutableStateOf(false) }
+    var manualPortraitHoldActive by rememberSaveable(seasonId) { mutableStateOf(false) }
     val playerPresentation = remember(
         displayContext,
         isLandscape,
         userRequestedFullscreen,
         isTablet,
+        isActivityInMultiWindowMode,
     ) {
         resolvePlayerPresentationPolicy(
             displayContext = displayContext,
             isLandscape = isLandscape,
             userFullscreenIntent = userRequestedFullscreen,
             prefersManualFullscreen = isTablet,
-            isInMultiWindowMode = displayContext.isInMultiWindowMode,
+            isInMultiWindowMode = isActivityInMultiWindowMode,
         )
     }
     var isInPipMode by remember(hostActivity) {
@@ -234,7 +258,6 @@ fun BangumiPlayerScreen(
     }
     val isFullscreen = playerPresentation.isFullscreen || isInPipMode
     var isPlayerScreenLocked by rememberSaveable(seasonId) { mutableStateOf(false) }
-    val latestIsLandscape by rememberUpdatedState(isLandscape)
     val statusBarsInsetTop = WindowInsets.statusBars
         .asPaddingValues()
         .calculateTopPadding()
@@ -263,18 +286,19 @@ fun BangumiPlayerScreen(
             }?.raw
         }
     }
-    val autoRotateEnabled by com.android.purebilibili.core.store.SettingsManager
-        .getAutoRotateEnabled(context).collectAsStateWithLifecycle(initialValue = false)
-    // The app switch explicitly opts into sensor rotation, independently of the system lock.
-    val rotationLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val rotationLifecycle by rotationLifecycleOwner.lifecycle.currentStateAsState()
-    val rotationWindowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    val rotationWindowFocused = rotationWindowInfo.isWindowFocused
+    val autoRotateEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getAutoRotateEnabled(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager.isAutoRotateEnabledSync(context)
+        }
+    )
     val rotationSensitivity by remember(context) {
         com.android.purebilibili.core.store.ContentDisplayPreferences.rotationSensitivity(context)
     }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.util.PlayerRotationSensitivity.STANDARD)
     val landscapeHoldEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getLandscapeHoldEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = false)
+    val systemAutoRotateEnabled by com.android.purebilibili.feature.video.screen.rememberSystemAutoRotateEnabled(context)
     val sensorAutoRotateEnabled = autoRotateEnabled
 
     // 创建 ExoPlayer
@@ -796,11 +820,22 @@ fun BangumiPlayerScreen(
             return
         }
         val activity = context.findActivity() ?: return
-        userRequestedFullscreen = !isFullscreen
+        val nextFullscreen = !isFullscreen
+        userRequestedFullscreen = nextFullscreen
+        manualPortraitHoldActive = !nextFullscreen
+        val effectiveTarget = if (
+            !sensorAutoRotateEnabled &&
+            !systemAutoRotateEnabled &&
+            target == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        ) {
+            com.android.purebilibili.feature.video.screen.resolveCurrentExactLandscapeOrientation(
+                activity.requestedOrientation
+            ) ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            target
+        }
         activity.applyPlayerRequestedOrientation(
-            requestedOrientation = if (!sensorAutoRotateEnabled && target == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            } else target,
+            requestedOrientation = effectiveTarget,
             displayContext = displayContext,
         )
     }
@@ -814,6 +849,7 @@ fun BangumiPlayerScreen(
             nextRole = displayContext.foldableDisplayRole,
         )
         if (shouldReleaseLock || usesInWindowFullscreen) {
+            manualPortraitHoldActive = false
             hostActivity?.applyPlayerRequestedOrientation(
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
                 displayContext = displayContext,
@@ -866,133 +902,58 @@ fun BangumiPlayerScreen(
     }
 
     // 关闭自动旋转时固定在用户选择的模式，避免系统方向设置绕过应用开关。
-    LaunchedEffect(hostActivity, sensorAutoRotateEnabled, isTablet, usesInWindowFullscreen, userRequestedFullscreen, isPlayerScreenLocked, isInPipMode) {
-        if (!isInPipMode && !sensorAutoRotateEnabled && !isTablet && !usesInWindowFullscreen && !isPlayerScreenLocked) {
+    LaunchedEffect(
+        hostActivity,
+        sensorAutoRotateEnabled,
+        systemAutoRotateEnabled,
+        isTablet,
+        usesInWindowFullscreen,
+        userRequestedFullscreen,
+        isPlayerScreenLocked,
+        isInPipMode,
+        isActivityInMultiWindowMode,
+    ) {
+        if (
+            !isInPipMode &&
+            !isActivityInMultiWindowMode &&
+            !sensorAutoRotateEnabled &&
+            !isTablet &&
+            !usesInWindowFullscreen &&
+            !isPlayerScreenLocked
+        ) {
+            val targetOrientation = if (userRequestedFullscreen) {
+                com.android.purebilibili.feature.video.screen.resolveCurrentExactLandscapeOrientation(
+                    hostActivity?.requestedOrientation
+                ) ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
             hostActivity?.applyPlayerRequestedOrientation(
-                requestedOrientation = if (userRequestedFullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                requestedOrientation = targetOrientation,
                 displayContext = displayContext,
             )
         }
     }
 
-    // 自动检测设备方向变化；播放器锁定时不再响应传感器。
-    DisposableEffect(
-        context,
-        displayContext,
-        isTablet,
-        usesInWindowFullscreen,
-        isPlayerScreenLocked,
-        sensorAutoRotateEnabled,
-        isInPipMode,
-        rotationSensitivity,
-        landscapeHoldEnabled,
-        rotationLifecycle,
-        rotationWindowFocused,
-    ) {
-        if (isInPipMode || !sensorAutoRotateEnabled || isPlayerScreenLocked ||
-            !rotationLifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) || !rotationWindowFocused
-        ) return@DisposableEffect onDispose {}
-        val activity = context.findActivity()
-        var lastPortraitAppliedAtMs = 0L
-        var lastLandscapeAppliedAtMs: Long? = null
-        val orientationEventListener = object : android.view.OrientationEventListener(context) {
-            private var lastOrientation = -1
-
-            override fun onOrientationChanged(orientation: Int) {
-                if (!rotationLifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
-                    !rotationWindowInfo.isWindowFocused || orientation == ORIENTATION_UNKNOWN
-                ) return
-                if (rotationSensitivity != com.android.purebilibili.core.util.PlayerRotationSensitivity.STANDARD) {
-                    val thresholds = rotationSensitivity.thresholds
-                    val candidate = com.android.purebilibili.feature.video.screen.resolvePhoneAutoRotateRequestedOrientation(
-                        orientationDegrees = orientation,
-                        isCurrentlyLandscape = latestIsLandscape,
-                        landscapeHoldEnabled = landscapeHoldEnabled,
-                        allowPortraitTransitions = com.android.purebilibili.feature.video.screen.shouldAllowPhoneSensorPortraitTransition(
-                            autoRotateEnabled = sensorAutoRotateEnabled,
-                            manualFullscreenRequested = userRequestedFullscreen,
-                        ),
-                        portraitSnapDegrees = thresholds.portraitSnap,
-                        landscapeEnterMinDegrees = thresholds.landscapeEnterMin,
-                        landscapeEnterMaxDegrees = thresholds.landscapeEnterMax,
-                        landscapeKeepMinDegrees = thresholds.landscapeKeepMin,
-                        landscapeKeepMaxDegrees = thresholds.landscapeKeepMax,
-                    )
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    val target = com.android.purebilibili.feature.video.screen.resolvePhoneAutoRotateTargetToApply(
-                        candidateOrientation = candidate,
-                        lastLandscapeAppliedAtMs = lastLandscapeAppliedAtMs,
-                        lastPortraitAppliedAtMs = lastPortraitAppliedAtMs.takeIf { it > 0L },
-                        nowMs = now,
-                    ) ?: return
-                    activity?.let { act ->
-                        if (com.android.purebilibili.feature.video.screen.shouldReleaseManualFullscreenRequestAfterSensorTarget(
-                                manualFullscreenRequested = userRequestedFullscreen,
-                                sensorTargetOrientation = target,
-                                autoRotateEnabled = sensorAutoRotateEnabled,
-                            )) userRequestedFullscreen = false
-                        if (act.requestedOrientation != target) {
-                            if (target == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                                userRequestedFullscreen = false
-                                lastPortraitAppliedAtMs = now
-                            } else {
-                                lastLandscapeAppliedAtMs = now
-                            }
-                            act.applyPlayerRequestedOrientation(target, displayContext = displayContext)
-                        }
-                    }
-                    return
-                }
-
-                val newOrientation = when (orientation) {
-                    in 315..360, in 0..45 -> 0   // Portrait
-                    in 46..134 -> 270           // Landscape (reverse)
-                    in 135..224 -> 180          // Portrait (upside down)
-                    in 225..314 -> 90           // Landscape
-                    else -> lastOrientation
-                }
-
-                if (newOrientation != lastOrientation && lastOrientation != -1) {
-                    val isDeviceLandscape = newOrientation == 90 || newOrientation == 270
-                    // 横屏时 180° 是翻转到另一侧的中点，不能当成竖屏，否则会先识别再转回去。
-                    val isUprightPortrait = newOrientation == 0
-
-                    activity?.let { act ->
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (latestIsLandscape && isUprightPortrait && !landscapeHoldEnabled) {
-                            if (now - lastPortraitAppliedAtMs >= 700L) {
-                                lastPortraitAppliedAtMs = now
-                                userRequestedFullscreen = false
-                                act.applyPlayerRequestedOrientation(
-                                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                                    displayContext = displayContext,
-                                )
-                            }
-                        } else if (!latestIsLandscape && isDeviceLandscape) {
-                            act.applyPlayerRequestedOrientation(
-                                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-                                displayContext = displayContext,
-                            )
-                        }
-                    }
-                }
-                lastOrientation = newOrientation
-            }
-        }
-
-        if (
-            !isTablet &&
-            !usesInWindowFullscreen &&
-            orientationEventListener.canDetectOrientation()
-        ) {
-            orientationEventListener.enable()
-        }
-
-        onDispose {
-            orientationEventListener.disable()
-        }
-    }
+    // 自动检测设备方向变化；统一复用共享旋转监听，播放器锁定时不再响应传感器。
+    com.android.purebilibili.feature.video.screen.PhoneAutoRotateSensorEffect(
+        activity = hostActivity,
+        displayContext = displayContext,
+        enabled = !isInPipMode && !isPlayerScreenLocked && !isTablet && !usesInWindowFullscreen,
+        autoRotateEnabled = sensorAutoRotateEnabled,
+        systemAutoRotateEnabled = systemAutoRotateEnabled,
+        isOrientationDrivenFullscreen = playerPresentation.isOrientationDriven,
+        fullscreenMode = com.android.purebilibili.core.store.FullscreenMode.AUTO,
+        isFullscreenMode = isFullscreen,
+        manualFullscreenRequested = userRequestedFullscreen,
+        manualPortraitHoldActive = manualPortraitHoldActive,
+        isInMultiWindowMode = isActivityInMultiWindowMode,
+        isInPictureInPictureMode = isInPipMode,
+        landscapeHoldEnabled = landscapeHoldEnabled,
+        rotationSensitivity = rotationSensitivity,
+        onReleaseManualPortraitHold = { manualPortraitHoldActive = false },
+        onClearManualFullscreenRequest = { userRequestedFullscreen = false },
+    )
 
     LaunchedEffect(isLandscape) {
         if (!isLandscape && !isTablet && !usesInWindowFullscreen) {
@@ -1407,6 +1368,19 @@ fun BangumiPlayerScreen(
                     }
 
                     is BangumiPlayerState.Success -> {
+                        val epTasks by DownloadManager.tasks.collectAsStateWithLifecycle()
+                        val epBvid = state.currentEpisode.bvid.ifBlank { "ep${state.currentEpisode.id}" }
+                        val currentEpDownloadTask = epTasks.values.firstOrNull { task ->
+                            !task.isAudioOnly &&
+                                !task.isFailed &&
+                                task.bvid == epBvid &&
+                                task.cid == state.currentEpisode.cid
+                        }
+                        val currentEpisodeDownloadProgress = when {
+                            currentEpDownloadTask == null -> -1f
+                            currentEpDownloadTask.isComplete -> 1f
+                            else -> currentEpDownloadTask.progress.coerceIn(0f, 0.99f)
+                        }
                         BangumiPlayerContent(
                             detail = state.seasonDetail,
                             currentEpisode = state.currentEpisode,
@@ -1419,7 +1393,8 @@ fun BangumiPlayerScreen(
                             onFollowStatusSelect = { viewModel.updateFollowStatus(it) },
                             onUserClick = onUserClick,
                             onCommentUrlClick = onOpenBilibiliLink,
-                            onDownloadClick = { viewModel.downloadCurrentEpisode(context) },
+                            onDownloadClick = { showCourseDownloadMenu = true },
+                            currentEpisodeDownloadProgress = currentEpisodeDownloadProgress,
                             isLiked = state.isLiked,
                             likeStatusKnown = state.likeStatusKnown,
                             coinCount = state.coinCount,
@@ -1488,7 +1463,7 @@ fun BangumiPlayerScreen(
             )
             val systemBarsSpec = resolveVideoDetailSystemBarsApplySpec(
                 visibilityPolicy = systemBarsVisibilityPolicy,
-                useTabletLayout = !isFullscreen && useLargeScreenLayout && !bangumiSplitPanes,
+                useTabletLayout = !isFullscreen && !bangumiSplitPanes && (useLargeScreenLayout || isPlayerCollapsed),
                 isLightBackground = isLightGroupedBackground,
                 backgroundColor = Color.Transparent.toArgb(),
                 transparentColor = Color.Transparent.toArgb(),
@@ -1558,13 +1533,40 @@ fun BangumiPlayerScreen(
                     .fillMaxSize()
                     .nestedScroll(nestedScrollConnection)
             ) {
-                // 播放器区域 - 在 layout 阶段读取折叠进度，避免跟手滚动逐帧触发整页重组
-                ImmersiveStatusBarBackdrop(
-                    ambientFrame = statusBarAmbientFrame,
-                    height = portraitPlayerTopPadding,
-                    useAmbientHaze = immersiveStatusBarBackdropEnabled,
-                    videoBoundsInWindow = { ambientPresentation.videoBoundsInWindow() },
-                )
+                // 状态栏区域：展开时跟随视频沉浸模糊，下滑折叠时在 draw 阶段平滑过渡到折叠顶栏底色并停用模糊，避免顶部残留模糊带
+                val collapsedBarSurface = MaterialTheme.colorScheme.surface
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(portraitPlayerTopPadding)
+                ) {
+                    ImmersiveStatusBarBackdrop(
+                        ambientFrame = statusBarAmbientFrame,
+                        height = portraitPlayerTopPadding,
+                        useAmbientHaze = immersiveStatusBarBackdropEnabled && !isPlayerCollapsed,
+                        videoBoundsInWindow = { ambientPresentation.videoBoundsInWindow() },
+                    )
+                    Spacer(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .drawBehind {
+                                val ratio = collapseProgressProvider().coerceIn(0f, 1f)
+                                if (ratio > 0f) {
+                                    drawRect(
+                                        color = Color.Black,
+                                        alpha = (ratio * 0.85f).coerceIn(0f, 1f),
+                                    )
+                                }
+                                val surfaceAlpha = ((ratio - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                                if (surfaceAlpha > 0f) {
+                                    drawRect(
+                                        color = collapsedBarSurface,
+                                        alpha = surfaceAlpha,
+                                    )
+                                }
+                            }
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -1716,6 +1718,160 @@ fun BangumiPlayerScreen(
             viewModel.doCoin(count, alsoLike)
         }
     )
+
+    if (showCourseDownloadMenu && successState != null) {
+        val isCourseContent = successState.seasonDetail.seasonType == 10
+        val episodes = remember(successState.seasonDetail) {
+            bangumiAllEpisodes(successState.seasonDetail)
+        }
+        AppModalBottomSheet(
+            onDismissRequest = { showCourseDownloadMenu = false },
+            useWindowPredictiveBack = true,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
+                AppText(
+                    text = "缓存选项",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showCourseDownloadMenu = false
+                            showCourseQualityDialog = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppIcon(
+                        imageVector = rememberAppDownloadIcon(),
+                        contentDescription = null,
+                        tint = AppContentColors.accent(),
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column {
+                        AppText(
+                            text = "缓存当前集",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AppContentColors.primaryText(),
+                        )
+                        AppText(
+                            text = if (isCourseContent) {
+                                "选择画质、弹幕和字幕缓存当前课程"
+                            } else {
+                                "选择画质、弹幕和字幕缓存当前剧集"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
+                        )
+                    }
+                }
+                if (episodes.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showCourseDownloadMenu = false
+                                showCourseBatchDialog = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppIcon(
+                            imageVector = rememberAppCollectionIcon(),
+                            contentDescription = null,
+                            tint = AppContentColors.accent(),
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column {
+                            AppText(
+                                text = if (isCourseContent) "批量缓存课程" else "批量缓存剧集",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AppContentColors.primaryText(),
+                            )
+                            AppText(
+                                text = if (isCourseContent) {
+                                    "选择多个课时（共 ${episodes.size} 集）统一加入下载"
+                                } else {
+                                    "选择多个剧集（共 ${episodes.size} 集）统一加入下载"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCourseQualityDialog && successState != null) {
+        val qualityOptions = remember(successState.acceptQuality, successState.acceptDescription) {
+            successState.acceptQuality
+                .zip(successState.acceptDescription)
+                .distinctBy { it.first }
+                .sortedByDescending { it.first }
+                .ifEmpty { listOf(successState.quality to "${successState.quality}P") }
+        }
+        DownloadQualityDialog(
+            title = successState.currentEpisode.title.ifBlank { successState.seasonDetail.title },
+            qualityOptions = qualityOptions,
+            currentQuality = successState.quality,
+            vipQualityIds = emptySet(),
+            onQualitySelected = { quality, options ->
+                viewModel.downloadEpisodeWithQuality(quality, options)
+                showCourseQualityDialog = false
+            },
+            onDismiss = { showCourseQualityDialog = false },
+        )
+    }
+
+    if (showCourseBatchDialog && successState != null) {
+        val detail = successState.seasonDetail
+        val episodes = remember(detail) {
+            bangumiAllEpisodes(detail)
+        }
+        val candidates = remember(detail, episodes, successState.currentEpisode.id) {
+            buildBangumiBatchDownloadCandidates(
+                detail = detail,
+                episodes = episodes,
+                isCourse = detail.seasonType == 10,
+                selectedEpisodeId = successState.currentEpisode.id,
+            )
+        }
+        val qualityOptions = remember(successState.acceptQuality, successState.acceptDescription) {
+            successState.acceptQuality
+                .zip(successState.acceptDescription)
+                .distinctBy { it.first }
+                .sortedByDescending { it.first }
+                .ifEmpty { listOf(successState.quality to "${successState.quality}P") }
+        }
+        val downloadTasks by DownloadManager.tasks.collectAsStateWithLifecycle()
+        val downloadedIds = remember(downloadTasks) {
+            downloadTasks.values
+                .filter { !it.isFailed && !it.isAudioOnly }
+                .map { "${it.bvid}#${it.cid}" }
+                .toSet()
+        }
+        BatchDownloadDialog(
+            title = detail.title,
+            candidates = candidates,
+            qualityOptions = qualityOptions,
+            currentQuality = successState.quality,
+            downloadedIds = downloadedIds,
+            onConfirm = { quality, options, selected ->
+                viewModel.downloadEpisodesBatch(quality, options, selected)
+                showCourseBatchDialog = false
+            },
+            onDismiss = { showCourseBatchDialog = false },
+        )
+    }
 }
 
 /**
@@ -1748,6 +1904,7 @@ private fun BangumiPlayNoticeOverlay(
     ) {
         if (coverUrl.isNotBlank()) {
             AsyncImage(
+                colorFilter = rememberContentImageDimFilter(),
                 model = FormatUtils.resolveVideoCoverUrl(coverUrl, useLowQuality = false),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -1804,7 +1961,7 @@ private fun BangumiPlayNoticeOverlay(
                 .align(Alignment.TopStart)
                 .padding(16.dp)
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.appElasticPress()) {
+            AppIconButton(onClick = onBack, modifier = Modifier.appElasticPress()) {
                 AppIcon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "返回",

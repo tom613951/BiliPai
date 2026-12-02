@@ -85,7 +85,6 @@ private fun localizedAnimationSettingTitle(settingId: String): String {
             "animation.global_drag_feedback_enabled" -> R.string.animation_title_drag_feedback
             "animation.haptic_feedback_enabled" -> R.string.animation_title_haptic
             "animation.global_text_tap_copy_enabled" -> R.string.animation_title_tap_copy
-            "animation.maid_lottie_animation_enabled" -> R.string.animation_title_maid
             "animation.card_animation_enabled" -> R.string.animation_title_card_entrance
             "animation.card_transition_enabled" -> R.string.animation_title_card_transition
             "animation.app_navigation_settings.miuix_transition_blur_enabled" -> R.string.animation_title_back_blur
@@ -228,8 +227,8 @@ fun AnimationSettingsContent(
         .collectAsStateWithLifecycle(initialValue = themeConfiguration.uiEntranceAnimationEnabled)
     val globalDragFeedbackEnabled by remember(context) { SettingsManager.getGlobalDragFeedbackEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = themeConfiguration.globalDragFeedbackEnabled)
-    val maidLottieAnimationEnabled by remember(context) { SettingsManager.getMaidLottieAnimationEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
+    val externalDragShareEnabled by remember(context) { SettingsManager.getExternalDragShareEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
     val skeletonBreathingEnabled = com.android.purebilibili.core.ui.skeleton.rememberSkeletonBreathingEnabled()
     val appNavigationSettings = rememberSettingsNavigationConfiguration()
     val transitionWindowConfiguration = LocalConfiguration.current
@@ -985,6 +984,23 @@ fun AnimationSettingsContent(
                             )
                         }
                         AppPreferenceDivider()
+                        SettingsItemAnchor("animation.external_drag_share_enabled") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.SETTINGS_SHARE),
+                                title = settingItemTitle("animation.external_drag_share_enabled"),
+                                subtitle = if (externalDragShareEnabled) {
+                                    "允许长按分享卡片或用键鼠拖拽内容至中转站、原子岛与分屏窗口"
+                                } else {
+                                    "关闭后不再从卡片或分享预览发起跨应用系统拖拽"
+                                },
+                                checked = externalDragShareEnabled,
+                                onCheckedChange = { value ->
+                                    scope.launch { SettingsManager.setExternalDragShareEnabled(context, value) }
+                                },
+                                iconTint = AppContentColors.secondaryText(),
+                            )
+                        }
+                        AppPreferenceDivider()
                         SettingsItemAnchor("animation.haptic_feedback_enabled") {
                             AppSwitchPreference(
                                 icon = rememberSettingsSemanticIcon(SettingsIconRole.HAPTIC_FEEDBACK),
@@ -1030,32 +1046,6 @@ fun AnimationSettingsContent(
                                     color = AppContentColors.secondaryText()
                                 )
                             }
-                        }
-                    }
-                }
-            }
-
-            item(key = "animation_maid_lottie_title") {
-                Box(modifier = Modifier.entrance()) {
-                    AppPreferenceSectionTitle(stringResource(R.string.animation_section_maid))
-                }
-            }
-            item(key = "animation_maid_lottie") {
-                Box(modifier = Modifier.entrance()) {
-                    AppPreferenceGroup {
-                        SettingsItemAnchor("animation.maid_lottie_animation_enabled") {
-                            AppSwitchPreference(
-                                icon = rememberSettingsSemanticIcon(SettingsIconRole.ANIMATION),
-                                title = localizedAnimationSettingTitle("animation.maid_lottie_animation_enabled"),
-                                subtitle = stringResource(R.string.animation_maid_summary),
-                                checked = maidLottieAnimationEnabled,
-                                onCheckedChange = { enabled ->
-                                    scope.launch {
-                                        SettingsManager.setMaidLottieAnimationEnabled(context, enabled)
-                                    }
-                                },
-                                iconTint = AppContentColors.secondaryText(),
-                            )
                         }
                     }
                 }
