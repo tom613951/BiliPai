@@ -14,10 +14,12 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,11 +37,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.blur.LocalAppGlassContainer
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.feature.home.components.LocalLiquidGlassRenderConfig
+import com.android.purebilibili.feature.home.components.biliPaiFloatingDockShell
+import com.android.purebilibili.feature.home.components.refreshOverlayGlassEnabled
+import com.android.purebilibili.feature.home.components.resolveFloatingDockGeometryScale
+import top.yukonga.miuix.kmp.blur.Backdrop
 import com.android.purebilibili.core.util.WindowWidthSizeClass
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -293,9 +302,15 @@ internal fun GridPinchColumnHudPill(
     visible: Boolean,
     columns: Int,
     modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null,
 ) {
     val hudContainerColor = AppSurfaceTokens.searchContainer()
     val hudContentColor = AppSurfaceTokens.searchContent()
+    val glassBackdrop = backdrop?.takeIf { refreshOverlayGlassEnabled() }
+    val hudShape = when (LocalAppUiStyle.current) {
+        AppUiStyle.MATERIAL3 -> CircleShape
+        AppUiStyle.MIUIX -> AppShapes.container(ContainerLevel.Pill)
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(animationSpec = tween(150)) + scaleIn(
@@ -308,7 +323,27 @@ internal fun GridPinchColumnHudPill(
         ),
         modifier = modifier.zIndex(92f)
     ) {
-        when (LocalAppUiStyle.current) {
+        if (glassBackdrop != null) {
+            // 玻璃只采样调用方放在胶囊之外的内容源，字阶和形状仍跟随当前设计语言。
+            CompositionLocalProvider(LocalAppGlassContainer provides null) {
+                Box(
+                    modifier = Modifier.biliPaiFloatingDockShell(
+                        backdrop = glassBackdrop,
+                        shape = hudShape,
+                        containerColor = AppSurfaceTokens.cardContainer(),
+                        pressProgress = 0f,
+                        lensIntensity = resolveFloatingDockGeometryScale(40f),
+                        liquidGlassTuning = LocalLiquidGlassRenderConfig.current.tuning,
+                    ),
+                ) {
+                    GridPinchColumnHudContent(
+                        columns = columns,
+                        color = AppContentColors.primaryText(),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        } else when (LocalAppUiStyle.current) {
             AppUiStyle.MATERIAL3 -> {
                 // Material 3 原生 HUD 药丸：MD3 Surface + CircleShape + MD3 语义配色与排版
                 androidx.compose.material3.Surface(
@@ -357,13 +392,13 @@ private fun GridPinchColumnHudContent(
         androidx.compose.foundation.layout.Row(modifier = modifier) {
             if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
                 AppText(
-                    text = "$columnCount 列网格",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w8h_grid_columns_hud, columnCount),
+                    style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
                     color = color,
                 )
             } else {
                 androidx.compose.material3.Text(
-                    text = "$columnCount 列网格",
+                    text = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w8h_grid_columns_hud, columnCount),
                     style = MaterialTheme.typography.labelLarge,
                     color = color,
                 )

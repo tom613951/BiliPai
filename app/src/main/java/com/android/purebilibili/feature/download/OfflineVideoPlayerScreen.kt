@@ -1,7 +1,16 @@
 package com.android.purebilibili.feature.download
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.app.StatusBarScrollableContent
+import com.android.purebilibili.data.model.response.SponsorProgressMarker
+import com.android.purebilibili.feature.plugin.LocalSponsorStore
+import com.android.purebilibili.feature.plugin.sponsorBlockPlaybackConfigFlow
+import com.android.purebilibili.feature.video.ui.components.SponsorSkipButton
+import com.android.purebilibili.feature.video.ui.overlay.PlayerSponsorSegmentsPanel
 import com.android.purebilibili.core.player.withAppVideoDecoderDiagnostics
 import com.android.purebilibili.core.player.withAppVideoDecoderPreference
+import com.android.purebilibili.feature.video.state.applyAppPlaybackDefaults
+import com.android.purebilibili.feature.video.state.withLocalFileLoadControl
 
 import com.android.purebilibili.feature.video.player.basicPlayerKeyboardShortcuts
 import com.android.purebilibili.core.ui.AppContentColors
@@ -49,11 +58,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -61,13 +73,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.rememberAppCommentIcon
 import com.android.purebilibili.core.ui.rememberAppDownloadIcon
@@ -78,6 +93,8 @@ import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchField
 import com.android.purebilibili.core.ui.components.AppSurface
+import com.android.purebilibili.core.ui.components.appGlassMenuSource
+import com.android.purebilibili.core.ui.components.rememberAppGlassMenuSource
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
@@ -96,6 +113,9 @@ import com.android.purebilibili.feature.video.danmaku.configureAsPassiveDanmakuO
 import com.android.purebilibili.feature.video.danmaku.rememberDanmakuManager
 import com.android.purebilibili.feature.video.danmaku.rememberPlayerDanmakuTargetFrameRateHz
 import com.android.purebilibili.feature.video.danmaku.shouldUseIndependentDanmakuSurface
+import com.android.purebilibili.feature.video.ui.components.PlayerNativeMenuTheme
+import com.android.purebilibili.feature.video.ui.components.SpeedSelectionMenuDialog
+import com.android.purebilibili.feature.video.ui.components.SpeedSelectionMenuPlacement
 import com.android.purebilibili.feature.video.ui.components.TwoFingerSpeedFeedbackOverlay
 import com.android.purebilibili.feature.video.ui.components.VideoAspectRatio
 import com.android.purebilibili.feature.video.ui.components.cancelPlayerViewViewportRefresh
@@ -122,7 +142,6 @@ import com.android.purebilibili.feature.video.ui.overlay.VideoProgressBar
 import com.android.purebilibili.feature.video.ui.overlay.VideoProgressScrubbingConfig
 import com.android.purebilibili.feature.video.ui.overlay.resolveDoubleTapJumpAheadCandidate
 import com.android.purebilibili.feature.video.ui.overlay.resolveVideoProgressBarLayoutPolicy
-import com.android.purebilibili.feature.video.ui.overlay.glass.VideoProgressBar as GlassVideoProgressBar
 import com.android.purebilibili.feature.video.ui.overlay.resolveFullscreenLockButtonVisualState
 import com.android.purebilibili.feature.video.ui.overlay.nextFullscreenSeekFeedbackEvent
 import com.android.purebilibili.feature.video.ui.overlay.resolveFullscreenDoubleTapAction
@@ -142,8 +161,6 @@ import com.android.purebilibili.feature.video.ui.section.PlayerSeekFeedback
 import com.android.purebilibili.feature.video.ui.section.PlayerOrientationHint
 import com.android.purebilibili.feature.video.ui.section.PlayerRestorePictureButton
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerMultiTouchCallbacks
-import com.android.purebilibili.feature.video.ui.section.formatPinchZoomRestoreLabel
-import com.android.purebilibili.feature.video.ui.section.shouldEnableLongPressSpeedGesture
 import com.android.purebilibili.feature.video.ui.section.videoPlayerMultiTouchGestures
 import com.android.purebilibili.feature.video.ui.section.PlayerSpeedLockZones
 import com.android.purebilibili.feature.video.ui.section.SwipeToFullscreenDragThresholdDp
@@ -214,6 +231,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.feature.video.ui.section.rebindPlayerSurfaceIfNeeded
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 // Persists playback progress independently of the composable lifecycle.
 private val playbackPersistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -230,7 +251,7 @@ fun OfflineVideoPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     val displayContext = LocalAppWindowAdaptiveInfo.current.displayContext
     val appWindowAdaptiveInfo = LocalAppWindowAdaptiveInfo.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -245,6 +266,7 @@ fun OfflineVideoPlayerScreen(
 
     val tasks by DownloadManager.tasks.collectAsStateWithLifecycle()
     var currentTaskId by remember(taskId) { mutableStateOf(taskId) }
+    var verifiedEpisodeFile by remember(taskId) { mutableStateOf<File?>(null) }
     val danmakuManager = rememberDanmakuManager("offline:$currentTaskId")
     val configuration = LocalConfiguration.current
     val danmakuSettingsScope = remember(configuration.orientation) {
@@ -299,7 +321,7 @@ fun OfflineVideoPlayerScreen(
         windowHeightDp = configuration.screenHeightDp,
     )
     val gestureMotionSpec = remember { resolveVideoGestureMotionSpec() }
-    val task = tasks[currentTaskId]
+    val task = tasks[currentTaskId] ?: verifiedEpisodeFile?.let { DownloadManager.tasks.value[currentTaskId] }
 
     // === 状态管理 ===
     var showControls by remember { mutableStateOf(true) }
@@ -311,7 +333,6 @@ fun OfflineVideoPlayerScreen(
         task?.isVerticalVideo == true
     }
     var fullscreenForNextEpisode by remember(taskId) { mutableStateOf<Boolean?>(null) }
-    var restartEpisodeFromBeginning by remember(taskId) { mutableStateOf(false) }
 
     var isFullscreen by remember(currentTaskId) {
         mutableStateOf(fullscreenForNextEpisode == true)
@@ -352,15 +373,6 @@ fun OfflineVideoPlayerScreen(
     var showZoomSnapHint by remember(currentTaskId) { mutableStateOf(false) }
     val visualWorkActive = rememberVisualWorkActive()
     val zoomMotionActive by rememberUpdatedState(visualWorkActive && !LocalSystemReduceMotion.current)
-    val zoomRestoreLabel by remember(currentTaskId) {
-        derivedStateOf {
-            if (!isMultiTouchActive && zoomSettleJob == null && zoomScale > 1.05f) {
-                formatPinchZoomRestoreLabel(zoomScale, playerInteractionSettings.pinchZoomSnapAndBadgeEnabled)
-            } else {
-                null
-            }
-        }
-    }
     var twoFingerSpeedFeedbackVisible by remember(currentTaskId, twoFingerSpeedMode) { mutableStateOf(false) }
     var twoFingerSpeedFeedback by remember(currentTaskId) { mutableFloatStateOf(1f) }
     // 手势状态
@@ -414,33 +426,36 @@ fun OfflineVideoPlayerScreen(
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AppText("视频文件不存在", color = Color.White)
+                AppText(stringResource(R.string.w13_offline_file_not_found), color = Color.White)
                 Spacer(modifier = Modifier.height(16.dp))
-                AppButton(onClick = onBack) { AppText("返回") }
+                AppButton(onClick = onBack) { AppText(stringResource(R.string.w13_back)) }
             }
         }
         return
     }
 
     val file = remember(task.filePath) { File(task.filePath) }
-    val fileExists = key(file) {
-        produceState<Boolean?>(null, file) {
-            value = withContext(Dispatchers.IO) { file.isFile }
+    val splitAudioPath = task.localAudioTrackPath
+    val fileExists = if (verifiedEpisodeFile == file) true else key(file, splitAudioPath) {
+        produceState<Boolean?>(null, file, splitAudioPath) {
+            value = withContext(Dispatchers.IO) {
+                isDownloadTaskPlayableOffline(task)
+            }
         }.value
     }
     if (fileExists == null) {
         Box(Modifier.fillMaxSize().background(Color.Black))
         return
     }
-    if (!fileExists) {
+    if (!shouldRegisterOfflinePlaybackSession(fileExists, task.filePath)) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AppText("视频文件已被删除", color = Color.White)
+                AppText(stringResource(R.string.w13_offline_file_deleted), color = Color.White)
                 Spacer(modifier = Modifier.height(16.dp))
-                AppButton(onClick = onBack) { AppText("返回") }
+                AppButton(onClick = onBack) { AppText(stringResource(R.string.w13_back)) }
             }
         }
         return
@@ -482,16 +497,45 @@ fun OfflineVideoPlayerScreen(
         episodeQueue.indexOfFirst { it.id == task.id }
     }
 
-    // 创建播放器
-    val player = remember(context, task.id, file.absolutePath) {
-        ExoPlayer.Builder(context)
+    // 创建播放器（与视频/番剧统一音频焦点、拔耳机暂停、快速 Seek 与组合中止释放兜底）
+    val player = remember(context, taskId) {
+        val created = ExoPlayer.Builder(context)
+            .withLocalFileLoadControl()
             .setRenderersFactory(
-                com.android.purebilibili.core.player.HiResCompatibleRenderersFactory(context)
+                com.android.purebilibili.core.player.createAppAudioRenderersFactory(context)
                     .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .withAppVideoDecoderPreference(context)
             )
             .experimentalSetDynamicSchedulingEnabled(true)
-            .build().withAppVideoDecoderDiagnostics(context)
+            .applyAppPlaybackDefaults(
+                context = context,
+                wakeMode = if (SettingsManager.getStopPlaybackOnExitSync(context)) C.WAKE_MODE_NONE else C.WAKE_MODE_LOCAL,
+            )
+            .build()
+            .withAppVideoDecoderDiagnostics(context)
+        com.android.purebilibili.core.lifecycle.AbandonableResource(created) { it.release() }
+    }.value
+    val sponsorConfig by remember(context) { sponsorBlockPlaybackConfigFlow(context) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val sponsorLibraryRevision by LocalSponsorStore.revision.collectAsStateWithLifecycle()
+    val offlineSponsor = remember(player) { OfflineSponsorPlayback(player) }
+    var showSponsorSegments by remember(task.id) { mutableStateOf(false) }
+    LaunchedEffect(task.id, task.createdAt, task.sponsorSnapshot, task.viewPoints, sponsorConfig, sponsorLibraryRevision) {
+        val config = sponsorConfig
+        if (config == null) {
+            offlineSponsor.clear()
+            showSponsorSegments = false
+            return@LaunchedEffect
+        }
+        val segments = withContext(Dispatchers.IO) { resolveOfflineSponsorSegments(context, task, config) }
+        offlineSponsor.configure(task.id, config, segments)
+    }
+    val sponsorServer = sponsorConfig?.takeIf { task.canDownloadSponsorSnapshot(it) }?.serverBaseUrl
+    LaunchedEffect(task.id, task.createdAt, sponsorServer) {
+        val config = sponsorConfig ?: return@LaunchedEffect
+        if (sponsorServer != null && withContext(Dispatchers.IO) { NetworkUtils.isNetworkAvailable(context) }) {
+            DownloadManager.cacheOfflineSponsorSegments(task, config)
+        }
     }
     val useTextureSurface = rememberCompatibleVideoTextureSurface(player, task.quality)
     val zoomScope = rememberCoroutineScope()
@@ -537,20 +581,17 @@ fun OfflineVideoPlayerScreen(
     }
 
     var playbackFailure by remember(player) { mutableStateOf<OfflinePlaybackFailure?>(null) }
-    var retryVersion by remember(player) { mutableIntStateOf(0) }
+    val episodeSwitchScope = rememberCoroutineScope()
+    var episodeSwitchJob by remember(player) { mutableStateOf<Job?>(null) }
     var lastKnownPlaybackPosition by remember(player) {
         mutableLongStateOf(task.lastPlaybackPositionMs.coerceAtLeast(0L))
     }
-    val offlineSessionRegistered = shouldRegisterOfflinePlaybackSession(fileExists, task.filePath)
     val coverModel = key(task.id) {
         produceState<Any>(task.cover, task.cover, task.localCoverPath) {
             value = withContext(Dispatchers.IO) {
                 task.localCoverPath?.let(::File)?.takeIf(File::isFile) ?: task.cover
             }
         }.value
-    }
-    val offlineMiniPlayerPayload = remember(task) {
-        resolveOfflineMiniPlayerPayload(task)
     }
     val localDanmakuSource by produceState(
         initialValue = LocalDanmakuSource(),
@@ -569,10 +610,18 @@ fun OfflineVideoPlayerScreen(
         localSegmentCount = localDanmakuSource.totalFileCount,
         isAudioOnly = task.isAudioOnly
     )
+    val isOfflineInPipMode by rememberOfflinePipMode(activity)
+    com.android.purebilibili.feature.video.player.PlayerBackgroundPlaybackLifecycleEffect(
+        player, "offline:$currentTaskId", isOfflineInPipMode,
+    ) {
+        (miniPlayerManager.sleepTimerFor(player) as? com.android.purebilibili.feature.audio.player.PlaybackSleepTimer.Countdown)?.deadlineMs
+    }
     val showDanmakuLayer = shouldShowOfflineDanmakuLayer(
         localSegmentCount = localDanmakuSource.totalFileCount,
         isAudioOnly = task.isAudioOnly,
-        danmakuEnabled = danmakuEnabled
+        danmakuEnabled = danmakuEnabled,
+        inPip = isOfflineInPipMode,
+        hideInPip = playerInteractionSettings.pipNoDanmakuEnabled,
     )
     val localSubtitleSource = key(task.id) {
         produceState(LocalSubtitleSource(), task.localSubtitleManifestPath) {
@@ -600,13 +649,16 @@ fun OfflineVideoPlayerScreen(
     var showSubtitleSheet by remember(currentTaskId) { mutableStateOf(false) }
     var showEpisodeSheet by remember(currentTaskId) { mutableStateOf(false) }
     var showSpeedSheet by remember(currentTaskId) { mutableStateOf(false) }
+    var speedMenuAnchor by remember { mutableStateOf<IntRect?>(null) }
+    val speedMenuSource = rememberAppGlassMenuSource()
     var isRefreshingSubtitle by remember(currentTaskId) { mutableStateOf(false) }
     var bottomControlsHeightPx by remember { mutableIntStateOf(0) }
     var observedPlaybackSpeed by remember(player) {
         mutableFloatStateOf(player.playbackParameters.speed)
     }
 
-    fun persistCurrentPlaybackPosition(activeTask: DownloadTask, activePlayer: ExoPlayer) {
+    fun persistCurrentPlaybackPosition(activePlayer: ExoPlayer) {
+        val activeTaskId = activePlayer.currentMediaItem?.mediaId ?: return
         // Read ExoPlayer state on its application thread before dispatching persistence.
         val positionMs = resolveOfflinePersistedPlaybackPosition(
             currentPositionMs = if (
@@ -620,7 +672,7 @@ fun OfflineVideoPlayerScreen(
         )
         playbackPersistenceScope.launch {
             DownloadManager.updatePlaybackPosition(
-                taskId = activeTask.id,
+                taskId = activeTaskId,
                 positionMs = positionMs
             )
         }
@@ -640,6 +692,7 @@ fun OfflineVideoPlayerScreen(
                 buffered = player.bufferedPosition
             )
             isPlaying = player.isPlaying
+            offlineSponsor.onPosition(context, value.current)
             if (player.playbackState == Player.STATE_READY && player.playerError == null) {
                 lastKnownPlaybackPosition = player.currentPosition.coerceAtLeast(0L)
             }
@@ -674,6 +727,16 @@ fun OfflineVideoPlayerScreen(
     // 获取 Activity
     fun getActivity(): Activity? = activity
 
+    val isOfflineActivityInMultiWindowMode = activity?.let {
+        com.android.purebilibili.feature.video.screen.isActivityInMultiWindowOrFloatingMode(
+            activity = it,
+            displayContext = displayContext,
+        )
+    } ?: displayContext.isInMultiWindowMode
+
+    val hideGlobalStatusBar = com.android.purebilibili.core.ui.LocalHideGlobalStatusBar.current
+    val appOrientationPolicy = com.android.purebilibili.core.util.LocalAppOrientationPolicy.current
+
     fun applyWindowMode(fullscreen: Boolean, mode: FullscreenMode) {
         val act = getActivity() ?: return
         val requestedOrientation = when (
@@ -682,6 +745,8 @@ fun OfflineVideoPlayerScreen(
                 displayContext = displayContext,
                 fullscreenMode = mode,
                 isVerticalVideo = isVerticalVideo,
+                isInMultiWindowMode = isOfflineActivityInMultiWindowMode,
+                appOrientationPolicy = appOrientationPolicy,
             )
         ) {
             OfflineRequestedOrientationMode.Unspecified ->
@@ -711,7 +776,10 @@ fun OfflineVideoPlayerScreen(
             windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
             val windowInsetsController = WindowCompat.getInsetsController(act.window, act.window.decorView)
-            windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
+            com.android.purebilibili.core.ui.showSystemBarsRespectingGlobalPolicy(
+                insetsController = windowInsetsController,
+                hideGlobalStatusBar = hideGlobalStatusBar,
+            )
         }
     }
 
@@ -737,24 +805,88 @@ fun OfflineVideoPlayerScreen(
             targetPositionMs = safeTarget,
             durationMs = duration
         )
+        offlineSponsor.onUserSeek(safeTarget)
         player.seekTo(safeTarget)
         if (shouldResume) {
             player.play()
         }
     }
 
-    fun switchEpisode(targetTaskId: String, fromBeginning: Boolean = false) {
-        if (targetTaskId == task.id) {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun prepareEpisode(episode: DownloadTask, episodeFile: File, positionMs: Long, play: Boolean) {
+        offlineSponsor.onMediaChanging(episode.id)
+        playbackFailure = null
+        lastKnownPlaybackPosition = positionMs
+        val splitAudioFile = episode.localAudioTrackPath?.let(::File)
+        if (splitAudioFile != null) {
+            val mediaSourceFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+            val videoSource = mediaSourceFactory.createMediaSource(
+                MediaItem.Builder().setMediaId(episode.id).setUri(Uri.fromFile(episodeFile)).build(),
+            )
+            val audioSource = mediaSourceFactory.createMediaSource(
+                MediaItem.Builder().setUri(Uri.fromFile(splitAudioFile)).build(),
+            )
+            player.setMediaSource(MergingMediaSource(videoSource, audioSource), positionMs)
+        } else {
+            player.setMediaItem(
+                MediaItem.Builder().setMediaId(episode.id).setUri(Uri.fromFile(episodeFile)).build(),
+                positionMs,
+            )
+        }
+        val payload = resolveOfflineMiniPlayerPayload(episode)
+        miniPlayerManager.updateOfflinePlaybackItem(
+            target = player,
+            bvid = payload.bvid,
+            title = payload.title,
+            cover = payload.coverUrl,
+            owner = payload.owner,
+            cid = payload.cid,
+        )
+        player.playWhenReady = play
+        player.prepare()
+    }
+
+    fun commitEpisodeSwitch(target: DownloadTask, targetFile: File, fromBeginning: Boolean) {
+        if (target.id == currentTaskId) {
             if (fromBeginning) {
                 seekToPosition(0L)
                 player.play()
             }
             return
         }
+        persistCurrentPlaybackPosition(player)
+        if (isLongPressing || longPressSpeedLocked) player.playbackParameters = originalPlaybackParameters
         fullscreenForNextEpisode = isFullscreen
-        restartEpisodeFromBeginning = fromBeginning
-        currentTaskId = targetTaskId
+        verifiedEpisodeFile = targetFile
+        currentTaskId = target.id
         showControls = true
+        prepareEpisode(
+            episode = target,
+            episodeFile = targetFile,
+            positionMs = if (fromBeginning) 0L else target.lastPlaybackPositionMs.coerceAtLeast(0L),
+            play = true,
+        )
+    }
+
+    fun switchEpisode(targetTaskId: String) {
+        episodeSwitchJob?.cancel()
+        if (targetTaskId == currentTaskId) {
+            miniPlayerManager.finishOfflinePlaybackIfEnded(player)
+            return
+        }
+        episodeSwitchJob = episodeSwitchScope.launch {
+            val target = DownloadManager.tasks.value[targetTaskId]
+            val targetFile = withContext(Dispatchers.IO) {
+                target?.let(::resolveOfflineDownloadFile)
+            }
+            episodeSwitchJob = null
+            if (target == null || targetFile == null) {
+                showOfflineFeedback(localizedString(R.string.w13_offline_file_deleted, "视频文件已被删除"))
+                miniPlayerManager.finishOfflinePlaybackIfEnded(player)
+                return@launch
+            }
+            commitEpisodeSwitch(target, targetFile, fromBeginning = false)
+        }
     }
 
     var effectiveLongPressSpeed by remember(player) { mutableFloatStateOf(longPressSpeed) }
@@ -768,7 +900,7 @@ fun OfflineVideoPlayerScreen(
         isLongPressing = isLongPressing,
         longPressSpeedLocked = longPressSpeedLocked,
         slideMode = longPressSlideMode,
-        effectiveLongPressSpeed = effectiveLongPressSpeed,
+        effectiveLongPressSpeedProvider = { effectiveLongPressSpeed },
         observedPlaybackSpeed = observedPlaybackSpeed,
         onApplySpeed = { speed -> player.playbackParameters = originalPlaybackParameters.withSpeed(speed) },
     )
@@ -809,7 +941,7 @@ fun OfflineVideoPlayerScreen(
         showZoomSnapHint = false
     }
 
-    LaunchedEffect(player, isFullscreen, viewportAspectRatio, playbackFailure) { restorePicture() }
+    LaunchedEffect(player, currentTaskId, isFullscreen, viewportAspectRatio, playbackFailure) { restorePicture() }
     LaunchedEffect(zoomMotionActive) {
         if (!zoomMotionActive && zoomSettleJob?.isActive == true) restorePicture()
     }
@@ -820,7 +952,7 @@ fun OfflineVideoPlayerScreen(
         }
     }
 
-    val multiTouchCallbacks = remember(player) {
+    val multiTouchCallbacks = remember(player, currentTaskId) {
         VideoPlayerMultiTouchCallbacks(
             getScale = { zoomScale },
             setScale = { zoomScale = it },
@@ -904,32 +1036,49 @@ fun OfflineVideoPlayerScreen(
 
     val onPlaybackEnded: () -> Unit by rememberUpdatedState(newValue = {
         isPlaying = false
-        val target = resolveOfflineEpisodeAfterPlayback(
-            queue = episodeQueue,
-            currentIndex = currentEpisodeIndex,
-            behavior = completionBehavior,
-            autoPlayEnabled = SettingsManager.getAutoPlaySync(context),
-        )
-        if (shouldAutoExitFullscreenOnPlaybackEnded(
-                mode = playerInteractionSettings.autoExitFullscreenMode,
-                isFullscreen = isFullscreen,
-                playbackState = Player.STATE_ENDED,
-                willContinueToNextItem = target != null,
-            )
-        ) {
-            toggleFullscreen()
-        }
-        if (target != null) {
-            switchEpisode(target.id, fromBeginning = true)
-        } else {
-            showControls = true
+        val endedItem = player.currentMediaItem
+        if (endedItem != null && episodeSwitchJob?.isActive != true) {
+            val autoPlay = SettingsManager.getAutoPlaySync(context)
+            val behavior = completionBehavior
+            episodeSwitchJob = episodeSwitchScope.launch {
+                val nextEpisode = withContext(Dispatchers.IO) {
+                    val latestTasks = DownloadManager.tasks.value
+                    val endedTask = latestTasks[endedItem.mediaId] ?: return@withContext null
+                    val queue = resolveOfflineEpisodeQueue(latestTasks.values, endedTask)
+                    val target = resolveOfflineEpisodeAfterPlayback(
+                        queue, queue.indexOfFirst { it.id == endedTask.id }, behavior, autoPlay,
+                    ) ?: return@withContext null
+                    resolveOfflineDownloadFile(target)?.let { target to it }
+                }
+                episodeSwitchJob = null
+                if (player.currentMediaItem?.mediaId != endedItem.mediaId ||
+                    player.playbackState != Player.STATE_ENDED
+                ) return@launch
+                val canContinue = nextEpisode != null && player.playWhenReady
+                if (!isOfflineInPipMode && shouldAutoExitFullscreenOnPlaybackEnded(
+                        mode = playerInteractionSettings.autoExitFullscreenMode,
+                        isFullscreen = isFullscreen,
+                        playbackState = Player.STATE_ENDED,
+                        willContinueToNextItem = canContinue,
+                    )
+                ) toggleFullscreen()
+                if (nextEpisode != null && canContinue) {
+                    commitEpisodeSwitch(nextEpisode.first, nextEpisode.second, fromBeginning = true)
+                } else {
+                    showControls = true
+                    miniPlayerManager.finishOfflinePlaybackIfEnded(player)
+                }
+            }
         }
     })
     val onPlaybackStarted: () -> Unit by rememberUpdatedState(newValue = {
-        if (!task.isAudioOnly && fullscreenForNextEpisode == null && !hasAutoEnteredFullscreen &&
+        if (!task.isAudioOnly && !isOfflineInPipMode && !isFullscreen &&
+            fullscreenForNextEpisode == null && !hasAutoEnteredFullscreen &&
             playerInteractionSettings.autoEnterFullscreenEnabled
         ) {
             hasAutoEnteredFullscreen = true
+            manualFullscreenRequested = true
+            manualPortraitHoldActive = false
             isFullscreen = true
         }
     })
@@ -938,7 +1087,7 @@ fun OfflineVideoPlayerScreen(
     LocalNavigationBackHandler(enabled = isFullscreen) {
         if (isScreenLocked) {
             showControls = true
-            showOfflineFeedback("请先解锁屏幕")
+            showOfflineFeedback(localizedString(R.string.w13_offline_unlock_first, "请先解锁屏幕"))
         } else {
             toggleFullscreen()
         }
@@ -956,24 +1105,29 @@ fun OfflineVideoPlayerScreen(
         ) {
             manualPortraitHoldActive = false
             activity?.applyPlayerRequestedOrientation(
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                requestedOrientation = com.android.purebilibili.core.util.resolveAppBaseRequestedOrientation(
+                    appOrientationPolicy
+                ),
                 displayContext = displayContext,
             )
         }
         previousOfflineDisplayRole = displayContext.foldableDisplayRole
     }
-    LaunchedEffect(activity, displayContext, isFullscreen, fullscreenMode, isVerticalVideo) {
+    LaunchedEffect(
+        activity,
+        displayContext,
+        isFullscreen,
+        fullscreenMode,
+        isVerticalVideo,
+        isOfflineActivityInMultiWindowMode,
+        appOrientationPolicy,
+    ) {
         fullscreenMode?.let { applyWindowMode(isFullscreen, it) }
     }
     val offlineFullscreenMode = fullscreenMode ?: FullscreenMode.AUTO
-    val isOfflineActivityInMultiWindowMode = activity?.let {
-        com.android.purebilibili.feature.video.screen.isActivityInMultiWindowOrFloatingMode(
-            activity = it,
-            displayContext = displayContext,
-        )
-    } ?: displayContext.isInMultiWindowMode
     val isOfflineOrientationDriven =
-        com.android.purebilibili.core.util.shouldUsePhonePlayerOrientation(displayContext) &&
+        appOrientationPolicy != com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE &&
+            com.android.purebilibili.core.util.shouldUsePhonePlayerOrientation(displayContext) &&
             !displayContext.usesInWindowFullscreen &&
             offlineFullscreenMode != FullscreenMode.NONE &&
             offlineFullscreenMode != FullscreenMode.VERTICAL &&
@@ -982,7 +1136,10 @@ fun OfflineVideoPlayerScreen(
         activity = activity,
         displayContext = displayContext,
         enabled = fullscreenMode != null && !isScreenLocked,
-        autoRotateEnabled = autoRotateEnabled,
+        autoRotateEnabled = com.android.purebilibili.core.util.resolveEffectiveAutoRotateSensorEnabled(
+            autoRotateEnabled = autoRotateEnabled,
+            appOrientationPolicy = appOrientationPolicy,
+        ),
         systemAutoRotateEnabled = systemAutoRotateEnabled,
         isOrientationDrivenFullscreen = isOfflineOrientationDriven,
         fullscreenMode = offlineFullscreenMode,
@@ -990,7 +1147,7 @@ fun OfflineVideoPlayerScreen(
         manualFullscreenRequested = manualFullscreenRequested,
         manualPortraitHoldActive = manualPortraitHoldActive,
         isInMultiWindowMode = isOfflineActivityInMultiWindowMode,
-        isInPictureInPictureMode = false,
+        isInPictureInPictureMode = isOfflineInPipMode,
         landscapeHoldEnabled = landscapeHoldEnabled,
         rotationSensitivity = rotationSensitivity,
         onReleaseManualPortraitHold = { manualPortraitHoldActive = false },
@@ -1001,22 +1158,15 @@ fun OfflineVideoPlayerScreen(
         },
         onSensorExitToPortrait = { isFullscreen = false },
     )
-    DisposableEffect(activity) {
-        onDispose {
-            activity?.applyPlayerRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
-            activity?.let { act ->
-                WindowCompat.getInsetsController(act.window, act.window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
-    }
+    RestoreOfflineWindowOnDispose(activity, appOrientationPolicy)
 
     DisposableEffect(player) {
-        var hasStartedPlayback = false
+        miniPlayerManager.retainPlayerForPage(player)
+        var startedTaskId: String? = null
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
-                    hasStartedPlayback = true
+                    startedTaskId = player.currentMediaItem?.mediaId
                     onPlaybackStarted()
                 }
             }
@@ -1039,7 +1189,10 @@ fun OfflineVideoPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) playbackFailure = null
-                if (playbackState == Player.STATE_ENDED && hasStartedPlayback) onPlaybackEnded()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                playerVideoSize = videoSize
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -1047,7 +1200,27 @@ fun OfflineVideoPlayerScreen(
             }
         }
         player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+        miniPlayerManager.setOfflinePlaybackEndHandler(player) {
+            if (startedTaskId == null || startedTaskId != player.currentMediaItem?.mediaId) {
+                false
+            } else {
+                startedTaskId = null
+                onPlaybackEnded()
+                true
+            }
+        }
+        onDispose {
+            offlineSponsor.clear()
+            miniPlayerManager.setOfflinePlaybackEndHandler(player, null)
+            player.removeListener(listener)
+            episodeSwitchJob?.cancel()
+            persistCurrentPlaybackPosition(player)
+            if (miniPlayerManager.isPlayerManaged(player)) {
+                miniPlayerManager.dismiss()
+            }
+            miniPlayerManager.releasePlayerFromPage(player)
+            player.release()
+        }
     }
 
     SideEffect {
@@ -1055,35 +1228,19 @@ fun OfflineVideoPlayerScreen(
         if (player.repeatMode != repeatMode) player.repeatMode = repeatMode
     }
 
-    LaunchedEffect(player, retryVersion) {
-        val shouldStart = retryVersion > 0 || fullscreenForNextEpisode != null ||
-            SettingsManager.getClickToPlay(context).first()
-        val restoredPosition = when {
-            retryVersion > 0 -> lastKnownPlaybackPosition
-            restartEpisodeFromBeginning -> 0L
-            else -> task.lastPlaybackPositionMs.coerceAtLeast(0L)
-        }
-        if (retryVersion == 0) {
-            speedPreferenceWrite?.join()
-            player.setPlaybackSpeed(SettingsManager.getPreferredPlaybackSpeed(context).first())
-        }
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), restoredPosition)
-        player.playWhenReady = shouldStart
-        player.prepare()
+    LaunchedEffect(player) {
+        val shouldStart = SettingsManager.getClickToPlay(context).first()
+        speedPreferenceWrite?.join()
+        val speed = SettingsManager.getPreferredPlaybackSpeed(context).first()
+        if (player.currentMediaItem != null) return@LaunchedEffect
+        player.setPlaybackSpeed(speed)
+        prepareEpisode(task, file, task.lastPlaybackPositionMs.coerceAtLeast(0L), shouldStart)
     }
 
-    DisposableEffect(player, task.id) {
+    DisposableEffect(player, danmakuManager) {
         danmakuManager.attachPlayer(player)
         onDispose {
-            persistCurrentPlaybackPosition(task, player)
             danmakuManager.detachPlayer(player)
-            if (miniPlayerManager.isPlayerManaged(player)) {
-                miniPlayerManager.dismiss()
-            } else {
-                miniPlayerManager.clearExternalPlayerIfMatches(player)
-            }
-            isLongPressing = false
-            player.release()
         }
     }
 
@@ -1103,44 +1260,6 @@ fun OfflineVideoPlayerScreen(
         danmakuManager.isEnabled = showDanmakuLayer
     }
 
-    DisposableEffect(player, offlineSessionRegistered, offlineMiniPlayerPayload) {
-        if (offlineSessionRegistered) {
-            miniPlayerManager.setVideoInfo(
-                bvid = offlineMiniPlayerPayload.bvid,
-                title = offlineMiniPlayerPayload.title,
-                cover = offlineMiniPlayerPayload.coverUrl,
-                owner = offlineMiniPlayerPayload.owner,
-                cid = offlineMiniPlayerPayload.cid,
-                externalPlayer = player
-            )
-            miniPlayerManager.updateMediaMetadata(
-                title = offlineMiniPlayerPayload.title,
-                artist = offlineMiniPlayerPayload.owner,
-                coverUrl = offlineMiniPlayerPayload.coverUrl
-            )
-        }
-
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!offlineSessionRegistered) return
-                miniPlayerManager.updateMediaMetadata(
-                    title = offlineMiniPlayerPayload.title,
-                    artist = offlineMiniPlayerPayload.owner,
-                    coverUrl = offlineMiniPlayerPayload.coverUrl
-                )
-            }
-
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                playerVideoSize = videoSize
-            }
-        }
-        player.addListener(listener)
-
-        onDispose {
-            player.removeListener(listener)
-        }
-    }
-
     LaunchedEffect(player, task.id) {
         var lastPersistedPosition = task.lastPlaybackPositionMs
         while (isActive) {
@@ -1149,6 +1268,7 @@ fun OfflineVideoPlayerScreen(
                 durationMs = player.duration
             )
             if (
+                player.currentMediaItem?.mediaId == task.id &&
                 player.playerError == null && player.playbackState == Player.STATE_READY &&
                 abs(resolvedPosition - lastPersistedPosition) >= 2_000L
             ) {
@@ -1191,7 +1311,7 @@ fun OfflineVideoPlayerScreen(
                                 fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.dp.toPx(),
                                 fullscreenBottomExclusionPx = FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.dp.toPx(),
                             )
-                            zoomScale > 1.01f || isMultiTouchActive || shouldIgnoreVideoPlayerDragStart(
+                            shouldIgnoreVideoPlayerDragStart(
                                 offsetY = downOffset.y,
                                 containerHeightPx = size.height.toFloat(),
                                 topGestureExclusionPx = gestureExclusions.topPx,
@@ -1218,15 +1338,8 @@ fun OfflineVideoPlayerScreen(
                             val currentWindowBrightness = attributes?.screenBrightness ?: -1f
 
                             if (currentWindowBrightness < 0) {
-                                try {
-                                    val sysBrightness = Settings.System.getInt(
-                                        context.contentResolver,
-                                        Settings.System.SCREEN_BRIGHTNESS
-                                    )
-                                    startBrightness = sysBrightness / 255f
-                                } catch (e: Exception) {
-                                    startBrightness = 0.5f
-                                }
+                                startBrightness = com.android.purebilibili.core.util.SystemBrightnessController
+                                    .readSystemBrightnessFraction(context)
                             } else {
                                 startBrightness = currentWindowBrightness
                             }
@@ -1311,14 +1424,9 @@ fun OfflineVideoPlayerScreen(
                                             getActivity()?.window?.attributes = getActivity()?.window?.attributes?.apply {
                                                 screenBrightness = newBrightness
                                             }
-                                            if (playerInteractionSettings.setSystemBrightnessEnabled &&
-                                                Settings.System.canWrite(context)
-                                            ) {
-                                                Settings.System.putInt(
-                                                    context.contentResolver,
-                                                    Settings.System.SCREEN_BRIGHTNESS,
-                                                    (newBrightness * 255f).roundToInt().coerceIn(1, 255),
-                                                )
+                                            if (playerInteractionSettings.setSystemBrightnessEnabled) {
+                                                com.android.purebilibili.core.util.SystemBrightnessController
+                                                    .writeSystemBrightnessFraction(context, newBrightness)
                                             }
                                             gesturePercent = newBrightness
                                         }
@@ -1363,7 +1471,7 @@ fun OfflineVideoPlayerScreen(
                     try {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
-                                if (!shouldEnableLongPressSpeedGesture(false, zoomScale, isMultiTouchActive)) {
+                                if (isMultiTouchActive) {
                                     return@detectDragGesturesAfterLongPress
                                 }
                                 startX = offset.x
@@ -1420,7 +1528,7 @@ fun OfflineVideoPlayerScreen(
                                         finishLongPressSpeedGesture()
                                         playerGestureHaptic(com.android.purebilibili.core.util.HapticType.MEDIUM)
                                         if (currentLongPressSpeedLockFeedbackEnabled) {
-                                            showOfflineFeedback("已解除倍速锁定")
+                                            showOfflineFeedback(localizedString(R.string.w13_offline_speed_unlocked, "已解除倍速锁定"))
                                         }
                                     } else if (shouldLockLongPressSpeedInTargetZone(
                                             isLongPressing = isLongPressing,
@@ -1438,7 +1546,7 @@ fun OfflineVideoPlayerScreen(
                                         }
                                         playerGestureHaptic(com.android.purebilibili.core.util.HapticType.MEDIUM)
                                         if (currentLongPressSpeedLockFeedbackEnabled) {
-                                            showOfflineFeedback("已锁定 ${formatLongPressSpeedLabel(effectiveLongPressSpeed)}")
+                                            val spdLabel = formatLongPressSpeedLabel(effectiveLongPressSpeed); showOfflineFeedback(localizedString(R.string.w13_offline_speed_locked_fmt, "已锁定 $spdLabel", spdLabel))
                                         }
                                     }
                                 }
@@ -1464,10 +1572,6 @@ fun OfflineVideoPlayerScreen(
                         onTap = { showControls = !showControls },
                         onDoubleTap = { offset ->
                             if (isScreenLocked) return@detectPlayerTapGestures
-                            if (zoomScale > 1.01f) {
-                                restorePicture()
-                                return@detectPlayerTapGestures
-                            }
                             val action = resolveFullscreenDoubleTapAction(
                                 relativeX = offset.x / size.width,
                                 doubleTapSeekEnabled = playerInteractionSettings.doubleTapSeekEnabled,
@@ -1521,7 +1625,7 @@ fun OfflineVideoPlayerScreen(
                     val triggerDistancePx = 20.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (showControls || showEpisodeSheet || zoomScale > 1.01f ||
+                        if (showControls || showEpisodeSheet ||
                             down.position.y < size.height - zoneHeightPx ||
                             abs(down.position.x - size.width / 2f) > halfWidthPx
                         ) return@awaitEachGesture
@@ -1545,7 +1649,7 @@ fun OfflineVideoPlayerScreen(
                         currentPlaybackIdentity = task.id,
                         player = player,
                         isFullscreen = isFullscreen,
-                        isInPipMode = false,
+                        isInPipMode = isOfflineInPipMode,
                         isScreenLocked = isScreenLocked,
                         twoFingerSpeedMode = twoFingerSpeedMode,
                         playbackSpeedOptions = playbackSpeedOptions,
@@ -1591,6 +1695,9 @@ fun OfflineVideoPlayerScreen(
                     }
                 }
                 val sharedSurfaceVisible = com.android.purebilibili.navigation3.LocalNavigationSharedSurfaceVisible.current
+                com.android.purebilibili.core.ui.foldable.ReportActiveFoldableSurfaceView(
+                    active = !useTextureSurface,
+                )
                 key(useTextureSurface) {
                     AndroidView(
                         factory = { ctx ->
@@ -1628,7 +1735,7 @@ fun OfflineVideoPlayerScreen(
                 }
                 // 封面常驻就绪，避免返回隐藏 PlayerView 首帧才异步挂载封面造成闪黑。
                 if (task.cover.isNotBlank()) {
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = task.cover,
                         contentDescription = if (!sharedSurfaceVisible) task.title else null,
                         contentScale = ContentScale.Crop,
@@ -1653,12 +1760,13 @@ fun OfflineVideoPlayerScreen(
                     useTextureVideoSurface = useTextureSurface,
                     anime4kActive = false,
                     capturePlayerPage = false,
-                    isInPipMode = false,
+                    isInPipMode = isOfflineInPipMode,
                 )
                 val danmakuOverlayVisible = showDanmakuLayer && sharedDanmakuVisible
                 val danmakuTargetFrameRateHz = rememberPlayerDanmakuTargetFrameRateHz(
                     player = player,
                     isPlaying = isPlaying && danmakuOverlayVisible && !task.isAudioOnly,
+                    videoSurfaceView = playerView?.videoSurfaceView,
                 )
                 key(danmakuManager, useIndependentDanmakuSurface) {
                     val lastTargetFrameRateRef = remember { floatArrayOf(0f) }
@@ -1712,7 +1820,7 @@ fun OfflineVideoPlayerScreen(
             // 2. 封面图（播放前显示，或是纯音频模式常驻显示）
             val showCover = (!player.isPlaying && player.playbackState == Player.STATE_IDLE) || task.isAudioOnly
             AnimatedVisibility(visible = showCover, enter = fadeIn(), exit = fadeOut()) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = coverModel,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
@@ -1806,7 +1914,7 @@ fun OfflineVideoPlayerScreen(
                 generation = jumpAheadGeneration,
                 enabled = doubleTapJumpAheadEnabled && playbackFailure == null,
                 isFullscreen = isFullscreen,
-                isInPipMode = false,
+                isInPipMode = isOfflineInPipMode,
                 isScreenLocked = isScreenLocked,
                 onJumpAhead = ::seekToPosition,
                 onClearCandidate = { jumpAheadCandidate = null },
@@ -1820,7 +1928,7 @@ fun OfflineVideoPlayerScreen(
 
             PlayerOrientationHint(
                 visible = showZoomSnapHint,
-                orientationHintText = "已缩放至铺满画面",
+                orientationHintText = stringResource(R.string.w13_offline_scaled_fill),
                 gestureMotionSpec = gestureMotionSpec,
                 modifier = Modifier.align(Alignment.Center).padding(bottom = 196.dp),
             )
@@ -1855,6 +1963,7 @@ fun OfflineVideoPlayerScreen(
                     .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp),
             )
 
+            val nextEpisodeLabel = stringResource(R.string.w13_next_ep)
             NextWatchOverlay(
                 player = player,
                 mediaKey = "offline:${task.id}",
@@ -1864,7 +1973,7 @@ fun OfflineVideoPlayerScreen(
                 resolve = {
                     episodeQueue.getOrNull(currentEpisodeIndex + 1)?.let { next ->
                         com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion(
-                            task.bvid, task.cid, next.bvid, next.cid, next.title, next.cover, "下一集",
+                            task.bvid, task.cid, next.bvid, next.cid, next.title, next.cover, nextEpisodeLabel,
                             playlistIndex = currentEpisodeIndex + 1
                         )
                     }
@@ -1877,6 +1986,7 @@ fun OfflineVideoPlayerScreen(
                         true
                     } else false
                 },
+                fallbackFromCountdown = true,
             )
 
             // 6. 顶部渐变遮罩
@@ -1934,7 +2044,7 @@ fun OfflineVideoPlayerScreen(
                     AppIconButton(onClick = { if (isFullscreen) toggleFullscreen() else onBack() }) {
                         AppIcon(
                             backIcon,
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.w13_back),
                             tint = Color.White,
                             modifier = Modifier.size(24.dp)
                         )
@@ -1965,7 +2075,7 @@ fun OfflineVideoPlayerScreen(
                             ) {
                                 AppIcon(
                                     imageVector = Icons.Outlined.List,
-                                    contentDescription = if (episodeQueue.size > 1) "选集" else "本地缓存",
+                                    contentDescription = stringResource(if (episodeQueue.size > 1) R.string.w13_episodes_short else R.string.w13_local_cache),
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -1973,7 +2083,7 @@ fun OfflineVideoPlayerScreen(
                                     text = if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
                                         "${currentEpisodeIndex + 1}/${episodeQueue.size}"
                                     } else {
-                                        "缓存库 ${allOfflinePlayableEpisodes.size}"
+                                        stringResource(R.string.w13_offline_library_count_fmt, allOfflinePlayableEpisodes.size)
                                     },
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelMedium,
@@ -1984,36 +2094,73 @@ fun OfflineVideoPlayerScreen(
                 }
             }
 
-            AnimatedVisibility(
-                visible = isFullscreen && showControls && playbackFailure == null &&
-                    (playerOverlaySettings.showFullscreenLockButton || isScreenLocked),
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.CenterStart)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
-                    .padding(start = 4.dp),
+            val offlineDensity = LocalDensity.current
+            val offlineConfig = LocalConfiguration.current
+            val offlineTabletopPolicy = if (appWindowAdaptiveInfo.posture == AppFoldPosture.Tabletop) {
+                com.android.purebilibili.core.util.resolvePlayerTabletopLayoutPolicy(
+                    foldPosture = appWindowAdaptiveInfo.posture,
+                    hingeOrientation = appWindowAdaptiveInfo.foldingFeature.hingeOrientation,
+                    hingeTopPx = appWindowAdaptiveInfo.foldingFeature.hingeBounds?.top,
+                    hingeBottomPx = appWindowAdaptiveInfo.foldingFeature.hingeBounds?.bottom,
+                    windowWidthPx = with(offlineDensity) { offlineConfig.screenWidthDp.dp.roundToPx() },
+                    windowHeightPx = with(offlineDensity) { offlineConfig.screenHeightDp.dp.roundToPx() },
+                    density = offlineDensity.density,
+                )
+            } else null
+            val offlineTabletopLowerTopDp = offlineTabletopPolicy?.lowerControlTopDp?.dp
+            Box(
+                modifier = if (offlineTabletopLowerTopDp != null) {
+                    Modifier.fillMaxSize().padding(top = offlineTabletopLowerTopDp, bottom = 72.dp)
+                } else {
+                    Modifier.fillMaxSize()
+                },
             ) {
-                PlayerControlsBackdropHost(enabled = LocalAppThemeConfig.current.playerGlassEnabled) {
-                    FullscreenLockButton(
-                        visualState = resolveFullscreenLockButtonVisualState(isScreenLocked),
-                        onClick = {
-                            isScreenLocked = !isScreenLocked
-                            playerGestureHaptic(com.android.purebilibili.core.util.HapticType.LIGHT)
-                            showOfflineFeedback(if (isScreenLocked) "屏幕已锁定" else "屏幕已解锁")
-                        },
-                        cornerRadiusDp = 8,
-                        iconSizeDp = 15,
-                    )
+                AnimatedVisibility(
+                    visible = isFullscreen && (showControls || offlineTabletopLowerTopDp != null) && playbackFailure == null &&
+                        (playerOverlaySettings.showFullscreenLockButton || isScreenLocked),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                        .padding(start = 4.dp),
+                ) {
+                    PlayerControlsBackdropHost(enabled = LocalAppThemeConfig.current.playerGlassEnabled) {
+                        FullscreenLockButton(
+                            visualState = resolveFullscreenLockButtonVisualState(isScreenLocked),
+                            onClick = {
+                                isScreenLocked = !isScreenLocked
+                                playerGestureHaptic(com.android.purebilibili.core.util.HapticType.LIGHT)
+                                showOfflineFeedback(context.getString(if (isScreenLocked) R.string.w13_screen_locked else R.string.w13_screen_unlocked))
+                            },
+                            cornerRadiusDp = 8,
+                            iconSizeDp = 15,
+                        )
+                    }
                 }
             }
 
             PlayerRestorePictureButton(
-                visible = zoomRestoreLabel != null && playbackFailure == null && !isScreenLocked,
-                label = zoomRestoreLabel ?: "还原画面",
+                visible = showControls && !isMultiTouchActive && playbackFailure == null && !isScreenLocked,
+                scaleProvider = { zoomScale },
+                showScaleBadge = pinchZoomSnapAndBadgeEnabled,
                 uiLayoutPolicy = uiLayoutPolicy,
                 onRestore = ::restorePicture,
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = uiLayoutPolicy.restoreButtonBottomOffsetDp.dp),
+            )
+
+            SponsorSkipButton(
+                segment = offlineSponsor.manualSegment,
+                visible = offlineSponsor.manualSegment != null && !isScreenLocked,
+                onSkip = { offlineSponsor.manualSegment?.UUID?.let(offlineSponsor::skip) },
+                onDismiss = offlineSponsor::dismissPrompt,
+                onVote = null,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(
+                    bottom = with(LocalDensity.current) {
+                        (if (showControls) bottomControlsHeightPx else 0).toDp()
+                    } + 12.dp,
+                    end = 8.dp,
+                ),
             )
 
             // 9. 底部控制栏
@@ -2034,12 +2181,18 @@ fun OfflineVideoPlayerScreen(
                     OfflineProgressBar(
                         progress = progressState,
                         viewPoints = task.viewPoints.orEmpty(),
+                        sponsorMarkers = offlineSponsor.markers,
                         scrubbingConfig = VideoProgressScrubbingConfig(
                             fineScrubbingEnabled = playerOverlaySettings.progressFineScrubbingEnabled,
                             snapAndOriginCancelEnabled = playerOverlaySettings.progressSnapAndOriginCancelEnabled,
+                            relativeDragEnabled = playerOverlaySettings.progressRelativeDragEnabled,
                         ),
                         onSeek = ::seekToPosition,
                     )
+
+                    if (offlineSponsor.segmentInfo.isNotEmpty()) {
+                        AppTextButton(onClick = { showSponsorSegments = true }) { AppText(stringResource(R.string.w13_segment_info)) }
+                    }
 
                     Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
 
@@ -2067,12 +2220,12 @@ fun OfflineVideoPlayerScreen(
                                     ) {
                                         AppIcon(
                                             Icons.Outlined.SkipPrevious,
-                                            contentDescription = "上一集",
+                                            contentDescription = stringResource(R.string.w13_prev_ep),
                                             tint = Color.White,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
-                                        AppText("上一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                        AppText(stringResource(R.string.w13_prev_ep), color = Color.White, style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -2088,15 +2241,15 @@ fun OfflineVideoPlayerScreen(
                                 ) {
                                     AppIcon(
                                         imageVector = Icons.Outlined.List,
-                                        contentDescription = "选集列表",
+                                        contentDescription = stringResource(R.string.w13_episode_list_cd),
                                         tint = Color.White,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     AppText(
                                         text = if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
-                                            "选集 ${currentEpisodeIndex + 1}/${episodeQueue.size}"
+                                            stringResource(R.string.w13_offline_ep_progress_fmt, currentEpisodeIndex + 1, episodeQueue.size)
                                         } else {
-                                            "切换本地缓存 (${allOfflinePlayableEpisodes.size})"
+                                            stringResource(R.string.w13_offline_switch_cache_fmt, allOfflinePlayableEpisodes.size)
                                         },
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
@@ -2117,11 +2270,11 @@ fun OfflineVideoPlayerScreen(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AppText("下一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                        AppText(stringResource(R.string.w13_next_ep), color = Color.White, style = MaterialTheme.typography.labelMedium)
                                         Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
                                         AppIcon(
                                             Icons.Outlined.SkipNext,
-                                            contentDescription = "下一集",
+                                            contentDescription = stringResource(R.string.w13_next_ep),
                                             tint = Color.White,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -2144,7 +2297,7 @@ fun OfflineVideoPlayerScreen(
                         ) {
                             AppIcon(
                                 if (isPlaying) Icons.Outlined.Pause else playIcon,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                contentDescription = stringResource(if (isPlaying) R.string.w13_pause else R.string.w13_play),
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
@@ -2168,7 +2321,21 @@ fun OfflineVideoPlayerScreen(
                                 Color.White.copy(alpha = 0.15f)
                             },
                             shape = AppShapes.container(ContainerLevel.Chip),
-                            modifier = Modifier.height(40.dp),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .onGloballyPositioned { coordinates ->
+                                    val bounds = coordinates.boundsInWindow()
+                                    speedMenuAnchor = IntRect(
+                                        bounds.left.roundToInt(),
+                                        bounds.top.roundToInt(),
+                                        bounds.right.roundToInt(),
+                                        bounds.bottom.roundToInt(),
+                                    )
+                                }
+                                .appGlassMenuSource(
+                                    speedMenuSource,
+                                    onOpen = { showSpeedSheet = true },
+                                ),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -2178,7 +2345,7 @@ fun OfflineVideoPlayerScreen(
                                     text = if (speedHighlighted) {
                                         formatLongPressSpeedLabel(observedPlaybackSpeed)
                                     } else {
-                                        "倍速"
+                                        stringResource(R.string.w13_playback_speed)
                                     },
                                     color = if (speedHighlighted) activeControlColors.contentColor else Color.White,
                                     style = MaterialTheme.typography.labelMedium,
@@ -2203,7 +2370,7 @@ fun OfflineVideoPlayerScreen(
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     AppIcon(
                                         commentIcon,
-                                        contentDescription = if (danmakuEnabled) "关闭弹幕" else "开启弹幕",
+                                        contentDescription = stringResource(if (danmakuEnabled) R.string.w13_close_dm else R.string.w13_open_dm),
                                         tint = if (danmakuEnabled) activeControlColors.contentColor else Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
@@ -2232,7 +2399,7 @@ fun OfflineVideoPlayerScreen(
                                         } else {
                                             Icons.Outlined.ClosedCaptionOff
                                         },
-                                        contentDescription = "字幕设置",
+                                        contentDescription = stringResource(R.string.w13_subtitle_settings),
                                         tint = if (subtitleActive) activeControlColors.contentColor else Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
@@ -2256,7 +2423,7 @@ fun OfflineVideoPlayerScreen(
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                 AppIcon(
                                     if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                                    contentDescription = if (isFullscreen) "退出全屏" else "全屏",
+                                    contentDescription = stringResource(if (isFullscreen) R.string.w13_exit_fullscreen else R.string.w13_fullscreen),
                                     tint = if (!isFullscreen) activeControlColors.contentColor else Color.White,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -2285,7 +2452,7 @@ fun OfflineVideoPlayerScreen(
                     Box(contentAlignment = Alignment.Center) {
                         AppIcon(
                             playIcon,
-                            contentDescription = "播放",
+                            contentDescription = stringResource(R.string.w13_play),
                             tint = Color.White.copy(alpha = 0.95f),
                             modifier = Modifier.size(42.dp)
                         )
@@ -2307,7 +2474,7 @@ fun OfflineVideoPlayerScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AppText("播放失败", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                        AppText(stringResource(R.string.w13_playback_failed), color = Color.White, style = MaterialTheme.typography.titleLarge)
                         AppText(
                             failure.message,
                             color = Color.White.copy(alpha = 0.85f),
@@ -2317,10 +2484,10 @@ fun OfflineVideoPlayerScreen(
                             AppButton(onClick = {
                                 playbackFailure = null
                                 showControls = true
-                                retryVersion++
-                            }) { AppText("重新播放") }
+                                prepareEpisode(task, file, lastKnownPlaybackPosition, play = true)
+                            }) { AppText(stringResource(R.string.w13_replay)) }
                         }
-                        AppTextButton(onClick = onBack) { AppText("返回", color = Color.White) }
+                        AppTextButton(onClick = onBack) { AppText(stringResource(R.string.w13_back), color = Color.White) }
                     }
                 }
             }
@@ -2335,6 +2502,12 @@ fun OfflineVideoPlayerScreen(
             )
         }
     }
+    val latestOfflinePlayerSurface = androidx.compose.runtime.rememberUpdatedState(offlinePlayerSurface)
+    val movableOfflinePlayerSurface = remember {
+        androidx.compose.runtime.movableContentOf {
+            latestOfflinePlayerSurface.value()
+        }
+    }
     // 无二级内容的播放器仅避让物理遮挡铰链；软折痕跨整窗，避免半开下半屏留黑。
     val offlineOccludingHingePresent = appWindowAdaptiveInfo.foldingFeature
         .layoutHinges()
@@ -2342,10 +2515,27 @@ fun OfflineVideoPlayerScreen(
     if (offlineOccludingHingePresent) {
         com.android.purebilibili.core.ui.adaptive.AppHingePaneLayout(
             modifier = Modifier.fillMaxSize().background(Color.Black),
-            primaryContent = offlinePlayerSurface,
+            primaryContent = movableOfflinePlayerSurface,
         )
     } else {
-        offlinePlayerSurface()
+        movableOfflinePlayerSurface()
+    }
+
+    sponsorConfig?.let { config ->
+        if (showSponsorSegments && offlineSponsor.segmentInfo.isNotEmpty()) {
+            PlayerSponsorSegmentsPanel(
+                markers = offlineSponsor.segmentInfo,
+                behaviorForCategory = config::behaviorFor,
+                minimumSegmentDurationSeconds = config.minimumSegmentDurationSeconds,
+                categoryColors = config.categoryColorHex,
+                onSeek = ::seekToPosition,
+                onSkip = offlineSponsor::skip,
+                onVote = { _, _ -> },
+                onChangeCategory = { _, _ -> },
+                onDismiss = { showSponsorSegments = false },
+                allowVoting = false,
+            )
+        }
     }
 
     if (showSubtitleSheet && !task.isAudioOnly) {
@@ -2355,17 +2545,17 @@ fun OfflineVideoPlayerScreen(
             onDismiss = { showSubtitleSheet = false },
             onRefreshSubtitle = {
                 if (!NetworkUtils.isNetworkAvailable(context)) {
-                    showOfflineFeedback("当前无网络，无法拉取字幕")
+                    showOfflineFeedback(context.getString(R.string.w13_offline_no_net_sub))
                 } else if (!isRefreshingSubtitle) {
                     isRefreshingSubtitle = true
                     feedbackScope.launch {
                         try {
                             DownloadManager.refreshTaskSubtitle(task.id)
                                 .onSuccess { count ->
-                                    showOfflineFeedback("已缓存 $count 条字幕轨道")
+                                    showOfflineFeedback(context.getString(R.string.w13_offline_cached_subs_fmt, count))
                                 }
                                 .onFailure { error ->
-                                    showOfflineFeedback(error.message ?: "获取字幕失败")
+                                    showOfflineFeedback(error.message ?: context.getString(R.string.w13_offline_fetch_sub_failed))
                                 }
                         } finally {
                             isRefreshingSubtitle = false
@@ -2392,11 +2582,10 @@ fun OfflineVideoPlayerScreen(
                 if (targetTask.id != task.id) {
                     feedbackScope.launch {
                         DownloadManager.removeTask(targetTask.id)
-                        android.widget.Toast.makeText(
+                        AppStatusPillBus.showOrToast(
                             context,
-                            "已删除「${targetTask.episodeLabel ?: targetTask.title}」",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
+                            context.getString(R.string.w13_offline_deleted_target_fmt, targetTask.episodeLabel ?: targetTask.title)
+                        )
                     }
                 }
             },
@@ -2404,17 +2593,31 @@ fun OfflineVideoPlayerScreen(
         )
     }
 
-    if (showSpeedSheet) {
-        OfflineSpeedPickerSheet(
-            options = playbackSpeedOptions,
-            currentSpeed = observedPlaybackSpeed,
-            onSelectSpeed = { speed ->
-                applyExplicitPlaybackSpeed(speed)
-                rememberExplicitPlaybackSpeed(speed)
-                showSpeedSheet = false
-            },
-            onDismiss = { showSpeedSheet = false },
-        )
+    val anchoredGlassMenus = com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
+    CompositionLocalProvider(
+        com.android.purebilibili.core.ui.components.LocalAppGlassMenuSource provides speedMenuSource,
+    ) {
+        if (showSpeedSheet) {
+            PlayerNativeMenuTheme {
+                SpeedSelectionMenuDialog(
+                    currentSpeed = observedPlaybackSpeed,
+                    onSpeedSelected = { speed ->
+                        applyExplicitPlaybackSpeed(speed)
+                        rememberExplicitPlaybackSpeed(speed)
+                        showSpeedSheet = false
+                    },
+                    onDismiss = { showSpeedSheet = false },
+                    anchorBounds = speedMenuAnchor.takeIf { anchoredGlassMenus },
+                    placement = if (anchoredGlassMenus) {
+                        SpeedSelectionMenuPlacement.ANCHOR_END
+                    } else if (isFullscreen) {
+                        SpeedSelectionMenuPlacement.RIGHT_SIDE
+                    } else {
+                        SpeedSelectionMenuPlacement.CENTER
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -2470,6 +2673,7 @@ private fun OfflineEpisodePickerSheet(
         onDismissRequest = onDismiss,
         useWindowPredictiveBack = true,
     ) {
+        StatusBarScrollableContent(listState, enabled = pendingDeleteEpisode == null, overlay = true)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2483,7 +2687,7 @@ private fun OfflineEpisodePickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 AppText(
-                    text = if (displayingAll) "全部本地缓存" else groupTitle,
+                    text = if (displayingAll) stringResource(R.string.w13_offline_all_cache) else groupTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = AppContentColors.primaryText(),
@@ -2502,12 +2706,12 @@ private fun OfflineEpisodePickerSheet(
                     AppFilterChip(
                         selected = !showAllLibrary,
                         onClick = { showAllLibrary = false },
-                        label = { AppText("当前列表 (${episodes.size})") },
+                        label = { AppText(stringResource(R.string.w13_offline_cur_list_fmt, episodes.size)) },
                     )
                     AppFilterChip(
                         selected = showAllLibrary,
                         onClick = { showAllLibrary = true },
-                        label = { AppText("全部缓存 (${allOfflineEpisodes.size})") },
+                        label = { AppText(stringResource(R.string.w13_offline_all_cache_fmt, allOfflineEpisodes.size)) },
                     )
                 }
             }
@@ -2515,7 +2719,7 @@ private fun OfflineEpisodePickerSheet(
                 AppLiquidAwareSearchField(
                     query = episodeQuery,
                     onQueryChange = { episodeQuery = it },
-                    placeholder = "搜索选集、分 P 或 BV 号",
+                    placeholder = stringResource(R.string.w13_offline_search_hint),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -2540,10 +2744,10 @@ private fun OfflineEpisodePickerSheet(
                             append(" · ")
                             append(FormatUtils.formatDuration(item.duration))
                         }
-                        if (item.localSubtitlePaths.isNotEmpty()) append(" · 字幕")
-                        if (item.localDanmakuSegmentPaths.isNotEmpty()) append(" · 弹幕")
+                        if (item.localSubtitlePaths.isNotEmpty()) append(localizedString(R.string.w13_dl_dot_subtitle, " · 字幕"))
+                        if (item.localDanmakuSegmentPaths.isNotEmpty()) append(localizedString(R.string.w13_dl_dot_danmaku, " · 弹幕"))
                         if (item.lastPlaybackPositionMs > 1_000L && !selected) {
-                            append(" · 上次看到 ")
+                            append(localizedString(R.string.w13_offline_last_watched_prefix, " · 上次看到 "))
                             append(FormatUtils.formatDuration((item.lastPlaybackPositionMs / 1000L).toInt()))
                         }
                     }
@@ -2581,7 +2785,7 @@ private fun OfflineEpisodePickerSheet(
                                 ) {
                                     AppIcon(
                                         imageVector = Icons.Outlined.Delete,
-                                        contentDescription = "删除此缓存",
+                                        contentDescription = stringResource(R.string.w13_offline_delete_item_cd),
                                         tint = AppContentColors.error(),
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -2597,8 +2801,8 @@ private fun OfflineEpisodePickerSheet(
     pendingDeleteEpisode?.let { target ->
         AppAlertDialog(
             onDismissRequest = { pendingDeleteEpisode = null },
-            title = { AppText("删除本地缓存") },
-            text = { AppText("确定删除「${target.episodeLabel ?: target.title}」的本地缓存文件吗？") },
+            title = { AppText(stringResource(R.string.w13_offline_delete_title)) },
+            text = { AppText(stringResource(R.string.w13_offline_delete_confirm_fmt, target.episodeLabel ?: target.title)) },
             confirmButton = {
                 AppTextButton(
                     onClick = {
@@ -2606,59 +2810,15 @@ private fun OfflineEpisodePickerSheet(
                         onDeleteEpisode?.invoke(target)
                     },
                 ) {
-                    AppText("删除", color = AppContentColors.error())
+                    AppText(stringResource(R.string.w13_delete), color = AppContentColors.error())
                 }
             },
             dismissButton = {
                 AppTextButton(onClick = { pendingDeleteEpisode = null }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.w13_cancel))
                 }
             },
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OfflineSpeedPickerSheet(
-    options: List<Float>,
-    currentSpeed: Float,
-    onSelectSpeed: (Float) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AppModalBottomSheet(
-        onDismissRequest = onDismiss,
-        useWindowPredictiveBack = true,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AppText(
-                text = "播放倍速",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = AppContentColors.primaryText(),
-            )
-            options.forEach { speed ->
-                val selected = abs(speed - currentSpeed) < 0.01f
-                AppSingleChoiceRow(
-                    selected = selected,
-                    onClick = { onSelectSpeed(speed) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AppText(
-                        text = formatLongPressSpeedLabel(speed),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) AppContentColors.accent() else AppContentColors.primaryText(),
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -2698,7 +2858,7 @@ private fun OfflineSubtitleControlSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AppText(
-                text = "离线字幕",
+                text = stringResource(R.string.w13_offline_subtitles_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = AppContentColors.primaryText(),
@@ -2708,8 +2868,8 @@ private fun OfflineSubtitleControlSheet(
                 if (displayOptions.size > 1) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         AppText(
-                            text = "显示模式",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(R.string.w13_sub_display_mode),
+                            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                             color = AppContentColors.secondaryText(),
                         )
                         androidx.compose.foundation.layout.FlowRow(
@@ -2731,8 +2891,8 @@ private fun OfflineSubtitleControlSheet(
                 if (controls.trackOptions.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         AppText(
-                            text = "字幕轨道",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(R.string.w13_sub_tracks),
+                            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                             color = AppContentColors.secondaryText(),
                         )
                         controls.trackOptions.forEach { option ->
@@ -2763,7 +2923,7 @@ private fun OfflineSubtitleControlSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppText(
-                        text = "大号字幕",
+                        text = stringResource(R.string.w13_sub_large_text),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppContentColors.primaryText(),
                         modifier = Modifier.weight(1f),
@@ -2779,7 +2939,7 @@ private fun OfflineSubtitleControlSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppText(
-                        text = "锁定字幕位置",
+                        text = stringResource(R.string.w13_sub_lock_position),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppContentColors.primaryText(),
                         modifier = Modifier.weight(1f),
@@ -2791,7 +2951,7 @@ private fun OfflineSubtitleControlSheet(
                 }
             } else {
                 AppText(
-                    text = "当前缓存尚未包含字幕，可联网更新或导入本地字幕文件（支持 SRT / VTT / ASS / JSON）。",
+                    text = stringResource(R.string.w13_offline_sub_empty_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                 )
@@ -2815,7 +2975,7 @@ private fun OfflineSubtitleControlSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    AppText("导入字幕")
+                    AppText(stringResource(R.string.w13_sub_import))
                 }
 
                 if (controls.trackAvailable) {
@@ -2831,7 +2991,7 @@ private fun OfflineSubtitleControlSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        AppText("导出字幕")
+                        AppText(stringResource(R.string.w13_sub_export))
                     }
                 }
 
@@ -2847,7 +3007,7 @@ private fun OfflineSubtitleControlSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    AppText("样式与偏移")
+                    AppText(stringResource(R.string.w13_sub_style_offset))
                 }
 
                 AppOutlinedButton(
@@ -2860,7 +3020,7 @@ private fun OfflineSubtitleControlSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    AppText(if (isRefreshingSubtitle) "正在拉取…" else "联网更新字幕")
+                    AppText(stringResource(if (isRefreshingSubtitle) R.string.w13_sub_fetching else R.string.w13_sub_update_online))
                 }
             }
         }
@@ -2880,6 +3040,7 @@ private data class ProgressInfo(
 private fun OfflineProgressBar(
     progress: ProgressInfo,
     viewPoints: List<ViewPoint>,
+    sponsorMarkers: List<SponsorProgressMarker>,
     scrubbingConfig: VideoProgressScrubbingConfig,
     onSeek: (Long) -> Unit,
 ) {
@@ -2897,34 +3058,59 @@ private fun OfflineProgressBar(
         LocalVideoProgressScrubbingConfig provides scrubbingConfig,
         LocalPlayerControlGlassEnabled provides playerGlassEnabled,
     ) {
-        if (playerGlassEnabled) {
-            GlassVideoProgressBar(
-                currentPosition = progress.current,
-                displayPositionMs = progress.current,
-                displayPositionProvider = displayPositionProvider,
-                duration = progress.duration,
-                bufferedPosition = progress.buffered,
-                isSeekScrubbing = isScrubbing,
-                layoutPolicy = layoutPolicy,
-                viewPoints = viewPoints,
-                onSeek = commitSeek,
-                onSeekDragStart = { isScrubbing = true },
-                onSeekDragCancel = { isScrubbing = false },
+        VideoProgressBar(
+            currentPosition = progress.current,
+            displayPositionMs = progress.current,
+            displayPositionProvider = displayPositionProvider,
+            duration = progress.duration,
+            bufferedPosition = progress.buffered,
+            isSeekScrubbing = isScrubbing,
+            layoutPolicy = layoutPolicy,
+            viewPoints = viewPoints,
+            sponsorMarkers = sponsorMarkers,
+            onSeek = commitSeek,
+            onSeekDragStart = { isScrubbing = true },
+            onSeekDragCancel = { isScrubbing = false },
+        )
+    }
+}
+
+@Composable
+private fun rememberOfflinePipMode(activity: Activity?): androidx.compose.runtime.State<Boolean> {
+    val pipMode = remember(activity) {
+        mutableStateOf(android.os.Build.VERSION.SDK_INT >= 24 && activity?.isInPictureInPictureMode == true)
+    }
+    DisposableEffect(activity) {
+        val componentActivity = activity as? androidx.activity.ComponentActivity
+        val listener = androidx.core.util.Consumer<androidx.core.app.PictureInPictureModeChangedInfo> {
+            pipMode.value = it.isInPictureInPictureMode
+        }
+        componentActivity?.addOnPictureInPictureModeChangedListener(listener)
+        onDispose { componentActivity?.removeOnPictureInPictureModeChangedListener(listener) }
+    }
+    return pipMode
+}
+
+@Composable
+private fun RestoreOfflineWindowOnDispose(
+    activity: Activity?,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy,
+) {
+    val hideGlobalStatusBarOnDispose = com.android.purebilibili.core.ui.LocalHideGlobalStatusBar.current
+    val latestAppOrientationPolicy by rememberUpdatedState(appOrientationPolicy)
+    DisposableEffect(activity, hideGlobalStatusBarOnDispose) {
+        onDispose {
+            activity?.applyPlayerRequestedOrientation(
+                com.android.purebilibili.core.util.resolveAppBaseRequestedOrientation(
+                    latestAppOrientationPolicy
+                )
             )
-        } else {
-            VideoProgressBar(
-                currentPosition = progress.current,
-                displayPositionMs = progress.current,
-                displayPositionProvider = displayPositionProvider,
-                duration = progress.duration,
-                bufferedPosition = progress.buffered,
-                isSeekScrubbing = isScrubbing,
-                layoutPolicy = layoutPolicy,
-                viewPoints = viewPoints,
-                onSeek = commitSeek,
-                onSeekDragStart = { isScrubbing = true },
-                onSeekDragCancel = { isScrubbing = false },
-            )
+            activity?.let { act ->
+                com.android.purebilibili.core.ui.showSystemBarsRespectingGlobalPolicy(
+                    insetsController = WindowCompat.getInsetsController(act.window, act.window.decorView),
+                    hideGlobalStatusBar = hideGlobalStatusBarOnDispose,
+                )
+            }
         }
     }
 }

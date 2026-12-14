@@ -32,8 +32,6 @@ class TabletVideoLayoutPolicyTest {
                 preferRelated = false,
             ),
         )
-        assertEquals(1, resolveTabletCinemaDefaultTab(TabletSecondaryDefaultTab.RELATED))
-        assertEquals(0, resolveTabletCinemaDefaultTab(TabletSecondaryDefaultTab.COMMENTS))
         assertEquals(
             1,
             resolveTabletCommentTabIndex(
@@ -42,6 +40,8 @@ class TabletVideoLayoutPolicyTest {
         )
         assertEquals(TabletSecondaryDefaultTab.RELATED, TabletSecondaryDefaultTab.fromValue(99))
         assertTrue(shouldShowTabletSecondaryDanmakuActions())
+        assertTrue(shouldShowTabletSecondaryDanmakuActions(enabled = true))
+        assertFalse(shouldShowTabletSecondaryDanmakuActions(enabled = false))
     }
 
     @Test
@@ -76,7 +76,7 @@ class TabletVideoLayoutPolicyTest {
         assertTrue(source.contains("text = if (isExpanded) \"收起\" else \"展开\""))
         assertTrue(source.contains("padding(horizontal = 16.dp, vertical = 12.dp)"))
         assertTrue(source.contains("NativeDanmakuToggleButton("))
-        assertTrue(source.contains("shouldShowTabletSecondaryDanmakuActions()"))
+        assertTrue(source.contains("shouldShowTabletSecondaryDanmakuActions(showDanmakuActions)"))
         assertTrue(source.contains("trailingContent = ownerTrailingContent"))
     }
 
@@ -105,5 +105,73 @@ class TabletVideoLayoutPolicyTest {
         assertEquals(0.66f, policy.primaryRatio)
         assertEquals(1240, policy.playerMaxWidthDp)
         assertEquals(1160, policy.infoMaxWidthDp)
+    }
+
+    @Test
+    fun compactLandscapePhone_balancesSplitRatioAndCapsPlayerHeight() {
+        val policy = resolveTabletVideoLayoutPolicy(widthDp = 844, heightDp = 390)
+        assertEquals(0.56f, policy.primaryRatio)
+        assertFalse(policy.useTabletopLayout)
+
+        val (_, playerHeightDp) = resolveTabletTheaterPlayerSizeDp(
+            availableWidthDp = 844f * policy.primaryRatio,
+            screenHeightDp = 390,
+            isTheaterMode = false,
+            useTabletopLayout = false,
+            policyMaxWidthDp = policy.playerMaxWidthDp,
+        )
+        assertTrue(playerHeightDp <= 390f * 0.68f + 0.5f)
+    }
+
+    @Test
+    fun secondaryCommentTabHonorsCommentCountSettingAndSeparatesMeasurementWidth() {
+        val tabs = listOf(TabletSecondaryTab.RELATED, TabletSecondaryTab.COMMENTS, TabletSecondaryTab.QUEUE)
+        val shown = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = "128",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论 128", "播放列表"), shown.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), shown.measurementLabels)
+
+        val unknownCount = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = null,
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), unknownCount.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), unknownCount.measurementLabels)
+
+        val zeroCount = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = "0",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论 0", "播放列表"), zeroCount.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), zeroCount.measurementLabels)
+
+        val hidden = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = false,
+            formattedCommentCount = "128",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), hidden.displayLabels)
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), hidden.measurementLabels)
     }
 }

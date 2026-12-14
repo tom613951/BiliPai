@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.download
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -27,6 +29,8 @@ import com.android.purebilibili.core.ui.components.AppSurface
 import java.io.File
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 文件夹选择面板：手机使用底部弹层，大屏沿用共用居中呈现策略。
@@ -80,6 +84,7 @@ fun DirectorySelectionDialog(
         onDismissRequest = onDismiss,
         useWindowPredictiveBack = true,
     ) {
+        StatusBarScrollableContent(listState, overlay = true)
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -91,7 +96,7 @@ fun DirectorySelectionDialog(
                 Column {
                     // 1. 顶部标题和当前路径
                     AppText(
-                        text = "选择存储位置",
+                        text = stringResource(R.string.w13_dl_choose_storage),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -136,12 +141,12 @@ fun DirectorySelectionDialog(
                         ) {
                             AppIcon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "上级目录",
+                                contentDescription = stringResource(R.string.w13_dl_parent_dir_cd),
                                 tint = AppContentColors.accent()
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             AppText(
-                                text = ".. (返回上级)",
+                                text = stringResource(R.string.w13_dl_parent_dir_label),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -157,13 +162,13 @@ fun DirectorySelectionDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         AppText(
-                            text = "空文件夹",
+                            text = stringResource(R.string.w13_dl_empty_folder),
                             color = AppContentColors.secondaryText()
                         )
                     }
                 }
             } else {
-                items(fileList, key = { it.absolutePath }) { file ->
+                items(fileList, key = { it.absolutePath }, contentType = { "directory" }) { file ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -207,7 +212,7 @@ fun DirectorySelectionDialog(
                             modifier = Modifier.weight(1f),
                             shape = AppShapes.container(ContainerLevel.Chip)
                         ) {
-                            AppText("取消")
+                            AppText(stringResource(R.string.w13_cancel))
                         }
 
                         AppButton(
@@ -215,7 +220,7 @@ fun DirectorySelectionDialog(
                             modifier = Modifier.weight(1f),
                             shape = AppShapes.container(ContainerLevel.Chip)
                         ) {
-                            AppText("选择此目录")
+                            AppText(stringResource(R.string.w13_dl_choose_this_dir))
                         }
                     }
                 }

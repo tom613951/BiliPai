@@ -3,30 +3,41 @@ package com.android.purebilibili.feature.plugin
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.core.coroutines.AppScope
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
 import com.android.purebilibili.core.plugin.PluginManager
+import com.android.purebilibili.core.ui.components.LocalListAuxiliaryWorkAllowed
+import com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed
+import com.android.purebilibili.core.ui.rememberVisualWorkActive
+import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.data.model.response.SponsorCategory
 import com.android.purebilibili.data.model.response.SponsorSegment
 import com.android.purebilibili.data.repository.SponsorBlockRepository
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import com.android.purebilibili.core.ui.rememberVisualWorkActive
-import com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed
-import com.android.purebilibili.core.ui.components.LocalListAuxiliaryWorkAllowed
 import com.android.purebilibili.feature.home.components.cards.LocalHomeCardAuxiliaryWorkAllowed
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/** 列表恰饭角标文案；仅空降社区数据存在 sponsor（赞助/恰饭广告）类别片段时返回。 */
+/** 本地库或当前社区服务器存在恰饭片段时显示。 */
 internal const val SPONSOR_FEED_BADGE_LABEL = "恰饭"
 
 internal fun resolveSponsorFeedBadgeLabel(segments: List<SponsorSegment>): String? {
@@ -45,79 +56,158 @@ internal object SponsorFeedBadgeStore {
     private const val CACHE_LIMIT = 256
     private const val CACHE_TTL_MS = 30 * 60 * 1000L
 
-    private data class CachedFeedBadge(val label: String?, val expiresAtMs: Long)
+    internal data class CachedFeedBadge(val label: String?, val expiresAtMs: Long)
 
-    private val cache = LinkedHashMap<String, CachedFeedBadge>()
+    internal data class ActiveGateConfig(
+        val config: SponsorBlockFeedBadgeConfig,
+        val localRevision: Int?,
+    )
+
+    private data class RemoteBadgeKey(val bvid: String, val serverBaseUrl: String)
+
+    private val cache = LinkedHashMap<RemoteBadgeKey, CachedFeedBadge>()
     // Optional badges are serialized. Waiting callers recheck the cache after acquiring
     // the permit; cancellation leaves no independent request or stale in-flight owner.
     private val requests = Mutex()
 
-    private fun cachedBadge(bvid: String): CachedFeedBadge? = synchronized(cache) {
-        cache[bvid]?.takeIf { it.expiresAtMs > android.os.SystemClock.elapsedRealtime() }?.also {
-            cache.remove(bvid)
-            cache[bvid] = it
+    @Volatile
+    private var sharedGate: StateFlow<ActiveGateConfig?>? = null
+
+    /**
+     * 全应用共享单一插件与配置监听流，避免列表每张视频卡片各自新建 `combine` 与 DataStore 订阅。
+     */
+    fun observeActiveGate(context: Context): StateFlow<ActiveGateConfig?> {
+        sharedGate?.let { return it }
+        return synchronized(this) {
+            sharedGate?.let { return@synchronized it }
+            val appContext = context.applicationContext
+            combine(
+                PluginManager.pluginsFlow.map { plugins ->
+                    plugins.any { it.plugin.id == BuiltinPluginIds.SPONSOR_BLOCK && it.enabled }
+                }.distinctUntilChanged(),
+                sponsorBlockFeedBadgeConfigFlow(appContext),
+                LocalSponsorStore.revision,
+            ) { pluginEnabled, config, revision ->
+                if (!pluginEnabled || !config.enabled) null
+                else ActiveGateConfig(
+                    config = config,
+                    localRevision = revision.takeUnless {
+                        config.dataSourceMode == SponsorBlockDataSourceMode.REMOTE_ONLY
+                    },
+                )
+            }.distinctUntilChanged().stateIn(
+                scope = AppScope.ioScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = null,
+            ).also { sharedGate = it }
         }
     }
 
-    suspend fun badgeLabel(context: Context, bvid: String): String? {
-        cachedBadge(bvid)?.let { return it.label }
-        return requests.withLock {
-            // Another visible copy may have completed while this caller queued.
-            cachedBadge(bvid)?.let { return@withLock it.label }
-            queryBadgeLabel(context, bvid)
+    internal fun peekCachedRemoteBadge(bvid: String, config: SponsorBlockFeedBadgeConfig): CachedFeedBadge? {
+        if (config.dataSourceMode != SponsorBlockDataSourceMode.REMOTE_ONLY) return null
+        return cachedBadge(RemoteBadgeKey(bvid, config.serverBaseUrl))
+    }
+
+    private fun cachedBadge(key: RemoteBadgeKey): CachedFeedBadge? = synchronized(cache) {
+        cache[key]?.takeIf { it.expiresAtMs > android.os.SystemClock.elapsedRealtime() }?.also {
+            cache.remove(key)
+            cache[key] = it
         }
     }
 
-    private suspend fun queryBadgeLabel(context: Context, bvid: String): String? {
-        // 角标只关心是否存在恰饭片段，请求失败与无片段同为不显示，复用 getSegments 的兼容语义。
+    suspend fun badgeLabel(context: Context, bvid: String, config: SponsorBlockFeedBadgeConfig): String? {
+        if (config.dataSourceMode != SponsorBlockDataSourceMode.LOCAL_ONLY) {
+            val key = RemoteBadgeKey(bvid, config.serverBaseUrl)
+            val remote = try {
+                val cached = cachedBadge(key)
+                if (cached != null) cached.label else requests.withLock {
+                    val latest = cachedBadge(key)
+                    if (latest != null) latest.label else queryRemoteBadgeLabel(key)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("SponsorFeedBadge", "查询社区恰饭角标失败: ${error.message}")
+                null
+            }
+            if (remote != null || config.dataSourceMode == SponsorBlockDataSourceMode.REMOTE_ONLY) return remote
+        }
+        return SPONSOR_FEED_BADGE_LABEL.takeIf { LocalSponsorStore.hasLocalSponsorBadge(context, bvid) }
+    }
+
+    private suspend fun queryRemoteBadgeLabel(key: RemoteBadgeKey): String? {
         val label = resolveSponsorFeedBadgeLabel(
-            SponsorBlockRepository.getSegments(
-                bvid = bvid,
+            SponsorBlockRepository.loadSegments(
+                bvid = key.bvid,
                 categories = listOf(SponsorCategory.SPONSOR),
-                baseUrl = loadSponsorBlockConfig(context).serverBaseUrl,
+                baseUrl = key.serverBaseUrl,
             )
         )
         currentCoroutineContext().ensureActive()
         synchronized(cache) {
-            cache.remove(bvid)
-            cache[bvid] = CachedFeedBadge(label, android.os.SystemClock.elapsedRealtime() + CACHE_TTL_MS)
+            cache[key] = CachedFeedBadge(label, android.os.SystemClock.elapsedRealtime() + CACHE_TTL_MS)
             while (cache.size > CACHE_LIMIT) {
                 cache.remove(cache.keys.first())
             }
         }
         return label
     }
+
+    fun clearCache() {
+        synchronized(cache) {
+            cache.clear()
+        }
+    }
+}
+
+// 宿主只传递 State，开关变动仅通知读取它的卡片。
+internal val LocalSponsorFeedBadgeGate =
+    compositionLocalOf<State<SponsorFeedBadgeStore.ActiveGateConfig?>?> { null }
+
+@Composable
+internal fun rememberSponsorFeedBadgeGate(): State<SponsorFeedBadgeStore.ActiveGateConfig?> {
+    val context = LocalContext.current
+    return remember(context) { SponsorFeedBadgeStore.observeActiveGate(context) }
+        .collectAsStateWithLifecycle()
 }
 
 /**
- * 动态与 UP 主页列表卡的恰饭角标状态：未知与真实非恰饭都返回 null（不显示），
- * 状态随 bvid 重置；空降助手禁用或列表标记开关关闭时立即清空。
+ * 视频卡片按 bvid 获取角标。关闭空降助手或列表标记时，不启动卡片级查询。
  */
 @Composable
 internal fun rememberSponsorFeedBadgeLabel(bvid: String): String? {
+    if (!bvid.startsWith("BV")) return null
+    val gateState = LocalSponsorFeedBadgeGate.current ?: rememberSponsorFeedBadgeGate()
+    val gate = gateState.value ?: return null
     val context = LocalContext.current
-    val workAllowed = rememberVisualWorkActive() && LocalPageImageLoadingAllowed.current &&
-        LocalListAuxiliaryWorkAllowed.current && LocalHomeCardAuxiliaryWorkAllowed.current
-    val badgeGateFlow = remember(context) {
-        combine(
-            PluginManager.pluginsFlow.map { plugins ->
-                plugins.any { it.plugin.id == BuiltinPluginIds.SPONSOR_BLOCK && it.enabled }
-            },
-            sponsorBlockFeedBadgeEnabledFlow(context),
-        ) { pluginEnabled, feedBadgeEnabled -> pluginEnabled && feedBadgeEnabled }
-            .distinctUntilChanged()
+    val cachedRemote = remember(bvid, gate) {
+        SponsorFeedBadgeStore.peekCachedRemoteBadge(bvid, gate.config)
     }
+    if (cachedRemote != null) return cachedRemote.label
+    val visualWorkActive = rememberVisualWorkActive()
+    val pageImageLoadingAllowed = LocalPageImageLoadingAllowed.current
+    val listAuxiliaryWorkAllowed = LocalListAuxiliaryWorkAllowed.current
+    val homeCardAuxiliaryWorkAllowed = LocalHomeCardAuxiliaryWorkAllowed.current
+    val latestBaseAllowed = rememberUpdatedState(visualWorkActive && pageImageLoadingAllowed)
     return key(bvid) {
-        produceState<String?>(initialValue = null, bvid, workAllowed, badgeGateFlow) {
-            if (!bvid.startsWith("BV")) return@produceState
-            badgeGateFlow.collectLatest { gateEnabled ->
-                if (!gateEnabled) {
-                    value = null
-                } else if (workAllowed) {
-                    delay(180L)
-                    value = SponsorFeedBadgeStore.badgeLabel(context, bvid)
-                }
+        produceState<String?>(
+            initialValue = null,
+            bvid,
+            gate,
+            listAuxiliaryWorkAllowed,
+            homeCardAuxiliaryWorkAllowed,
+        ) {
+            snapshotFlow {
+                latestBaseAllowed.value &&
+                    listAuxiliaryWorkAllowed.value &&
+                    homeCardAuxiliaryWorkAllowed.value
             }
+                .distinctUntilChanged()
+                .collectLatest { allowed ->
+                    if (!allowed) return@collectLatest
+                    delay(180L)
+                    value = SponsorFeedBadgeStore.badgeLabel(context, bvid, gate.config)
+                }
         }.value
     }
 }

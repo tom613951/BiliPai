@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.bangumi.ui.player
 
+import com.android.purebilibili.feature.comment.rememberCommentLikeAction
 import com.android.purebilibili.core.util.animateScrollToTop
 
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ import com.android.purebilibili.feature.dynamic.components.ImagePreviewSourceAnc
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewTextContent
 import com.android.purebilibili.feature.home.components.biliPaiProgressiveTopBlur
 import com.android.purebilibili.feature.video.screen.VideoCommentTab
+import com.android.purebilibili.feature.video.screen.commentTitleScrollProgress
 import com.android.purebilibili.feature.video.screen.isVideoContentCommentListAtTop
 import com.android.purebilibili.feature.video.screen.rememberVideoCommentHeaderScrollConnection
 import com.android.purebilibili.feature.video.screen.resolveVideoContentTabBarCollapseProgress
@@ -124,17 +126,22 @@ internal fun BangumiCommentPanel(
         listState = listState,
         collapsePx = headerCollapsePx,
         maxCollapsePx = commentHeaderHeightProvider,
-        enabled = true,
+        enabled = hideSortDock,
     )
     val titleCollapseProgress = {
-        resolveVideoContentTabBarCollapseProgress(
-            collapsePx = headerCollapsePx.floatValue,
-            maxCollapsePx = commentHeaderHeightPx.floatValue,
-            selectedTabIndex = 1,
-            listAtTop = isVideoContentCommentListAtTop(
-                listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
-            ),
-        )
+        val headerHeight = commentHeaderHeightProvider()
+        if (hideSortDock) {
+            resolveVideoContentTabBarCollapseProgress(
+                collapsePx = headerCollapsePx.floatValue,
+                maxCollapsePx = headerHeight,
+                selectedTabIndex = 1,
+                listAtTop = isVideoContentCommentListAtTop(
+                    listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                ),
+            )
+        } else {
+            listState.commentTitleScrollProgress(headerHeight)
+        }
     }
     val visibleHeaderHeight = {
         val height = commentHeaderHeightPx.floatValue
@@ -216,7 +223,7 @@ internal fun BangumiCommentPanel(
                 pinnedReplyIds = state.pinnedReplyIds,
                 onDeleteComment = viewModel::deleteComment,
                 onDissolveStart = viewModel::startDissolve,
-                onCommentLike = viewModel::likeComment,
+                onCommentLike = rememberCommentLikeAction(viewModel::likeComment),
                 onCommentHate = viewModel::hateComment,
                 likedComments = state.likedComments,
                 hatedComments = state.hatedComments,
@@ -271,24 +278,29 @@ internal fun BangumiCommentPanel(
                     )
                     .then(if (floatingHeader) Modifier else Modifier.background(MaterialTheme.colorScheme.surface)),
             ) {
-                VideoCommentFloatingHeader(
-                    count = state.replyCount,
-                    sortMode = state.sortMode,
-                    onSortModeChange = changeSort,
-                    onSearchClick = { showSearch = true },
-                    backdrop = backdrop,
-                    liquidGlassEnabled = liquidGlassEnabled,
-                    compactTitleTypography = true,
-                    titleCollapseProgress = titleCollapseProgress,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight(unbounded = true)
-                        .onSizeChanged { size ->
-                            if (size.height > 0 && commentHeaderHeightPx.floatValue != size.height.toFloat()) {
-                                commentHeaderHeightPx.floatValue = size.height.toFloat()
-                            }
-                        },
-                )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.android.purebilibili.core.ui.LocalProgressiveTopChromeActive provides
+                        (progressiveHeaderEnabled || solidHeaderEnabled),
+                ) {
+                    VideoCommentFloatingHeader(
+                        count = state.replyCount,
+                        sortMode = state.sortMode,
+                        onSortModeChange = changeSort,
+                        onSearchClick = { showSearch = true },
+                        backdrop = backdrop,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                        compactTitleTypography = true,
+                        titleCollapseProgress = titleCollapseProgress,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight(unbounded = true)
+                            .onSizeChanged { size ->
+                                if (size.height > 0 && commentHeaderHeightPx.floatValue != size.height.toFloat()) {
+                                    commentHeaderHeightPx.floatValue = size.height.toFloat()
+                                }
+                            },
+                    )
+                }
             }
             BottomInputBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -309,6 +321,7 @@ internal fun BangumiCommentPanel(
             )
             AppLiquidGlassBackToTopButton(
                 visible = rememberBackToTopButtonEnabled() && showBackToTop,
+                statusBarCanScroll = { !showSearch && listState.canScrollBackward },
                 backdrop = backdrop,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

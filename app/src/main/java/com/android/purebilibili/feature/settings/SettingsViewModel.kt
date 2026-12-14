@@ -2,6 +2,7 @@
 package com.android.purebilibili.feature.settings
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -31,8 +32,6 @@ import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.ui.AppIconStyle
 import com.android.purebilibili.core.ui.AppListItemStyle
 import com.android.purebilibili.core.ui.blur.BlurIntensity
-import com.android.purebilibili.core.ui.transition.VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionSpeed
 import com.android.purebilibili.core.util.CacheClearTarget
 import com.android.purebilibili.core.util.CacheUtils
 import com.android.purebilibili.core.theme.SeedPaletteStyle
@@ -55,6 +54,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 enum class SettingsDiagnosticsLoadState {
     NOT_LOADED,
@@ -95,19 +96,16 @@ data class SettingsUiState(
     val appListItemStyle: AppListItemStyle = AppListItemStyle.AUTO,
     val isBottomBarFloating: Boolean = true,
     val bottomBarLabelMode: Int = 1,  // 0=图标+文字, 1=仅图标, 2=仅文字
-    val headerBlurEnabled: Boolean = true,
-    val progressiveTopBlurEnabled: Boolean = true,
+    val headerBlurEnabled: Boolean = false,
+    val progressiveTopBlurEnabled: Boolean = false,
     val progressiveTopFadeEnabled: Boolean = true,
-    val bottomBarBlurEnabled: Boolean = true,
+    val bottomBarBlurEnabled: Boolean = false,
     val blurIntensity: BlurIntensity = BlurIntensity.THIN,  //  模糊强度
     val displayMode: Int = 0,
     val cardAnimationEnabled: Boolean = false,     //  卡片进场动画（默认关闭）
     val cardTransitionEnabled: Boolean = false,    //  卡片过渡动画（默认关闭）
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed = VideoSharedTransitionSpeed.STANDARD,
-    val videoSharedTransitionCustomDurationMillis: Int =
-        VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS,
     val smartVisualGuardEnabled: Boolean = false, // [Retired] 智能流畅优先已下线
-    val cacheSize: String = "计算中…",
+    val cacheSize: String = localizedString(R.string.w16a_calculating_dots, "计算中…"),
     val cacheBreakdown: CacheUtils.CacheBreakdown? = null,  //  详细缓存统计
     val installedApkSha256: String? = null,
     val currentReleaseEvidence: AppUpdateCheckResult? = null,
@@ -132,7 +130,7 @@ data class SettingsUiState(
         BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP,
     val bottomBarSearchLayoutMode: BottomBarSearchLayoutMode =
         BottomBarSearchLayoutMode.FULL_DOCK,
-    val androidNativeLiquidGlassEnabled: Boolean = true,
+    val androidNativeLiquidGlassEnabled: Boolean = false,
     val liquidGlassStyle: com.android.purebilibili.core.store.LiquidGlassStyle = com.android.purebilibili.core.store.LiquidGlassStyle.CLASSIC, // [New]
     val liquidGlassMode: LiquidGlassMode = LiquidGlassMode.BALANCED,
     val liquidGlassStrength: Float = 0.52f,
@@ -187,8 +185,6 @@ data class ExtraSettings(
     val displayMode: Int,
     val cardAnimationEnabled: Boolean,
     val cardTransitionEnabled: Boolean,
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed,
-    val videoSharedTransitionCustomDurationMillis: Int,
     val smartVisualGuardEnabled: Boolean,
     val hapticFeedbackEnabled: Boolean, // [Restored]
     val topBarLiquidGlassEnabled: Boolean = false,
@@ -199,7 +195,7 @@ data class ExtraSettings(
         BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP,
     val bottomBarSearchLayoutMode: BottomBarSearchLayoutMode =
         BottomBarSearchLayoutMode.FULL_DOCK,
-    val androidNativeLiquidGlassEnabled: Boolean = true,
+    val androidNativeLiquidGlassEnabled: Boolean = false,
     val liquidGlassStyle: com.android.purebilibili.core.store.LiquidGlassStyle, // [New]
     val liquidGlassMode: LiquidGlassMode, // [New]
     val liquidGlassStrength: Float, // [New]
@@ -266,8 +262,6 @@ private data class BaseSettings(
     val displayMode: Int, //  新增
     val cardAnimationEnabled: Boolean, //  卡片进场动画
     val cardTransitionEnabled: Boolean, //  卡片过渡动画
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed,
-    val videoSharedTransitionCustomDurationMillis: Int,
     val smartVisualGuardEnabled: Boolean, // [New]
     val hapticFeedbackEnabled: Boolean, // [新增]
     val topBarLiquidGlassEnabled: Boolean,
@@ -373,7 +367,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
 
     // 本地状态流：缓存大小
-    private val _cacheSize = MutableStateFlow("计算中…")
+    private val _cacheSize = MutableStateFlow(localizedString(R.string.w16a_calculating_dots, "计算中…"))
     private val _cacheBreakdown = MutableStateFlow<CacheUtils.CacheBreakdown?>(null)
     private val _diagnosticsState = MutableStateFlow(DiagnosticsState())
     private var diagnosticsLoadJob: Job? = null
@@ -452,8 +446,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         SettingsManager.getDisplayMode(context).asAnyFlow(),
         SettingsManager.getCardAnimationEnabled(context).asAnyFlow(), // [Restored]
         SettingsManager.getCardTransitionEnabled(context).asAnyFlow(),
-        SettingsManager.getVideoSharedTransitionSpeed(context).asAnyFlow(),
-        SettingsManager.getVideoSharedTransitionCustomDurationMillis(context).asAnyFlow(),
         SettingsManager.getSmartVisualGuardEnabled(context).asAnyFlow(), // [New]
         SettingsManager.getHapticFeedbackEnabled(context).asAnyFlow(), // [新增]
         SettingsManager.getTopBarLiquidGlassEnabled(context).asAnyFlow(),
@@ -477,25 +469,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val displayMode = values[2] as Int
         val cardAnimation = values[3] as Boolean
         val cardTransition = values[4] as Boolean
-        val videoSharedTransitionSpeed = values[5] as VideoSharedTransitionSpeed
-        val videoSharedTransitionCustomDurationMillis = values[6] as Int
-        val smartVisualGuard = values[7] as Boolean
-        val hapticFeedback = values[8] as Boolean
-        val topBarLiquidGlass = values[9] as Boolean
-        val homeSearchLiquidGlass = values[10] as Boolean
-        val bottomBarLiquidGlass = values[11] as Boolean
-        val bottomBarSearch = values[12] as Boolean
-        val bottomBarSearchAutoExpandMode = values[13] as BottomBarSearchAutoExpandMode
-        val bottomBarSearchLayoutMode = values[14] as BottomBarSearchLayoutMode
-        val androidNativeLiquidGlass = values[15] as Boolean
-        val liquidGlassStyle = values[16] as com.android.purebilibili.core.store.LiquidGlassStyle
-        val liquidGlassMode = values[17] as LiquidGlassMode
-        val liquidGlassStrength = values[18] as Float
-        val liquidGlassProgress = values[19] as Float
-        val tabletUseSidebar = values[20] as Boolean
-        val headerCollapse = values[21] as Boolean
-        val gridColumnCount = values[22] as Int
-        val homeFeedCardWidthPreset = values[23] as HomeFeedCardWidthPreset
+        val smartVisualGuard = values[5] as Boolean
+        val hapticFeedback = values[6] as Boolean
+        val topBarLiquidGlass = values[7] as Boolean
+        val homeSearchLiquidGlass = values[8] as Boolean
+        val bottomBarLiquidGlass = values[9] as Boolean
+        val bottomBarSearch = values[10] as Boolean
+        val bottomBarSearchAutoExpandMode = values[11] as BottomBarSearchAutoExpandMode
+        val bottomBarSearchLayoutMode = values[12] as BottomBarSearchLayoutMode
+        val androidNativeLiquidGlass = values[13] as Boolean
+        val liquidGlassStyle = values[14] as com.android.purebilibili.core.store.LiquidGlassStyle
+        val liquidGlassMode = values[15] as LiquidGlassMode
+        val liquidGlassStrength = values[16] as Float
+        val liquidGlassProgress = values[17] as Float
+        val tabletUseSidebar = values[18] as Boolean
+        val headerCollapse = values[19] as Boolean
+        val gridColumnCount = values[20] as Int
+        val homeFeedCardWidthPreset = values[21] as HomeFeedCardWidthPreset
         
         data class Ui2(
             val f: Boolean,
@@ -503,8 +493,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val d: Int,
             val ca: Boolean,
             val ct: Boolean,
-            val vsts: VideoSharedTransitionSpeed,
-            val vstcdm: Int,
             val svg: Boolean,
             val h: Boolean,
             val tlg: Boolean,
@@ -529,8 +517,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode,
             cardAnimation,
             cardTransition,
-            videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis,
             smartVisualGuard,
             hapticFeedback,
             topBarLiquidGlass,
@@ -571,8 +557,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = ui2.d,
             cardAnimationEnabled = ui2.ca,
             cardTransitionEnabled = ui2.ct,
-            videoSharedTransitionSpeed = ui2.vsts,
-            videoSharedTransitionCustomDurationMillis = ui2.vstcdm,
             smartVisualGuardEnabled = ui2.svg,
             hapticFeedbackEnabled = ui2.h, // [新增]
             topBarLiquidGlassEnabled = ui2.tlg,
@@ -677,9 +661,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = extra.displayMode,
             cardAnimationEnabled = extra.cardAnimationEnabled,
             cardTransitionEnabled = extra.cardTransitionEnabled,
-            videoSharedTransitionSpeed = extra.videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis =
-                extra.videoSharedTransitionCustomDurationMillis,
             smartVisualGuardEnabled = extra.smartVisualGuardEnabled,
             hapticFeedbackEnabled = extra.hapticFeedbackEnabled, // [新增]
             topBarLiquidGlassEnabled = extra.topBarLiquidGlassEnabled,
@@ -748,9 +729,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = settings.displayMode,
             cardAnimationEnabled = settings.cardAnimationEnabled,
             cardTransitionEnabled = settings.cardTransitionEnabled,
-            videoSharedTransitionSpeed = settings.videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis =
-                settings.videoSharedTransitionCustomDurationMillis,
             smartVisualGuardEnabled = settings.smartVisualGuardEnabled,
             hapticFeedbackEnabled = settings.hapticFeedbackEnabled, // [新增]
             topBarLiquidGlassEnabled = settings.topBarLiquidGlassEnabled,
@@ -872,6 +850,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private var recipeJob: Job? = null
+
+    // 配方包含多项写入。滚出列表不应中断保存，连续点按也不应交叉写入。
+    internal fun applySceneRecipe(apply: suspend (Context) -> Unit) {
+        if (recipeJob?.isActive == true) return
+        recipeJob = viewModelScope.launch { apply(context) }
+    }
+
     fun setThemePresentation(selection: AppUiStyle, liquidGlassEnabled: Boolean) {
         viewModelScope.launch {
             SettingsManager.setThemePresentation(context, selection, liquidGlassEnabled)
@@ -890,7 +876,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setThemeMode(mode: AppThemeMode) { 
         viewModelScope.launch { 
-            SettingsManager.setThemeMode(context, mode)
+            SettingsManager.setThemeMode(context, mode, disableSchedule = true)
             com.android.purebilibili.core.util.AnalyticsHelper.logSettingChange("theme_mode", mode.name.lowercase())
         } 
     }
@@ -982,10 +968,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun applyBiliPaiIconColor(colors: com.android.purebilibili.core.store.BiliPaiIconColorSettings, appPrimaryColor: Int) {
+    fun setAppIconDarkOverrideEnabled(enabled: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            SettingsManager.setAppIconDarkOverrideEnabled(context, enabled)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
+        }
+    }
+
+    fun setAppIconDark(iconKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val normalizedIconKey = normalizeAppIconKey(iconKey)
+            SettingsManager.setAppIconDark(context, normalizedIconKey)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
+        }
+    }
+
+    fun applyBiliPaiIconColor(
+        colors: com.android.purebilibili.core.store.BiliPaiIconColorSettings,
+        appPrimaryColor: Int,
+        forDarkMode: Boolean = false,
+    ) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.android.purebilibili.core.store.setBiliPaiIconColorSettings(context, colors)
-            SettingsManager.setAppIcon(context, com.android.purebilibili.core.store.BILIPAI_THEME_ICON_KEY)
+            if (forDarkMode) {
+                SettingsManager.setAppIconDark(context, com.android.purebilibili.core.store.BILIPAI_THEME_ICON_KEY)
+            } else {
+                SettingsManager.setAppIcon(context, com.android.purebilibili.core.store.BILIPAI_THEME_ICON_KEY)
+            }
             com.android.purebilibili.core.store.syncAppThemeLauncherIcon(
                 context,
                 com.android.purebilibili.core.store.resolveBiliPaiThemeIconIndex(colors.foreground ?: appPrimaryColor, colors.background),
@@ -996,7 +1005,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAppIconAppearance(appearance: AppIconAppearance) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SettingsManager.setAppIconAppearance(context, appearance)
-            val currentIcon = SettingsManager.getAppIconSync(context)
+            val currentIcon = SettingsManager.getEffectiveAppIconSync(context)
             if (!supportsAppIconAppearance(currentIcon)) return@launch
             com.android.purebilibili.core.store.syncAppLauncherIcon(context)
         }
@@ -1072,18 +1081,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun toggleVideoTransitionRealtimeBlur(value: Boolean) {
         viewModelScope.launch {
             SettingsManager.setVideoTransitionRealtimeBlurEnabled(context, value)
-        }
-    }
-
-    fun setVideoSharedTransitionSpeed(speed: VideoSharedTransitionSpeed) {
-        viewModelScope.launch {
-            SettingsManager.setVideoSharedTransitionSpeed(context, speed)
-        }
-    }
-
-    fun setVideoSharedTransitionCustomDurationMillis(durationMillis: Int) {
-        viewModelScope.launch {
-            SettingsManager.setVideoSharedTransitionCustomDurationMillis(context, durationMillis)
         }
     }
 
@@ -1264,7 +1261,10 @@ internal class SettingsViewModelFactory(
 }
 
 // Move DisplayMode enum here to be accessible
-enum class DisplayMode(val title: String, val description: String, val value: Int) {
-    DoubleGrid(title = "多列网格", description = "按屏幕宽度排列多列视频", value = 0),
-    SingleColumn(title = "单列视频", description = "每行显示一个视频", value = 1)
+enum class DisplayMode(private val defaultTitle: String, private val defaultDescription: String, val titleRes: Int, val descriptionRes: Int, val value: Int) {
+    DoubleGrid(defaultTitle = "多列网格", defaultDescription = "按屏幕宽度排列多列视频", titleRes = R.string.home_settings_display_mode_grid, descriptionRes = R.string.home_settings_display_mode_grid_desc, value = 0),
+    SingleColumn(defaultTitle = "单列视频", defaultDescription = "每行显示一个视频", titleRes = R.string.home_settings_display_mode_single, descriptionRes = R.string.home_settings_display_mode_single_desc, value = 1);
+
+    val title: String get() = localizedString(titleRes, defaultTitle)
+    val description: String get() = localizedString(descriptionRes, defaultDescription)
 }

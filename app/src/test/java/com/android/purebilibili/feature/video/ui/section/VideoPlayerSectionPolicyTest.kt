@@ -1,7 +1,10 @@
 package com.android.purebilibili.feature.video.ui.section
 
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackParameters
+import com.android.purebilibili.core.util.AppDisplayContext
+import com.android.purebilibili.core.util.AppFoldableDisplayRole
 import com.android.purebilibili.feature.video.playback.session.PlaybackSeekSessionState
 import com.android.purebilibili.feature.video.playback.session.startPlaybackSeekInteraction
 import com.android.purebilibili.feature.video.playback.session.syncPlaybackSeekSession
@@ -109,21 +112,6 @@ class VideoPlayerSectionPolicyTest {
         )
     }
 
-
-    @Test
-    fun autoFullscreen_snapshotDoesNotReenterAfterFullscreenPlayerIsRecreated() {
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = false,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-            )
-        )
-    }
 
     @Test
     fun coverCorner_sharedReturnKeepsFrozenSourceCardCorner() {
@@ -624,51 +612,18 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun danmakuRenderWork_ignoresWindowFocusButStopsInBackground() {
-        // 小窗/分屏失焦：RESUMED 但 focused=false；这里不接收 focused，必须继续渲染。
-        assertTrue(
-            shouldRunDanmakuRenderWork(
-                pageActive = true,
-                resumed = true,
-                started = true,
-                isInPipMode = false
-            )
-        )
-        // PiP 可能只到 STARTED，仍应继续。
-        assertTrue(
-            shouldRunDanmakuRenderWork(
-                pageActive = true,
-                resumed = false,
-                started = true,
-                isInPipMode = true
-            )
-        )
-        // 普通页面被覆盖到 STARTED，不应继续。
-        assertFalse(
-            shouldRunDanmakuRenderWork(
-                pageActive = true,
-                resumed = false,
-                started = true,
-                isInPipMode = false
-            )
-        )
-        // 真正进后台或页面不再活跃。
-        assertFalse(
-            shouldRunDanmakuRenderWork(
-                pageActive = true,
-                resumed = false,
-                started = false,
-                isInPipMode = true
-            )
-        )
-        assertFalse(
-            shouldRunDanmakuRenderWork(
-                pageActive = false,
-                resumed = true,
-                started = true,
-                isInPipMode = false
-            )
-        )
+    fun danmakuKeepsRenderingInVisibleSplitScreenAndPip() {
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.RESUMED, false, false))
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, false, true))
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, true, false))
+    }
+
+    @Test
+    fun danmakuStopsWhenCoveredInSingleWindowOrOffscreen() {
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, false, false))
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.CREATED, false, true))
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.CREATED, true, false))
+        assertFalse(shouldRunDanmakuRenderWork(false, Lifecycle.State.STARTED, false, true))
     }
 
     @Test
@@ -853,6 +808,14 @@ class VideoPlayerSectionPolicyTest {
 
     @Test
     fun foregroundSurfaceRecovery_kicksPlaybackOnlyWhenRenderChainLooksStuck() {
+        assertFalse(
+            shouldKickPlaybackAfterSurfaceRecovery(
+                playWhenReady = true,
+                isPlaying = false,
+                playbackState = Player.STATE_READY,
+                suppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+            )
+        )
         assertTrue(
             shouldKickPlaybackAfterSurfaceRecovery(
                 playWhenReady = true,
@@ -1237,83 +1200,17 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun playbackReadyAutoFullscreen_enabledForPhonesInOrientationDrivenMode() {
-        assertTrue(
-            shouldAllowPlaybackStateAutoFullscreen(
-                hasValidWindow = true
-            )
-        )
-    }
-
-    @Test
-    fun playbackReadyAutoFullscreen_allowsTabletsBecauseSettingIsExplicit() {
-        assertTrue(
-            shouldAllowPlaybackStateAutoFullscreen(
-                hasValidWindow = true
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenAttachedAfterPlaybackAlreadyStarted() {
-        // 快照路径刻意恒 false：退出全屏后的重组会把「重新组合」误认成「开始播放」，
-        // 自动全屏只能由 Player 的实际状态事件补发（见 shouldToggleAutoFullscreenForPlaybackEvent）。
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false
-            )
-        )
-
-        // 事件路径在挂载后采样时补发自动全屏（播放已开始、无 playWhenReady 跳变）
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-                previousPlayWhenReady = true,
-            )
-        )
-    }
-
-    @Test
-    fun playbackSnapshot_doesNotAutoExitFullscreenFromStaleEndedStateDuringContinuousPlayback() {
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = false,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_ENDED,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = true,
-                isFullscreen = true,
-                willContinueToNextItem = false,
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenReadyStartsPlayingInline() {
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false
-            )
-        )
+    fun autoFullscreenRequiresANewPlaybackEventAndOnlyEntersOnce() {
+        fun enter(changed: Boolean = true, state: Int = Player.STATE_READY, play: Boolean = true,
+                  enabled: Boolean = true, fullscreen: Boolean = false, entered: Boolean = false) =
+            shouldEnterFullscreenOnPlaybackEvent(changed, state, play, enabled, fullscreen, entered)
+        assertTrue(enter())
+        assertFalse(enter(changed = false))
+        assertFalse(enter(state = Player.STATE_BUFFERING))
+        assertFalse(enter(play = false))
+        assertFalse(enter(enabled = false))
+        assertFalse(enter(fullscreen = true))
+        assertFalse(enter(entered = true))
     }
 
     @Test
@@ -1340,69 +1237,6 @@ class VideoPlayerSectionPolicyTest {
                 isFullscreen = true,
                 playbackState = Player.STATE_ENDED,
                 willContinueToNextItem = true,
-            )
-        )
-    }
-
-    @Test
-    fun willContinueAfterCurrentItem_detectsMultiPartAndSeason() {
-        assertTrue(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 3,
-                currentPageIndex = 0,
-                hasUgcSeasonNext = false,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-        assertFalse(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 3,
-                currentPageIndex = 2,
-                hasUgcSeasonNext = false,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-        assertTrue(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 1,
-                currentPageIndex = 0,
-                hasUgcSeasonNext = true,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenPlayWhenReadyTurnsTrueAfterReady() {
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-                previousPlayWhenReady = false
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_ignoresRepeatedPlayWhenReadyTrueEventsAfterEntering() {
-        assertFalse(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = true,
-                isFullscreen = false,
-                previousPlayWhenReady = false
             )
         )
     }
@@ -1649,6 +1483,17 @@ class VideoPlayerSectionPolicyTest {
                 density = density,
             ),
         )
+        assertEquals(
+            144,
+            resolveSubtitleBottomOffsetPx(
+                isFullscreen = false,
+                controlsVisible = false,
+                navigationInsetPx = 0,
+                bottomControlsHeightPx = 0,
+                density = density,
+                persistentBottomOverlayHeightPx = 120,
+            ),
+        )
     }
 
     @Test
@@ -1886,32 +1731,22 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun longPressSpeedGesture_disabledWhenScreenLockedOrVideoScaled() {
+    fun longPressSpeedGesture_disabledWhenScreenLockedOrMultipleFingersAreDown() {
         assertFalse(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = true,
-                scale = 1f,
                 isMultiTouchActive = false
             )
         )
         assertFalse(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = false,
-                scale = 1.2f,
-                isMultiTouchActive = false
-            )
-        )
-        assertFalse(
-            shouldEnableLongPressSpeedGesture(
-                isScreenLocked = false,
-                scale = 1f,
                 isMultiTouchActive = true
             )
         )
         assertTrue(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = false,
-                scale = 1f,
                 isMultiTouchActive = false
             )
         )
@@ -2206,5 +2041,125 @@ class VideoPlayerSectionPolicyTest {
                 hasPlayerView = false,
             )
         )
+    }
+
+    @Test
+    fun `landscape tablet fullscreen takes the placed viewport while phone and multiwindow use native layout`() {
+        val tablet = AppDisplayContext(
+            currentWindowWidthDp = 1164,
+            currentWindowHeightDp = 777,
+            maximumWindowWidthDp = 1163,
+            maximumWindowHeightDp = 776,
+            smallestScreenWidthDp = 776,
+        )
+        val phone = AppDisplayContext(
+            currentWindowWidthDp = 850,
+            currentWindowHeightDp = 400,
+            smallestScreenWidthDp = 400,
+        )
+
+        assertTrue(shouldUsePlacedLandscapeFullscreenViewport(tablet, isLandscape = true))
+        assertFalse(shouldUsePlacedLandscapeFullscreenViewport(tablet, isLandscape = false))
+        assertFalse(shouldUsePlacedLandscapeFullscreenViewport(phone, isLandscape = true))
+        assertFalse(
+            shouldUsePlacedLandscapeFullscreenViewport(
+                tablet.copy(isInMultiWindowMode = true),
+                isLandscape = true,
+            )
+        )
+        assertFalse(
+            shouldUsePlacedLandscapeFullscreenViewport(
+                tablet.copy(foldableDisplayRole = AppFoldableDisplayRole.Cover),
+                isLandscape = true,
+            )
+        )
+    }
+
+    @Test
+    fun `fullscreen toggle triggers surface rebind only on active transition`() {
+        assertTrue(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertTrue(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = false,
+                isFullscreen = true,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = false,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = true,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = true,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = false,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = false,
+            )
+        )
+    }
+
+    @Test
+    fun resolveVideoPlayerCoverMotionSpec_enablesSmoothFadeForFullscreenSwitchEvenWithoutSurfaceCrossfade() {
+        val spec = resolveVideoPlayerCoverMotionSpec(
+            forceCoverDuringReturnAnimation = false,
+            holdEntryCoverUnderlay = true,
+            surfaceRevealDurationMillis = 140,
+            surfaceCanCrossfade = false,
+            isFullscreenSwitch = true,
+        )
+        assertTrue(spec.shouldAnimateFade)
+        assertTrue(spec.enterFadeDurationMillis >= 160)
+        assertTrue(spec.exitFadeDurationMillis >= 220)
     }
 }

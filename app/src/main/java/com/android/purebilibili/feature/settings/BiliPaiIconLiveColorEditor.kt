@@ -9,10 +9,10 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Icon
-import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -76,6 +76,7 @@ import com.android.purebilibili.core.ui.components.appVerticalScroll as vertical
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import kotlin.math.roundToInt
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 private const val EXACT_SHORTCUT_BITMAP_SIZE_PX = 432
 
@@ -87,7 +88,9 @@ internal fun BiliPaiIconLiveColorEditor(
     val context = LocalContext.current
     val primary = LocalAppThemeIconPrimary.current.toArgb()
     val flow = remember(context) { getBiliPaiIconColorSettings(context) }
-    val saved by flow.collectAsStateWithLifecycle(initialValue = getBiliPaiIconColorSettingsSync(context))
+    val saved by flow.collectAsStateWithLifecycle(
+        initialValue = remember(context) { getBiliPaiIconColorSettingsSync(context) }
+    )
     var editing by rememberSaveable { mutableStateOf(false) }
     val requested = saved.foreground ?: primary
     val matchedIndex = resolveBiliPaiThemeIconIndex(requested, saved.background)
@@ -95,64 +98,52 @@ internal fun BiliPaiIconLiveColorEditor(
     val matchedBg = biliPaiThemeIconBackground(matchedIndex)
     val exactMatch = isBiliPaiThemeIconExactMatch(requested, saved.background, matchedIndex)
 
-    Column(
+    Row(
         modifier = modifier
             .clip(AppShapes.container(ContainerLevel.Card))
             .background(AppSurfaceTokens.cardContainer())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .clickable { editing = true }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        BiliPaiAdaptiveColorPreview(
+            argb = matched,
+            description = stringResource(R.string.icon_live_color_matched),
+            modifier = Modifier.size(48.dp),
+            background = matchedBg,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            BiliPaiAdaptiveColorPreview(
-                argb = matched,
-                description = stringResource(R.string.icon_live_color_matched),
-                modifier = Modifier.size(68.dp),
-                background = matchedBg,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AppText(
-                        text = stringResource(R.string.icon_live_color_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    IconMatchStatusBadge(exact = exactMatch)
-                }
                 AppText(
-                    text = stringResource(
-                        if (saved.foreground == null) R.string.icon_live_color_follow_app
-                        else R.string.icon_live_color_independent
-                    ) + " · " + formatMd3CustomColorHex(Color(matched)),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText(),
+                    text = stringResource(R.string.icon_live_color_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AppText(
-                    text = stringResource(R.string.icon_live_color_summary),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText(),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                IconMatchStatusBadge(exact = exactMatch)
             }
+            AppText(
+                text = stringResource(
+                    if (saved.foreground == null) R.string.icon_live_color_follow_app
+                    else R.string.icon_live_color_independent
+                ) + " · " + formatMd3CustomColorHex(Color(matched)),
+                style = MaterialTheme.typography.labelMedium,
+                color = AppContentColors.secondaryText(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         AppPrimaryButton(
             text = stringResource(R.string.icon_live_color_edit),
             onClick = { editing = true },
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 
@@ -163,7 +154,7 @@ internal fun BiliPaiIconLiveColorEditor(
             onDismiss = { editing = false },
             onApply = { selected ->
                 onApply(selected, primary)
-                Toast.makeText(context, context.getString(R.string.icon_live_color_applied_toast), Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(context, context.getString(R.string.icon_live_color_applied_toast))
                 editing = false
             },
         )
@@ -603,14 +594,13 @@ private fun BiliPaiIconColorSheet(
                                     foregroundArgb = requested,
                                     backgroundArgb = effectiveRequestedBg,
                                 )
-                                Toast.makeText(
+                                AppStatusPillBus.showOrToast(
                                     context,
                                     context.getString(
                                         if (ok) R.string.icon_live_color_pin_shortcut_sent
                                         else R.string.icon_live_color_pin_shortcut_failed
                                     ),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                )
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,

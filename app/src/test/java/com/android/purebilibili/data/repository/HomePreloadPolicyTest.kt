@@ -35,6 +35,12 @@ class HomePreloadPolicyTest {
 
         for (changed in listOf(
             session.copy(feedApiType = SettingsManager.FeedApiType.MERGED),
+            session.copy(
+                feedSources = listOf(
+                    SettingsManager.FeedSource.WEB,
+                    SettingsManager.FeedSource.DESKTOP,
+                )
+            ),
             session.copy(refreshCount = session.refreshCount + 1),
             session.copy(anonymousWeb = true),
         )) {
@@ -44,7 +50,7 @@ class HomePreloadPolicyTest {
             runCurrent()
             session = changed
             assertNull(cached.consumeOrAwait(session))
-            assertFailsWith<CancellationException> { cached.consumeOrAwait(cachedSession) }
+            assertNull(cached.consumeOrAwait(cachedSession))
         }
     }
 
@@ -74,6 +80,16 @@ class HomePreloadPolicyTest {
     fun primesBuvidOnlyForMobileFeedApi() {
         assertFalse(shouldPrimeBuvidForHomePreload(SettingsManager.FeedApiType.WEB))
         assertTrue(shouldPrimeBuvidForHomePreload(SettingsManager.FeedApiType.MOBILE))
+        assertFalse(
+            shouldPrimeBuvidForHomePreload(
+                listOf(SettingsManager.FeedSource.WEB, SettingsManager.FeedSource.DESKTOP)
+            )
+        )
+        assertTrue(
+            shouldPrimeBuvidForHomePreload(
+                listOf(SettingsManager.FeedSource.DESKTOP, SettingsManager.FeedSource.MOBILE)
+            )
+        )
     }
 
 
@@ -176,7 +192,7 @@ class HomePreloadPolicyTest {
         assertNull(state.consumeOrAwait(session))
         session = HomePreloadSession(AccountSessionIdentity(101L, 4L))
         assertNull(state.consumeOrAwait(session))
-        assertFailsWith<CancellationException> { state.consumeOrAwait(first) }
+        assertNull(state.consumeOrAwait(first))
     }
 
     @Test
@@ -204,7 +220,7 @@ class HomePreloadPolicyTest {
         oldGate.complete(Unit)
         runCurrent()
 
-        assertFailsWith<CancellationException> { oldRequest.await() }
+        assertNull(oldRequest.await())
         assertFalse(state.start(backgroundScope) { error("Current preload was lost") })
         newGate.complete(Unit)
         runCurrent()
@@ -266,7 +282,7 @@ class HomePreloadPolicyTest {
         session = HomePreloadSession(AccountSessionIdentity(202L, 2L))
         runCurrent()
 
-        assertFailsWith<CancellationException> { waiting.await() }
+        assertNull(waiting.await())
         assertNull(state.consumeOrAwait(session))
     }
 
@@ -281,7 +297,7 @@ class HomePreloadPolicyTest {
 
         session = session.copy(sessData = "session B")
         assertNull(state.consumeOrAwait(session))
-        assertFailsWith<CancellationException> { state.consumeOrAwait(original) }
+        assertNull(state.consumeOrAwait(original))
         session = session.copy(cachedMid = 202L)
         assertFalse(state.start(backgroundScope) { error("Inconsistent identity must not preload") })
         assertFailsWith<CancellationException> { state.captureSession() }
@@ -300,7 +316,7 @@ class HomePreloadPolicyTest {
 
         session = first.copy(recommendationScope = "recommendation B")
         assertNull(state.consumeOrAwait(session))
-        assertFailsWith<CancellationException> { state.consumeOrAwait(first) }
+        assertNull(state.consumeOrAwait(first))
 
         state.start(backgroundScope) { Result.success(listOf(VideoItem(bvid = "BV-new"))) }
         runCurrent()
@@ -308,15 +324,22 @@ class HomePreloadPolicyTest {
     }
 
     @Test
-    fun cancellationIsNeverPublishedAsACompletedPreload() = runTest {
+    fun cancelledPreloadLeavesTheWaitingForegroundRequestActive() = runTest {
         val session = HomePreloadSession(AccountSessionIdentity(101L, 1L))
         val state = HomePreloadState<List<VideoItem>> { session }
+        val gate = CompletableDeferred<Unit>()
         state.start(backgroundScope) {
+            gate.await()
             Result.failure(CancellationException("Cancelled network request"))
         }
+        val waiting = async { state.consumeOrAwait(session) }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+
+        gate.complete(Unit)
         runCurrent()
 
-        assertNull(state.consumeOrAwait(session))
+        assertNull(waiting.await())
         assertTrue(state.start(backgroundScope) {
             Result.success(listOf(VideoItem(bvid = "retry")))
         })

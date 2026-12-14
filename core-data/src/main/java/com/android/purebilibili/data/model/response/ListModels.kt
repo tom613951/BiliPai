@@ -192,12 +192,13 @@ data class VideoItem(
     val id: Long = 0,
     val bvid: String = "",
     val dynamicId: String = "", // Home Follow 动态卡片跳转详情用
-    val trackId: String = "", // 推荐流卡片追踪 ID（负反馈上报用）
+    val trackId: String = "", // 推荐流卡片追踪 ID
     val aid: Long = 0,   // [修复] 新增 aid 字段，移动端推荐流可能只返回 aid
     val cid: Long = 0,   //  明确的 CID 字段，用于播放
     val title: String = "",
     val searchHighlightedTitle: String = "",
     val pic: String = "",
+    val pic43: String = "",
     val owner: Owner = Owner(),
     val stat: Stat = Stat(),
     val tid: Int = 0,
@@ -232,6 +233,15 @@ data class VideoItem(
     @SerialName("is_charging_arc")
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("charging_pay")
     val chargingPay: WatchLaterChargingPay? = null,
     @SerialName("pgc_label")
@@ -239,7 +249,14 @@ data class VideoItem(
     val badges: List<VideoContentBadge> = emptyList(),
     val recommendationReason: String = "",
     val episodeId: Long = 0L,
+    /** 收藏和稍后再看的接口可分别省略两个计数。 */
+    val playbackCounts: VideoPlaybackCounts? = null,
 ) {
+    fun resolvePlaybackCounts(): VideoPlaybackCounts = playbackCounts ?: VideoPlaybackCounts(
+        view = stat.view.takeIf { it > 0 },
+        danmaku = stat.danmaku.takeIf { it > 0 },
+    )
+
     val isCooperation: Boolean
         get() = cooperation || isUnionVideo == 1 || rights?.isCooperation == 1
 
@@ -248,7 +265,8 @@ data class VideoItem(
             cooperation = isCooperation,
             interactive = isSteins || rights?.isSteinGate == 1,
             course = isLessonVideo || contentType == "ketang",
-            charging = isChargingArc || chargingPay?.level != null ||
+            charging = isChargingArc || isUpowerExclusive || isUpowerExclusiveWithQa ||
+                elecArcType == 1 || chargingPay?.level != null ||
                 (rights?.ugcPay ?: 0) > 0 || (rights?.ugcPayPreview ?: 0) > 0,
             paid = (rights?.pay ?: 0) > 0 || (rights?.arcPay ?: 0) > 0,
             serverLabels = listOfNotNull(pgcLabel) + badges.map { it.text } +
@@ -263,17 +281,17 @@ data class VideoItem(
 }
 
 @Serializable
+data class VideoPlaybackCounts(
+    val view: Int? = null,
+    val danmaku: Int? = null,
+)
+
+@Serializable
 data class RecommendationFeedbackMetadata(
     val goto: String = "",
     val param: String = "",
     val reasons: List<RecommendationFeedbackReason> = emptyList(),
     val supportsServerSync: Boolean = false,
-    /** 推荐流卡片追踪 ID，服务端靠它把负反馈关联到具体那条推荐。 */
-    val trackId: String = "",
-    /** 来源页面标识，首页推荐固定 tm.recommend.0.0。 */
-    val spmid: String = "tm.recommend.0.0",
-    /** UP 主 mid，负反馈里作为 mid 字段上报。 */
-    val creatorMid: Long = 0L,
 )
 
 @Serializable
@@ -372,6 +390,7 @@ data class RecommendItem(
     val goto: String? = null,
     val uri: String? = null,
     val pic: String? = null,
+    @SerialName("pic_4_3") val pic43: String? = null,
     val title: String? = null,
     val duration: Int? = null,
     val pubdate: Long? = null,
@@ -407,6 +426,15 @@ data class RecommendItem(
     @SerialName("is_charging_arc")
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("is_union_video")
     @Serializable(with = FlexibleIntSerializer::class)
     val isUnionVideo: Int = 0,
@@ -441,6 +469,7 @@ data class RecommendItem(
             cid = if (type == "av") cid ?: 0L else 0L,
             title = title ?: "",
             pic = pic ?: "",
+            pic43 = pic43.orEmpty(),
             owner = Owner(mid = owner?.mid ?: 0, name = owner?.name ?: "", face = owner?.face ?: ""),
             stat = Stat(
                 view = requestStatConvert(stat?.view),
@@ -458,6 +487,9 @@ data class RecommendItem(
             isSteins = isSteins,
             isLessonVideo = isLessonVideo,
             isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
             isUnionVideo = isUnionVideo,
             cooperation = cooperation,
             rights = rights, chargingPay = chargingPay, pgcLabel = pgcLabel, badges = badges
@@ -503,12 +535,25 @@ data class PopularItem(
     val tid: Int = 0,
     val tname: String = "",
     val pic: String = "",
+    @SerialName("cover43") val cover43: String = "",
     val title: String = "",
     val duration: Int = 0,
     val pubdate: Long = 0,
     val owner: Owner = Owner(),
     val stat: PopularStat = PopularStat(),
     val rights: VideoRights? = null,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("charging_pay") val chargingPay: WatchLaterChargingPay? = null,
     @SerialName("pgc_label") val pgcLabel: String? = null,
     val badges: List<VideoContentBadge> = emptyList()
@@ -522,6 +567,7 @@ data class PopularItem(
             cid = cid,
             title = title,
             pic = pic,
+            pic43 = cover43,
             owner = owner,
             stat = Stat(
                 view = stat.view,
@@ -536,6 +582,10 @@ data class PopularItem(
             tname = tname,
             duration = duration,
             pubdate = pubdate,
+            isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
             rights = rights, chargingPay = chargingPay, pgcLabel = pgcLabel, badges = badges
         )
     }
@@ -654,11 +704,24 @@ data class DynamicRegionItem(
     val tid: Int = 0,
     val tname: String = "",
     val pic: String = "",
+    @SerialName("cover43") val cover43: String = "",
     val title: String = "",
     val duration: Int = 0,
     val pubdate: Long = 0,
     val owner: Owner = Owner(),
     val stat: DynamicRegionStat = DynamicRegionStat(),
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("charging_pay") val chargingPay: WatchLaterChargingPay? = null,
     @SerialName("pgc_label") val pgcLabel: String? = null,
     val badges: List<VideoContentBadge> = emptyList(),
@@ -672,6 +735,7 @@ data class DynamicRegionItem(
             cid = cid,
             title = title,
             pic = pic,
+            pic43 = cover43,
             owner = owner,
             stat = Stat(
                 view = stat.view,
@@ -686,6 +750,10 @@ data class DynamicRegionItem(
             tname = tname,
             duration = duration,
             pubdate = pubdate,
+            isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
             rights = rights, chargingPay = chargingPay, pgcLabel = pgcLabel, badges = badges
         )
     }
@@ -759,7 +827,6 @@ data class MobileFeedItem(
     @Serializable(with = RecommendationReasonSerializer::class)
     val recommendationReason: String = "",
     @SerialName("card_goto") val cardGoto: String = "",
-    // 推荐卡片的追踪 ID，负反馈要靠它关联到具体那条推荐。
     @SerialName("track_id") val trackId: String = "",
     @SerialName("ad_info") val adInfo: kotlinx.serialization.json.JsonElement? = null,
     /** 广告卡标记，官方 App 用 "cm" 表示商业推广。 */
@@ -776,6 +843,15 @@ data class MobileFeedItem(
     @SerialName("is_charging_arc")
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("is_union_video")
     @Serializable(with = FlexibleIntSerializer::class)
     val isUnionVideo: Int = 0,
@@ -849,6 +925,9 @@ data class MobileFeedItem(
             isSteins = isSteins,
             isLessonVideo = isLessonVideo,
             isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
             isUnionVideo = isUnionVideo,
             cooperation = cooperation,
             rights = rights,
@@ -858,35 +937,39 @@ data class MobileFeedItem(
             badges = badges,
             isFollowed = isFollowedRecommendationReason(recommendationReason),
             recommendationReason = recommendationReasonLabel(recommendationReason),
-            recommendationFeedback = RecommendationFeedbackMetadata(
-                goto = type,
-                param = param,
-                trackId = trackId,
-                creatorMid = args?.upId ?: 0L,
-                reasons = threePointV2.flatMap { group ->
-                    val type = when (group.type) {
-                        "feedback" -> RecommendationFeedbackType.FEEDBACK
-                        "dislike" -> RecommendationFeedbackType.DISLIKE
-                        else -> null
-                    } ?: return@flatMap emptyList()
-                    group.reasons.mapNotNull { reason ->
-                        reason.name.takeIf { it.isNotBlank() }?.let {
-                            RecommendationFeedbackReason(
-                                id = reason.id,
-                                name = it,
-                                toast = reason.toast,
-                                type = type,
-                                localAction = resolveRecommendationFeedbackLocalAction(
+            recommendationFeedback = run {
+                val feedbackGoto = cardGoto.ifBlank { goto }
+                val feedbackParam = param.trim().ifBlank {
+                    extractedAid.takeIf { type == "av" && it > 0L }?.toString().orEmpty()
+                }
+                RecommendationFeedbackMetadata(
+                    goto = feedbackGoto,
+                    param = feedbackParam,
+                    reasons = threePointV2.flatMap { group ->
+                        val type = when (group.type) {
+                            "feedback" -> RecommendationFeedbackType.FEEDBACK
+                            "dislike" -> RecommendationFeedbackType.DISLIKE
+                            else -> null
+                        } ?: return@flatMap emptyList()
+                        group.reasons.mapNotNull { reason ->
+                            reason.name.takeIf { it.isNotBlank() }?.let {
+                                RecommendationFeedbackReason(
+                                    id = reason.id,
+                                    name = it,
+                                    toast = reason.toast,
                                     type = type,
-                                    reasonId = reason.id,
-                                    reasonName = it
+                                    localAction = resolveRecommendationFeedbackLocalAction(
+                                        type = type,
+                                        reasonId = reason.id,
+                                        reasonName = it
+                                    )
                                 )
-                            )
+                            }
                         }
-                    }
-                },
-                supportsServerSync = type.isNotBlank() && param.isNotBlank()
-            )
+                    },
+                    supportsServerSync = feedbackGoto.isNotBlank() && feedbackParam.isNotBlank()
+                )
+            }
         )
     }
     

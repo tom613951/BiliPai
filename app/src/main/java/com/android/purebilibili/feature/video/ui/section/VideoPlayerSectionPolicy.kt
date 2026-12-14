@@ -7,13 +7,19 @@ import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import com.android.purebilibili.core.ui.AppTopTabPresentation
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
+import com.android.purebilibili.core.player.playbackWindowMinimumLifecycle
 import com.android.purebilibili.core.store.DanmakuSettingsScope
 import com.android.purebilibili.core.store.resolveDanmakuSettingsScope
+import com.android.purebilibili.core.util.AppDisplayContext
+import com.android.purebilibili.core.util.AppFoldableDisplayRole
+import com.android.purebilibili.core.util.shouldUsePhonePlayerOrientation
 import com.android.purebilibili.feature.video.playback.session.PlaybackSeekSessionState
 import com.android.purebilibili.feature.video.playback.session.shouldUsePlaybackSeekSessionPosition
 import kotlin.math.abs
@@ -109,9 +115,10 @@ internal fun resolveSubtitleBottomOffsetPx(
 ): Int {
     val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
     fun dp(value: Int): Int = (value * safeDensity).roundToInt()
-    if (!isFullscreen && (!controlsVisible || positionLocked)) return dp(32)
     val safeInset = if (isFullscreen) navigationInsetPx.coerceAtLeast(0) else 0
-    val baseOffset = if (controlsVisible && !positionLocked) {
+    val baseOffset = if (!isFullscreen && (!controlsVisible || positionLocked)) {
+        dp(32)
+    } else if (controlsVisible && !positionLocked) {
         maxOf(safeInset + bottomControlsHeightPx.coerceAtLeast(0) + dp(8), dp(56))
     } else {
         maxOf(safeInset + dp(16), dp(24))
@@ -322,11 +329,12 @@ internal fun shouldShowLongPressSpeedHintCloseButton(
 
 internal fun shouldEnableLongPressSpeedGesture(
     isScreenLocked: Boolean,
-    scale: Float,
     isMultiTouchActive: Boolean
 ): Boolean {
-    return !isScreenLocked && !isMultiTouchActive && scale <= 1.01f
+    return !isScreenLocked && !isMultiTouchActive
 }
+
+internal fun isPlayerViewportZoomed(scale: Float): Boolean = scale > 1.01f
 
 internal fun shouldEnableViewportTransformGesture(
     isScreenLocked: Boolean,
@@ -535,17 +543,16 @@ internal fun shouldShowDanmakuLayers(
 }
 
 /**
- * 弹幕渲染不能依赖窗口焦点：小窗/分屏失焦时窗口仍可见，进度条曾因同一原因停住。
- * PiP 下 Activity 可能只到 STARTED，仍应继续渲染；真正进后台（STOPPED）才停。
+ * 分屏和 PiP 中 Activity 只到 STARTED 时，弹幕仍可随画面继续渲染。
  */
 internal fun shouldRunDanmakuRenderWork(
     pageActive: Boolean,
-    resumed: Boolean,
-    started: Boolean,
-    isInPipMode: Boolean
-): Boolean {
-    return pageActive && (resumed || (isInPipMode && started))
-}
+    lifecycleState: Lifecycle.State,
+    isInPipMode: Boolean,
+    inMultiWindowPlayback: Boolean,
+): Boolean = pageActive && lifecycleState.isAtLeast(
+    playbackWindowMinimumLifecycle(inMultiWindowPlayback, isInPipMode)
+)
 
 internal fun shouldPollVideoPlayerProgress(
     controlsVisible: Boolean,
@@ -812,9 +819,10 @@ internal fun resolvePinchZoomReleaseScale(
     return PinchZoomReleaseResult(scale = clampedScale, resetPan = false, snappedToFill = false)
 }
 
-internal fun formatPinchZoomRestoreLabel(scale: Float, showScaleBadge: Boolean): String {
-    if (!showScaleBadge) return "还原画面"
-    return String.format(java.util.Locale.US, "%.1fx · 还原", scale)
+internal fun formatPinchZoomRestoreLabel(scale: Float, showScaleBadge: Boolean, context: android.content.Context? = null): String {
+    if (!showScaleBadge) return context?.getString(com.android.purebilibili.R.string.w10v_reset_frame) ?: "还原画面"
+    val fmt = context?.getString(com.android.purebilibili.R.string.w10v_scale_reset_fmt) ?: "%.1fx · 还原"
+    return String.format(java.util.Locale.US, fmt, scale)
 }
 
 internal data class ChapterSkipTarget(
@@ -837,7 +845,7 @@ internal fun resolveAdjacentChapterTarget(
             ?: return null
         return ChapterSkipTarget(
             positionMs = next.from.toLong() * 1000L,
-            title = next.content.trim().ifEmpty { "下一章" },
+            title = next.content.trim().ifEmpty { com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_next_chapter) ?: "下一章" },
             isNext = true,
         )
     }
@@ -851,7 +859,7 @@ internal fun resolveAdjacentChapterTarget(
     }
     return ChapterSkipTarget(
         positionMs = targetChapter.from.toLong() * 1000L,
-        title = targetChapter.content.trim().ifEmpty { "上一章" },
+        title = targetChapter.content.trim().ifEmpty { com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_prev_chapter) ?: "上一章" },
         isNext = false,
     )
 }
@@ -909,92 +917,15 @@ internal fun resolveSwipeToFullscreenHintFraction(
     return (effectiveDistance / thresholdPx).coerceIn(0f, 1f)
 }
 
-/**
- * Vertical inline videos own a dedicated portrait-fullscreen pager. Routing their completed
- * upward gesture through the orientation fullscreen toggle can leave the activity in portrait
- * without ever activating that pager, so dispatch directly to the portrait callback.
- */
-internal fun shouldEnterPortraitFullscreenFromSwipe(
-    isFullscreen: Boolean,
-    isVerticalVideo: Boolean,
-): Boolean = !isFullscreen && isVerticalVideo
-
-/** 竖向意图明确后在拖动中提交进入，同一次手势只触发一次。 */
-internal fun shouldTriggerPortraitFullscreenDuringDrag(
-    isFullscreen: Boolean,
-    isVerticalVideo: Boolean,
-    reverseGesture: Boolean,
-    totalDragDistanceX: Float,
-    totalDragDistanceY: Float,
-    thresholdPx: Float,
-): Boolean = shouldEnterPortraitFullscreenFromSwipe(isFullscreen, isVerticalVideo) &&
-    kotlin.math.abs(totalDragDistanceY) > kotlin.math.abs(totalDragDistanceX) * 3f &&
-    shouldTriggerFullscreenBySwipe(isFullscreen, reverseGesture, totalDragDistanceY, thresholdPx)
-
-internal fun shouldAllowPlaybackStateAutoFullscreen(
-    hasValidWindow: Boolean,
-): Boolean {
-    return hasValidWindow
-}
-
-internal fun shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-    autoEnterFullscreenEnabled: Boolean,
-    autoExitFullscreenEnabled: Boolean,
-    allowPlaybackStateAutoFullscreen: Boolean,
+internal fun shouldEnterFullscreenOnPlaybackEvent(
+    playbackChanged: Boolean,
     playbackState: Int,
     playWhenReady: Boolean,
-    hasAutoEnteredFullscreen: Boolean,
+    enabled: Boolean,
     isFullscreen: Boolean,
-    willContinueToNextItem: Boolean = false,
-    autoExitFullscreenMode: com.android.purebilibili.core.store.AutoExitFullscreenMode =
-        if (autoExitFullscreenEnabled) {
-            com.android.purebilibili.core.store.AutoExitFullscreenMode.ALL_PARTS
-        } else {
-            com.android.purebilibili.core.store.AutoExitFullscreenMode.OFF
-        },
-): Boolean {
-    // 这里的快照会在全屏/内嵌播放器切换时重新采样。若播放器仍处于
-    // READY + playWhenReady，退出全屏后会把一次「重新组合」误认成一次
-    // 「开始播放」，从而马上再次进入全屏。自动全屏只能由 Player 的实际
-    // 状态事件处理，不能从当前快照补发。
-    return false
-}
-
-internal fun shouldToggleAutoFullscreenForPlaybackEvent(
-    autoEnterFullscreenEnabled: Boolean,
-    autoExitFullscreenEnabled: Boolean,
-    allowPlaybackStateAutoFullscreen: Boolean,
-    playbackState: Int,
-    playWhenReady: Boolean,
-    hasAutoEnteredFullscreen: Boolean,
-    isFullscreen: Boolean,
-    previousPlayWhenReady: Boolean = playWhenReady,
-    willContinueToNextItem: Boolean = false,
-    autoExitFullscreenMode: com.android.purebilibili.core.store.AutoExitFullscreenMode =
-        if (autoExitFullscreenEnabled) {
-            com.android.purebilibili.core.store.AutoExitFullscreenMode.ALL_PARTS
-        } else {
-            com.android.purebilibili.core.store.AutoExitFullscreenMode.OFF
-        },
-): Boolean {
-    if (!allowPlaybackStateAutoFullscreen) return false
-
-    val shouldEnterFullscreen =
-        autoEnterFullscreenEnabled &&
-            playbackState == Player.STATE_READY &&
-            playWhenReady &&
-            !hasAutoEnteredFullscreen &&
-            !isFullscreen &&
-            (!previousPlayWhenReady || playbackState == Player.STATE_READY)
-    if (shouldEnterFullscreen) return true
-
-    return shouldAutoExitFullscreenOnPlaybackEnded(
-        mode = autoExitFullscreenMode,
-        isFullscreen = isFullscreen,
-        playbackState = playbackState,
-        willContinueToNextItem = willContinueToNextItem,
-    )
-}
+    alreadyEntered: Boolean,
+): Boolean = playbackChanged && enabled && !isFullscreen && !alreadyEntered &&
+    playbackState == Player.STATE_READY && playWhenReady
 
 /**
  * 播放结束是否应退出全屏。
@@ -1016,27 +947,10 @@ internal fun shouldAutoExitFullscreenOnPlaybackEnded(
     }
 }
 
-/**
- * 当前条目结束后是否还会自动切到下一段（分P / 合集 / 播放列表）。
- */
-internal fun resolveWillContinuePlaybackAfterCurrentItem(
-    pageCount: Int,
-    currentPageIndex: Int,
-    hasUgcSeasonNext: Boolean,
-    hasPlaylistNext: Boolean,
-    completionAdvancesToNext: Boolean,
-): Boolean {
-    if (!completionAdvancesToNext) return false
-    val hasNextPage = pageCount > 1 &&
-        currentPageIndex >= 0 &&
-        currentPageIndex < pageCount - 1
-    return hasNextPage || hasUgcSeasonNext || hasPlaylistNext
-}
-
-internal fun resolveGestureIndicatorLabel(mode: VideoGestureMode): String {
+internal fun resolveGestureIndicatorLabel(mode: VideoGestureMode, context: android.content.Context? = null): String {
     return when (mode) {
-        VideoGestureMode.Brightness -> "亮度"
-        VideoGestureMode.Volume -> "音量"
+        VideoGestureMode.Brightness -> context?.getString(com.android.purebilibili.R.string.w10v_brightness) ?: "亮度"
+        VideoGestureMode.Volume -> context?.getString(com.android.purebilibili.R.string.w10v_volume) ?: "音量"
         else -> ""
     }
 }
@@ -1298,8 +1212,8 @@ internal fun resolveSubtitleLanguageLabel(
 ): String {
     val normalized = languageCode?.lowercase().orEmpty()
     return when {
-        normalized.contains("zh") -> "中文"
-        normalized.contains("en") -> "英文"
+        normalized.contains("zh") -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_lang_zh) ?: "中文"
+        normalized.contains("en") -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_lang_en) ?: "英文"
         languageCode.isNullOrBlank() -> fallbackLabel
         else -> languageCode
     }
@@ -1413,13 +1327,14 @@ internal fun shouldResetSmoothCoverReveal(
 }
 
 /**
- * 首帧到达绘制边界后是否提交揭开。
+ * 等播放请求确认起播位置，再用出画信号揭开封面。
  */
 internal fun shouldCommitSmoothCoverReveal(
+    isPlaybackConfirmed: Boolean,
     isFirstFrameRendered: Boolean,
     forceCoverDuringReturnAnimation: Boolean,
     shouldKeepCoverForManualStart: Boolean,
-): Boolean = isFirstFrameRendered &&
+): Boolean = isPlaybackConfirmed && isFirstFrameRendered &&
     !forceCoverDuringReturnAnimation && !shouldKeepCoverForManualStart
 
 /**
@@ -1541,7 +1456,15 @@ internal fun resolveVideoPlayerCoverMotionSpec(
     holdEntryCoverUnderlay: Boolean = false,
     surfaceRevealDurationMillis: Int = VIDEO_PLAYER_SURFACE_REVEAL_DURATION_MILLIS,
     surfaceCanCrossfade: Boolean = true,
+    isFullscreenSwitch: Boolean = false,
 ): VideoPlayerCoverMotionSpec {
+    if (isFullscreenSwitch && !forceCoverDuringReturnAnimation) {
+        return VideoPlayerCoverMotionSpec(
+            shouldAnimateFade = true,
+            enterFadeDurationMillis = maxOf(VIDEO_PLAYER_COVER_FADE_ENTER_DURATION_MILLIS, 160),
+            exitFadeDurationMillis = maxOf(surfaceRevealDurationMillis.coerceAtLeast(0), 220),
+        )
+    }
     return VideoPlayerCoverMotionSpec(
         shouldAnimateFade = surfaceCanCrossfade &&
             !forceCoverDuringReturnAnimation && !holdEntryCoverUnderlay,
@@ -1715,9 +1638,10 @@ internal fun shouldKickPlaybackAfterSurfaceRecovery(
     playWhenReady: Boolean,
     isPlaying: Boolean,
     playbackState: Int,
-    hasPlaybackResumeIntent: Boolean = true
+    hasPlaybackResumeIntent: Boolean = true,
+    suppressionReason: Int = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
 ): Boolean {
-    return hasPlaybackResumeIntent &&
+    return suppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && hasPlaybackResumeIntent &&
         playWhenReady &&
         !isPlaying &&
         (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
@@ -1774,6 +1698,32 @@ internal fun shouldRebindInlineSurfaceAfterPortraitFullscreenExit(
 ): Boolean = wasPortraitFullscreen && !isPortraitFullscreen &&
     shouldBindInlinePlayerView && hasPlayerView
 
+/** 大屏横屏全屏直接使用新宿主尺寸；手机旋转和分屏继续等待原生布局。 */
+internal fun shouldUsePlacedLandscapeFullscreenViewport(
+    displayContext: AppDisplayContext,
+    isLandscape: Boolean,
+): Boolean = isLandscape && !displayContext.isInMultiWindowMode &&
+    (displayContext.foldableDisplayRole == AppFoldableDisplayRole.Standard ||
+        displayContext.foldableDisplayRole == AppFoldableDisplayRole.Inner) &&
+    !shouldUsePhonePlayerOrientation(displayContext)
+
+/**
+ * 内联与全屏宿主可能复用同一 PlayerView。旧宿主脱离时会清空视频输出，
+ * 新宿主即使绑定同一个 Player 实例，也需要显式恢复 Surface 输出。
+ */
+internal fun shouldRebindInlineSurfaceAfterFullscreenToggle(
+    wasFullscreen: Boolean,
+    isFullscreen: Boolean,
+    isPortraitFullscreen: Boolean,
+    isInPipMode: Boolean,
+    shouldBindInlinePlayerView: Boolean,
+    hasPlayerView: Boolean,
+): Boolean = wasFullscreen != isFullscreen &&
+    !isPortraitFullscreen &&
+    !isInPipMode &&
+    shouldBindInlinePlayerView &&
+    hasPlayerView
+
 internal fun shouldRecoverInlinePlayerAfterPredictiveBackCancel(
     recoveryGeneration: Int,
     hasPlayerView: Boolean,
@@ -1804,6 +1754,7 @@ internal fun rebindPlayerSurfaceIfNeeded(
     playerView: PlayerView,
     player: Player,
     sdkInt: Int = Build.VERSION.SDK_INT,
+    expectedViewport: IntSize = IntSize.Zero,
 ) {
     val videoSurface = playerView.videoSurfaceView
     // Android 9/native SurfaceView only: avoid clearing a live decoder output merely to
@@ -1842,6 +1793,8 @@ internal fun rebindPlayerSurfaceIfNeeded(
     com.android.purebilibili.feature.video.ui.components.schedulePlayerViewViewportRefresh(
         playerView = playerView,
         resizeMode = playerView.resizeMode,
+        expectedWidth = expectedViewport.width,
+        expectedHeight = expectedViewport.height,
         videoWidth = player.videoSize.width,
         videoHeight = player.videoSize.height,
         force = true,

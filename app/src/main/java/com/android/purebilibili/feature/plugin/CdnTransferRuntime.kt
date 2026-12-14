@@ -1,9 +1,12 @@
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.network.NetworkModule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.URI
 import java.util.concurrent.Semaphore
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal data class CdnNodeTransfer(
     val host: String,
@@ -33,12 +36,16 @@ internal data class CdnTransferSnapshot(
     val connections: Int = 1,
     val speedHistory: List<Long> = emptyList(),
     val parallelEnabled: Boolean = false,
+    val accelerationMode: CdnAccelerationMode = CdnAccelerationMode.DEFAULT,
+    val onDemandTriggered: Boolean = false,
+    val medianFirstByteMs: Long = 0L,
     val updatedAtMs: Long = 0,
-    val mirrorMode: CdnParallelMirrorMode = CdnParallelMirrorMode.SAFE_SIGNED,
+    val mirrorMode: CdnParallelMirrorMode = CdnParallelMirrorMode.AUTO_ADAPTIVE,
     val concurrencyPreset: CdnConcurrencyPreset = CdnConcurrencyPreset.CONSERVATIVE,
     val allowCellular: Boolean = false,
     val autoConcurrencyReason: String = "",
     val bannedHostCount: Int = 0,
+    val latestTransferEvent: String? = null,
 )
 
 /** Process-local, bounded diagnostics. URLs/signatures never enter the observable state or disk. */
@@ -65,6 +72,10 @@ internal object CdnTransferRuntime {
     private val autoConcurrency = CdnAutoConcurrencyController()
     private var exploreCursor: Int = 0
     private var activeVideoPathSignature: String? = null
+    private val firstByteSamples = ArrayDeque<Long>()
+    private var onDemandTriggered: Boolean = false
+    private var lowThroughputStreak: Int = 0
+    private var sessionRebuffered: Boolean = false
 
     private val enabledState = MutableStateFlow(false)
     val enabledFlow = enabledState.asStateFlow()
@@ -74,10 +85,37 @@ internal object CdnTransferRuntime {
     var parallelEnabled: Boolean = false
         private set
 
+    val accelerationMode: CdnAccelerationMode get() = parallelConfig.accelerationMode
     val allowCellular: Boolean get() = parallelConfig.allowCellular
-    val allowOpenEndedParallel: Boolean get() = parallelConfig.allowOpenEndedParallel
+    val allowOpenEndedParallel: Boolean get() = parallelConfig.allowOpenEndedParallel && parallelEnabled
     val isEnhancedMode: Boolean get() = parallelConfig.isEnhanced
     val maxConnectionsCap: Int get() = parallelConfig.maxConnections
+
+    @Synchronized
+    fun medianFirstByteMs(): Long {
+        if (firstByteSamples.isEmpty()) return 0L
+        val sorted = firstByteSamples.sorted()
+        return sorted[sorted.size / 2]
+    }
+
+    @Synchronized
+    fun shouldRelaxEarlyBuffer(): Boolean =
+        sessionRebuffered || onDemandTriggered || medianFirstByteMs() >= 300L
+
+    @Synchronized
+    fun recordPlaybackStall() {
+        sessionRebuffered = true
+        if (parallelConfig.isOnDemand && !onDemandTriggered) {
+            onDemandTriggered = true
+            parallelEnabled = true
+            snapshot = snapshot.copy(
+                parallelEnabled = true,
+                onDemandTriggered = true,
+                autoConcurrencyReason = localizedString(R.string.w15_cdn_low_buf_ramp, "低缓冲爬坡"),
+            )
+            publish(true)
+        }
+    }
 
     private var networkIdentity: String? = null
     private var limitedUntilMs = 0L
@@ -92,6 +130,7 @@ internal object CdnTransferRuntime {
             CdnParallelConfig(
                 active = active,
                 parallel = parallel,
+                accelerationMode = if (parallel) CdnAccelerationMode.ALWAYS else CdnAccelerationMode.OFF,
                 mirrorMode = CdnParallelMirrorMode.SAFE_SIGNED,
                 concurrencyPreset = CdnConcurrencyPreset.CONSERVATIVE,
                 allowCellular = false,
@@ -104,7 +143,12 @@ internal object CdnTransferRuntime {
     fun configure(config: CdnParallelConfig) {
         val previousConfig = parallelConfig
         parallelConfig = config
-        val effectiveParallel = config.active && config.parallel
+        if (!config.isOnDemand) {
+            onDemandTriggered = false
+            lowThroughputStreak = 0
+        }
+        val effectiveParallel = config.active &&
+            (config.isAlwaysParallel || (config.isOnDemand && onDemandTriggered))
         parallelEnabled = effectiveParallel
         val targetCap = config.maxConnections.coerceIn(1, CDN_ENHANCED_MAX_CONNECTIONS)
         if (targetCap != currentPermitCapacity) {
@@ -113,6 +157,8 @@ internal object CdnTransferRuntime {
         }
         snapshot = snapshot.copy(
             parallelEnabled = effectiveParallel,
+            accelerationMode = config.accelerationMode,
+            onDemandTriggered = onDemandTriggered,
             mirrorMode = config.mirrorMode,
             concurrencyPreset = config.concurrencyPreset,
             allowCellular = config.allowCellular,
@@ -123,10 +169,17 @@ internal object CdnTransferRuntime {
             banList.reset()
             autoConcurrency.reset()
             activeVideoPathSignature = null
+            firstByteSamples.clear()
+            onDemandTriggered = false
+            lowThroughputStreak = 0
+            sessionRebuffered = false
             snapshot = snapshot.copy(
                 preferredHost = null,
                 bannedHostCount = 0,
                 autoConcurrencyReason = "",
+                latestTransferEvent = null,
+                onDemandTriggered = false,
+                medianFirstByteMs = 0L,
             )
         } else if (previousConfig.mirrorMode != config.mirrorMode || previousConfig.customHosts != config.customHosts) {
             rebuildRoutePools()
@@ -141,6 +194,15 @@ internal object CdnTransferRuntime {
         val videoSignature = video.firstOrNull { it.isNotBlank() }?.let(::path).orEmpty()
         if (videoSignature.isNotBlank() && videoSignature != activeVideoPathSignature) {
             activeVideoPathSignature = videoSignature
+            onDemandTriggered = false
+            lowThroughputStreak = 0
+            sessionRebuffered = false
+            parallelEnabled = parallelConfig.active && parallelConfig.isAlwaysParallel
+            snapshot = snapshot.copy(
+                latestTransferEvent = null,
+                parallelEnabled = parallelEnabled,
+                onDemandTriggered = false,
+            )
             banList.reset()
             autoConcurrency.onNewSession(parallelConfig.maxConnections)
             exploreCursor = 0
@@ -206,8 +268,9 @@ internal object CdnTransferRuntime {
     fun candidates(url: String): List<String> {
         if (!enabled) return emptyList()
         val route = routes[path(url)] ?: return emptyList()
-        val eligible = url in route.authorizedUrls || url in route.poolUrls
-        if (!eligible || nowMs() - route.registeredAtMs > 10 * 60_000L) return emptyList()
+        if (nowMs() - route.registeredAtMs > 10 * 60_000L) return emptyList()
+        // 手选和自适应轨道由播放侧显式登记。仅路径相同的其他地址保留单连接，不借用历史候选池。
+        if (url !in route.authorizedUrls && url !in route.poolUrls) return emptyList()
         val allowed = route.poolUrls.filter { banList.allows(it) }
         return rank(allowed.ifEmpty { route.poolUrls })
     }
@@ -224,16 +287,30 @@ internal object CdnTransferRuntime {
             }.thenByDescending {
                 hostFromCdnUrl(it) == snapshot.preferredHost
             }.thenByDescending {
-                val node = nodes[hostFromCdnUrl(it)]
-                if (node == null || now - node.updatedAtMs > 120_000) 0L else node.speedBps
+                val host = hostFromCdnUrl(it)
+                val node = nodes[host]
+                val liveSpeed = if (node == null || now - node.updatedAtMs > 120_000) 0L else node.speedBps
+                if (liveSpeed > 0L) liveSpeed
+                else NetworkModule.appContext?.let { ctx -> CdnHostSpeedMemory.rememberedSpeedBps(ctx, host) } ?: 0L
             }
         )
+    }
+
+    /** 新分片与探测优先使用健康线路。所有节点都在冷却时，正常播放仍可尝试已有地址。 */
+    @Synchronized
+    fun rankForDispatch(urls: List<String>): List<String> {
+        val ranked = rank(urls)
+        val allowed = ranked.filter { banList.allows(it) }.ifEmpty { ranked }
+        val now = nowMs()
+        val cooling = snapshot.nodes.filter { it.cooldownUntilMs > now }.mapTo(hashSetOf()) { it.host }
+        return if (cooling.isEmpty()) allowed
+        else allowed.filterNot { hostFromCdnUrl(it) in cooling }.ifEmpty { allowed }
     }
 
     @Synchronized
     fun selectDispatchCandidates(urls: List<String>, width: Int): List<String> {
         if (urls.isEmpty()) return emptyList()
-        val ranked = rank(urls)
+        val ranked = rankForDispatch(urls)
         val preferred = snapshot.preferredHost
         if (!preferred.isNullOrBlank()) {
             val pinned = ranked.filter { hostFromCdnUrl(it) == preferred }
@@ -242,11 +319,10 @@ internal object CdnTransferRuntime {
             }
         }
         val now = nowMs()
-        val activePool = ranked.filter { banList.allows(it) }.ifEmpty { ranked }
         val speedsByHost = snapshot.nodes.associate { it.host to it.speedBps }
         val measuredAtByHost = snapshot.nodes.associate { it.host to it.measuredAtMs }
         val (selected, nextCursor) = selectParallelCandidates(
-            pool = activePool,
+            pool = ranked,
             speedsByHost = speedsByHost,
             measuredAtByHost = measuredAtByHost,
             nowMs = now,
@@ -256,9 +332,6 @@ internal object CdnTransferRuntime {
         exploreCursor = nextCursor
         return selected
     }
-
-    @Synchronized
-    fun allowsUrl(url: String): Boolean = banList.allows(url)
 
     @Synchronized
     fun nodeSpeedBps(host: String): Long {
@@ -289,6 +362,11 @@ internal object CdnTransferRuntime {
         limitedUntilMs = 0
         banList.reset()
         autoConcurrency.reset()
+        firstByteSamples.clear()
+        onDemandTriggered = false
+        lowThroughputStreak = 0
+        sessionRebuffered = false
+        parallelEnabled = parallelConfig.active && parallelConfig.isAlwaysParallel
         snapshot = snapshot.copy(
             nodes = snapshot.nodes.map {
                 it.copy(speedBps = 0, firstByteMs = null, cooldownUntilMs = 0, measuredAtMs = 0, banned = false)
@@ -297,6 +375,9 @@ internal object CdnTransferRuntime {
             bufferMs = 0,
             bannedHostCount = 0,
             autoConcurrencyReason = "",
+            parallelEnabled = parallelEnabled,
+            onDemandTriggered = false,
+            medianFirstByteMs = 0L,
         )
         lastSampleMs = 0
         lastSampleBytes = snapshot.networkBytes
@@ -335,6 +416,40 @@ internal object CdnTransferRuntime {
         val normalizedBuffer = bufferMs.coerceAtLeast(0)
         val normalizedBitrate = bitrateBps.coerceAtLeast(0)
         snapshot = snapshot.copy(bufferMs = normalizedBuffer, bitrateBps = normalizedBitrate)
+        if (parallelConfig.isOnDemand) {
+            val recentSpeedBps = snapshot.speedHistory.lastOrNull()?.takeIf { it > 0L }
+                ?: snapshot.nodes.maxOfOrNull { if (it.active > 0) it.speedBps else 0L }
+                ?: 0L
+            if (!onDemandTriggered) {
+                val underTarget = normalizedBuffer < 6_000L &&
+                    normalizedBitrate > 0L &&
+                    recentSpeedBps > 0L &&
+                    recentSpeedBps * 80L < normalizedBitrate * 13L
+                if (underTarget) {
+                    lowThroughputStreak++
+                    if (lowThroughputStreak >= 2) {
+                        onDemandTriggered = true
+                        parallelEnabled = true
+                        snapshot = snapshot.copy(
+                            parallelEnabled = true,
+                            onDemandTriggered = true,
+                            autoConcurrencyReason = localizedString(R.string.w15_cdn_bw_ramp, "带宽不足爬坡"),
+                        )
+                    }
+                } else {
+                    lowThroughputStreak = 0
+                }
+            } else if (normalizedBuffer >= 20_000L) {
+                onDemandTriggered = false
+                lowThroughputStreak = 0
+                parallelEnabled = false
+                snapshot = snapshot.copy(
+                    parallelEnabled = false,
+                    onDemandTriggered = false,
+                    autoConcurrencyReason = localizedString(R.string.w15_cdn_buf_plenty, "缓冲充足"),
+                )
+            }
+        }
         if (parallelConfig.isEnhanced) {
             autoConcurrency.onPlaybackSample(
                 bufferMs = normalizedBuffer,
@@ -362,12 +477,30 @@ internal object CdnTransferRuntime {
     ) {
         if (bytes <= 0) return
         val now = nowMs()
-        if (firstByteMs != null && parallelConfig.isEnhanced) {
-            autoConcurrency.onFirstByteSlow(
-                firstByteMs = firstByteMs,
-                saturated = permits.availablePermits() == 0,
-                maxCap = parallelConfig.maxConnections,
-            )
+        if (firstByteMs != null && firstByteMs > 0L) {
+            val baselineMedian = medianFirstByteMs()
+            firstByteSamples.addLast(firstByteMs)
+            while (firstByteSamples.size > 16) firstByteSamples.removeFirst()
+            val median = medianFirstByteMs()
+            snapshot = snapshot.copy(medianFirstByteMs = median)
+            if (parallelConfig.isOnDemand && !onDemandTriggered &&
+                firstByteMs >= maxOf(2_500L, baselineMedian * 4L)
+            ) {
+                onDemandTriggered = true
+                parallelEnabled = true
+                snapshot = snapshot.copy(
+                    parallelEnabled = true,
+                    onDemandTriggered = true,
+                    autoConcurrencyReason = localizedString(R.string.w15_cdn_slow_ttfb, "首包较慢"),
+                )
+            }
+            if (parallelConfig.isEnhanced) {
+                autoConcurrency.onFirstByteSlow(
+                    firstByteMs = firstByteMs,
+                    saturated = permits.availablePermits() == 0,
+                    maxCap = parallelConfig.maxConnections,
+                )
+            }
         }
         snapshot = snapshot.copy(networkBytes = snapshot.networkBytes + bytes)
         changeNode(host) { node ->
@@ -419,6 +552,19 @@ internal object CdnTransferRuntime {
             )
         }
         snapshot = snapshot.copy(bannedHostCount = bannedHosts.size)
+        if (success && speedSampleBps > 0L && receivedBytes >= CDN_EWMA_MIN_SAMPLE_BYTES) {
+            val nodeFirstByte = snapshot.nodes.firstOrNull { it.host == host }?.firstByteMs
+            CdnHostSpeedMemory.recordSample(
+                context = NetworkModule.appContext,
+                host = host,
+                speedBps = speedSampleBps,
+                transferredBytes = receivedBytes,
+                firstByteMs = nodeFirstByte,
+            )
+        }
+        if (enabled && !success && !canceled && status != null && status !in 200..299) {
+            snapshot = snapshot.copy(latestTransferEvent = localizedString(R.string.w15_cdn_host_http_fmt, "$host 返回 HTTP $status", host, status))
+        }
         publish(true)
     }
 
@@ -432,7 +578,17 @@ internal object CdnTransferRuntime {
 
     @Synchronized
     fun fallback() {
-        snapshot = snapshot.copy(fallbackCount = snapshot.fallbackCount + 1)
+        snapshot = snapshot.copy(
+            fallbackCount = snapshot.fallbackCount + 1,
+            latestTransferEvent = localizedString(R.string.w15_cdn_parallel_fail_single, "并行读取失败，正在使用单连接继续读取"),
+        )
+        publish(true)
+    }
+
+    @Synchronized
+    fun recordBoundedRead(url: String, message: String) {
+        if (!enabled || path(url) !in routes) return
+        snapshot = snapshot.copy(latestTransferEvent = message)
         publish(true)
     }
 

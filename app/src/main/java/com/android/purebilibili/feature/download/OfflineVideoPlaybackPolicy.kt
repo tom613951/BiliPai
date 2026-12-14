@@ -20,9 +20,32 @@ internal fun resolveOfflineRequestedOrientationMode(
     isPhonePlayerOrientation: Boolean = true,
     fullscreenMode: FullscreenMode = FullscreenMode.AUTO,
     isVerticalVideo: Boolean = false,
+    isInMultiWindowMode: Boolean = false,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): OfflineRequestedOrientationMode = when {
-    usesInWindowFullscreen || !isPhonePlayerOrientation ->
-        OfflineRequestedOrientationMode.Unspecified
+    usesInWindowFullscreen -> OfflineRequestedOrientationMode.Unspecified
+    appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE -> when {
+        isInMultiWindowMode -> OfflineRequestedOrientationMode.Unspecified
+        isFullscreen && fullscreenMode == FullscreenMode.VERTICAL -> OfflineRequestedOrientationMode.Portrait
+        else -> OfflineRequestedOrientationMode.SensorLandscape
+    }
+    appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM -> when {
+        isInMultiWindowMode || !isFullscreen -> OfflineRequestedOrientationMode.Unspecified
+        else -> when (resolvePhoneFullscreenEnterOrientation(fullscreenMode, isVerticalVideo)) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> OfflineRequestedOrientationMode.Unspecified
+            null -> OfflineRequestedOrientationMode.KeepCurrent
+            else -> OfflineRequestedOrientationMode.SensorLandscape
+        }
+    }
+    !isPhonePlayerOrientation -> when {
+        isInMultiWindowMode || !isFullscreen -> OfflineRequestedOrientationMode.Unspecified
+        else -> when (resolvePhoneFullscreenEnterOrientation(fullscreenMode, isVerticalVideo = false)) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> OfflineRequestedOrientationMode.Portrait
+            null -> OfflineRequestedOrientationMode.KeepCurrent
+            else -> OfflineRequestedOrientationMode.SensorLandscape
+        }
+    }
     !isFullscreen -> OfflineRequestedOrientationMode.Portrait
     else -> when (resolvePhoneFullscreenEnterOrientation(fullscreenMode, isVerticalVideo)) {
         ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> OfflineRequestedOrientationMode.Portrait
@@ -36,12 +59,17 @@ internal fun resolveOfflineRequestedOrientationMode(
     displayContext: AppDisplayContext,
     fullscreenMode: FullscreenMode,
     isVerticalVideo: Boolean,
+    isInMultiWindowMode: Boolean = displayContext.isInMultiWindowMode,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): OfflineRequestedOrientationMode = resolveOfflineRequestedOrientationMode(
     isFullscreen = isFullscreen,
     usesInWindowFullscreen = displayContext.usesInWindowFullscreen,
     isPhonePlayerOrientation = shouldUsePhonePlayerOrientation(displayContext),
     fullscreenMode = fullscreenMode,
     isVerticalVideo = isVerticalVideo,
+    isInMultiWindowMode = isInMultiWindowMode,
+    appOrientationPolicy = appOrientationPolicy,
 )
 
 internal fun shouldResumePlaybackAfterOfflineSeek(
@@ -78,9 +106,11 @@ internal fun shouldShowOfflineDanmakuControl(
 internal fun shouldShowOfflineDanmakuLayer(
     localSegmentCount: Int,
     isAudioOnly: Boolean,
-    danmakuEnabled: Boolean
+    danmakuEnabled: Boolean,
+    inPip: Boolean = false,
+    hideInPip: Boolean = false,
 ): Boolean {
-    return danmakuEnabled && shouldShowOfflineDanmakuControl(
+    return danmakuEnabled && !(inPip && hideInPip) && shouldShowOfflineDanmakuControl(
         localSegmentCount = localSegmentCount,
         isAudioOnly = isAudioOnly
     )

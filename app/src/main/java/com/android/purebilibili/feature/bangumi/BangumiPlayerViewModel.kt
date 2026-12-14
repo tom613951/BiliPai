@@ -1,11 +1,16 @@
 // 文件路径: feature/bangumi/BangumiPlayerViewModel.kt
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.feature.video.viewmodel.PlaybackEndResult
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import com.android.purebilibili.feature.download.allDownloadAudioTracks
 import com.android.purebilibili.feature.download.downloadAudioBackupUrls
 import com.android.purebilibili.feature.download.downloadVideoBackupUrls
 import android.content.Context
 import androidx.lifecycle.viewModelScope
+import com.android.purebilibili.feature.plugin.LocalSponsorVideoContext
+import com.android.purebilibili.feature.plugin.LocalSponsorVideoContextCache
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.player.BasePlayerViewModel
 import com.android.purebilibili.core.network.NetworkModule
@@ -25,6 +30,7 @@ import com.android.purebilibili.feature.video.player.PlaylistManager
 import com.android.purebilibili.feature.download.BatchDownloadCandidate
 import com.android.purebilibili.feature.download.BatchDownloadQueueResult
 import com.android.purebilibili.feature.download.DownloadManager
+import com.android.purebilibili.feature.download.isBatchAudioDownloadQuality
 import com.android.purebilibili.feature.download.DownloadOptions
 import com.android.purebilibili.feature.download.DownloadTask
 import com.android.purebilibili.feature.download.resolveBangumiEpisodeDownloadTask
@@ -38,7 +44,10 @@ import com.android.purebilibili.feature.video.usecase.VideoInteractionUseCase
 import com.android.purebilibili.feature.video.policy.resolveFavoriteFolderMediaId
 import com.android.purebilibili.feature.video.viewmodel.resolveFavoriteFolderMutation
 import com.android.purebilibili.plugin.sdk.PlaybackCdnPlugin
+import com.android.purebilibili.feature.video.player.MiniPlayerManager
+import com.android.purebilibili.feature.video.player.PlayerBackgroundPlaybackSessions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -50,11 +59,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal fun resolveBangumiPlaybackAuthState(
     hasSessionCookie: Boolean,
@@ -155,7 +167,7 @@ internal fun buildExternalPlaylistFromBangumi(
     val playlistItems = episodes.map { episode ->
         PlaylistItem(
             bvid = episode.bvid,
-            title = episode.title.ifBlank { episode.longTitle.ifBlank { "第${episode.id}集" } },
+            title = episode.title.ifBlank { episode.longTitle.ifBlank { localizedString(R.string.w12_pgm_ep_number_fmt, "第${episode.id}集", episode.id) } },
             cover = episode.cover.ifBlank { detail.cover },
             owner = detail.title,
             duration = (episode.duration / 1000L).coerceAtLeast(0L),
@@ -195,6 +207,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
     val coinSuccessEvents = _coinSuccessEvents.receiveAsFlow()
     private val _toastEvent = Channel<String>(Channel.BUFFERED)
     val toastEvent = _toastEvent.receiveAsFlow()
+    private val _likeFeedbackEvents = Channel<String>(Channel.BUFFERED)
+    val likeFeedbackEvents = _likeFeedbackEvents.receiveAsFlow()
 
     private val _coinDialogVisible = MutableStateFlow(false)
     val coinDialogVisible = _coinDialogVisible.asStateFlow()
@@ -215,6 +229,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         )
     }
     
+    private var currentLoadAutoPlay = true
     private var currentSeasonId: Long = 0
     private var currentEpId: Long = 0
     private var currentMediaId: Long = 0
@@ -268,13 +283,27 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
     private fun acceptsFollowSession(session: BangumiFollowSession): Boolean =
         ensureFollowCacheSession() == session
     
-    //  [重构] 覆盖基类的空降跳过回调，显示 toast
-    override fun onSponsorSkipped(segment: SponsorSegment) {
-        viewModelScope.launch {
-            _toastEvent.send("已跳过: ${segment.categoryName}")
-        }
+    override fun onSponsorPlaybackFeedback(message: String) {
+        viewModelScope.launch { _toastEvent.send(message) }
+    }
+
+    internal suspend fun runEpisodeSponsorPlayback(episode: BangumiEpisode) {
+        LocalSponsorVideoContextCache.publish(
+            LocalSponsorVideoContext(
+                bvid = episode.bvid,
+                cid = episode.cid,
+                aid = episode.aid,
+                title = episode.longTitle.ifBlank { episode.title },
+                durationSeconds = episode.duration / 1000f,
+            )
+        )
+        runSponsorPlayback(episode.bvid, episode.cid)
     }
     
+    // 最近一次 STATE_ENDED 的真实续播结果，供全屏自动退出在任意监听顺序下保持一致。
+    private val _playbackEnds = MutableSharedFlow<PlaybackEndResult<Long>>(extraBufferCapacity = 1)
+    internal val playbackEnds = _playbackEnds.asSharedFlow()
+
     //  [新增] 播放完成监听器
     private val playbackEndListener = object : androidx.media3.common.Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -292,27 +321,36 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         }
     }
 
-    // 播放器初始化不扫描两类追番列表。
-    
-    /**
-     *  [新增] 自动播放下一集
-     */
-    fun playNextEpisode() {
+    private fun playNextEpisode() {
         val currentState = _uiState.value as? BangumiPlayerState.Success ?: return
         val episodes = resolveBangumiPlaybackEpisodes(currentState.seasonDetail, currentState.currentEpisode.id)
         val currentIndex = currentState.currentEpisodeIndex
+        val endedEpisodeId = currentState.currentEpisode.id
         
         // 检查是否有下一集
         if (currentIndex < episodes.size - 1) {
+            val player = exoPlayer ?: run {
+                _playbackEnds.tryEmit(PlaybackEndResult(endedEpisodeId, false))
+                return
+            }
+            if (MiniPlayerManager.getInstanceOrNull()?.finishSleepAfterCurrent(
+                    player, currentState.currentEpisode.bvid, currentState.currentEpisode.cid
+                ) == true || !player.playWhenReady
+            ) {
+                _playbackEnds.tryEmit(PlaybackEndResult(endedEpisodeId, false))
+                return
+            }
             val nextEpisode = episodes[currentIndex + 1]
             viewModelScope.launch {
                 val episodeTitle = nextEpisode.title.ifBlank {
-                    nextEpisode.longTitle.ifBlank { "第${currentIndex + 2}集" }
+                    nextEpisode.longTitle.ifBlank { localizedString(R.string.w12_pgm_ep_number_fmt, "第${currentIndex + 2}集", currentIndex + 2) }
                 }
-                _toastEvent.send("正在播放下一集: $episodeTitle")
+                _toastEvent.send(localizedString(R.string.w12_pgm_playing_next_ep_fmt, "正在播放下一集: $episodeTitle", episodeTitle))
             }
-            switchEpisode(nextEpisode)
+            switchEpisode(nextEpisode, continuingPlayer = player)
+            _playbackEnds.tryEmit(PlaybackEndResult(endedEpisodeId, true))
         } else {
+            _playbackEnds.tryEmit(PlaybackEndResult(endedEpisodeId, false))
             // 已经是最后一集
             val keepsakePrompt = com.android.purebilibili.feature.personal.resolveBangumiCompletionKeepsake(
                 seasonId = currentState.seasonDetail.seasonId,
@@ -323,12 +361,19 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             )
             viewModelScope.launch {
                 val context = NetworkModule.appContext
-                if (context != null && keepsakePrompt != null &&
-                    com.android.purebilibili.feature.personal.CompletionKeepsakeStore.shouldPrompt(context, keepsakePrompt.id)
+                val promptEnabled = context != null &&
+                    com.android.purebilibili.core.store.SettingsManager
+                        .isCompletionKeepsakePromptEnabled(context)
+                if (context != null &&
+                    com.android.purebilibili.feature.personal.shouldAttemptCompletionKeepsakePrompt(
+                        promptEnabled = promptEnabled,
+                        prompt = keepsakePrompt,
+                    ) &&
+                    com.android.purebilibili.feature.personal.CompletionKeepsakeStore.shouldPrompt(context, keepsakePrompt!!.id)
                 ) {
                     _completionKeepsakePrompt.value = keepsakePrompt
                 } else {
-                    _toastEvent.send("已是最后一集")
+                    _toastEvent.send(localizedString(R.string.w12_pgm_already_last_ep, "已是最后一集"))
                 }
             }
         }
@@ -364,13 +409,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     seasonId = prompt.seasonId,
                 ),
             )
-            _toastEvent.send("已收进完结纪念")
+            _toastEvent.send(localizedString(R.string.w12_pgm_collected_memorial, "已收进完结纪念"))
         }
     }
 
     fun checkAndSkipEpisodeOpEd() {
         val currentState = _uiState.value as? BangumiPlayerState.Success ?: return
-        val player = exoPlayer ?: return
+        val player = exoPlayer?.takeIf { it.isPlaying } ?: return
         val episode = currentState.currentEpisode
         val action = resolveBangumiEpisodeSkipAction(
             currentPositionMs = player.currentPosition,
@@ -384,7 +429,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             BangumiEpisodeSkipKind.ENDING -> endingSkippedEpisodeId = episode.id
         }
         player.seekTo(action.seekToMs)
-        _toastEvent.trySend("已跳过${action.kind.label}")
+        _toastEvent.trySend(localizedString(R.string.w12_pgm_skipped_kind_fmt, "已跳过${action.kind.label}", action.kind.localizedLabel()))
     }
     
     /**
@@ -401,6 +446,30 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         player.addListener(playbackEndListener)
     }
     
+    fun detachPlayer(player: ExoPlayer) {
+        if (exoPlayer !== player) return
+        restoreSponsorMutedVolume()
+        flushBangumiPlaybackHeartbeat()
+        playbackLoadJob?.cancel()
+        bangumiHeartbeatJob?.cancel()
+        player.removeListener(playbackEndListener)
+        exoPlayer = null
+    }
+
+    private fun updateEpisodePlaybackMetadata(detail: BangumiDetail, episode: BangumiEpisode) {
+        val player = exoPlayer ?: return
+        MiniPlayerManager.getInstanceOrNull()?.updatePagePlaybackMetadata(
+            expectedPlayer = player,
+            bvid = episode.bvid,
+            cid = episode.cid,
+            aid = episode.aid,
+            title = listOf(detail.title, episode.longTitle.ifBlank { episode.title })
+                .filter { it.isNotBlank() }.joinToString(" · "),
+            owner = localizedString(R.string.w12_pgm_channel_bangumi, "番剧"),
+            coverUrl = detail.cover,
+        )
+    }
+
     /**
      *  [修复] 清理时必须移除监听器：MiniPlayerManager 可能继续持有共享 ExoPlayer，
      *  未移除会导致 BangumiPlayerViewModel 与整套番剧状态图常驻泄漏并在完播时触发僵尸回调。
@@ -424,10 +493,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         isCourse: Boolean = false,
         preferredAid: Long = 0L,
         mediaId: Long = 0L,
+        autoPlayOnEntry: Boolean = true,
+        autoPlay: Boolean? = null,
     ) {
         val followSession = ensureFollowCacheSession()
         isCourseMode = isCourse
         val startPositionMs = resumePositionMs.coerceAtLeast(0L)
+        val playOnOpen = autoPlay ?: autoPlayOnEntry
         com.android.purebilibili.core.util.Logger.d("BangumiPlayerVM", "📥 loadBangumiPlay: seasonId=$seasonId, epId=$epId, aid=$preferredAid, resume=${startPositionMs}ms, isCourse=$isCourse, exoPlayer=${exoPlayer?.hashCode()}")
         val cachedState = _uiState.value as? BangumiPlayerState.Success
         if (seasonId == currentSeasonId && epId == currentEpId && cachedState != null) {
@@ -461,7 +533,10 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         it.getValidUrl() == cachedState.playUrl
                     } ?: dash.getBestVideo(
                         cachedState.quality,
-                        preferCodec = resolveBangumiPreferredCodec(isCoursePlayback)
+                        preferCodec = resolveBangumiPreferredCodec(isCoursePlayback),
+                        isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext),
+                        isAv1Supported = MediaUtils.isAv1SupportedForPlayback(NetworkModule.appContext),
+                        isDolbyVisionSupported = MediaUtils.isDolbyVisionSupported(NetworkModule.appContext),
                     )
                     val cachedAudio = dash.audio.orEmpty().firstOrNull {
                         it.getValidUrl() == cachedState.audioUrl
@@ -478,13 +553,16 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                             ?: cachedState.currentEpisode.duration.toLong().coerceAtLeast(0L)
                     )
                 }
+                currentLoadAutoPlay = autoPlay ?: playOnOpen
                 playDashVideo(
                     videoUrl = requireNotNull(cachedState.playUrl),
                     audioUrl = cachedState.audioUrl,
                     seekToMs = restorePositionMs,
                     referer = cachedReferer,
-                    dashManifest = cachedDashManifest
+                    dashManifest = cachedDashManifest,
+                    playWhenReady = currentLoadAutoPlay,
                 )
+                updateEpisodePlaybackMetadata(cachedState.seasonDetail, cachedState.currentEpisode)
                 return
             }
             if (player?.mediaItemCount ?: 0 > 0) {
@@ -500,6 +578,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         currentSeasonId = seasonId
         currentEpId = epId
         currentMediaId = mediaId
+        currentLoadAutoPlay = playOnOpen
         followVerificationJob?.cancel()
         playbackLoadJob?.cancel()
         videoshotLoadJob?.cancel()
@@ -537,13 +616,15 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     ?: bangumiAllEpisodes(detail).firstOrNull()
                 
                 if (episode == null) {
-                    _uiState.value = BangumiPlayerState.Error("未找到可播放的剧集")
+                    _uiState.value = BangumiPlayerState.Error(localizedString(R.string.w12_pgm_no_playable_ep, "未找到可播放的剧集"))
                     return@onSuccess
                 }
                 
                 val episodeIndex = resolveBangumiPlaybackEpisodes(detail, episode.id).indexOfFirst { it.id == episode.id }
                 
                 // 2. 获取播放地址
+                val playInitialEpisode = autoPlay ?: playOnOpen
+                currentLoadAutoPlay = playInitialEpisode
                 fetchPlayUrl(
                     detail = detail,
                     episode = episode,
@@ -555,12 +636,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                             bvid = episode.bvid,
                             cid = episode.cid
                         ) ?: 0L
-                    )
+                    ),
+                    shouldPlay = { playInitialEpisode },
                 )
                 
             }.onFailure { e ->
                 _uiState.value = BangumiPlayerState.Error(
-                    message = e.message ?: "加载失败",
+                    message = e.message ?: localizedString(R.string.w12_load_failed, "加载失败"),
                     canRetry = true
                 )
             }
@@ -568,14 +650,28 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
     }
     
     /**
-     * 番剧视频编码偏好：设备支持 HEVC 时优先 hev1（HDR/杜比视界轨道基本为 HEVC），
-     * 不支持时回退 avc1 保证可解码。
+     * 番剧视频编码偏好：课程模式固定 avc1；普通番剧优先尊重用户设置的编码偏好（按设备能力校验），
+     * 不支持时回退第二偏好或 avc1 保证可解码。
      */
-    private fun resolveBangumiPreferredCodec(isCourse: Boolean = isCourseMode): String =
-        if (isCourse) "avc1" else if (MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext)) "hev1" else "avc1"
+    private fun resolveBangumiPreferredCodec(isCourse: Boolean = isCourseMode): String {
+        if (isCourse) return "avc1"
+        val context = NetworkModule.appContext
+        val primary = context?.let { SettingsManager.getVideoCodecSync(it) } ?: "hev1"
+        val secondary = context?.let { SettingsManager.getVideoSecondCodecSync(it) } ?: "avc1"
+        fun isSupported(codec: String): Boolean = when (codec) {
+            "av01" -> MediaUtils.isAv1SupportedForPlayback(context)
+            "hev1" -> MediaUtils.isHevcSupportedForPlayback(context)
+            else -> true
+        }
+        return when {
+            isSupported(primary) -> primary
+            isSupported(secondary) -> secondary
+            else -> "avc1"
+        }
+    }
 
     /**
-     * 与普通视频共用网络默认画质、自动最高画质及账号权限策略。
+     * 与普通视频共用网络默认画质、自动最高画质、省流量限制及账号权限策略。
      */
     private suspend fun resolveBangumiInitialQuality(): Int {
         val context = NetworkModule.appContext ?: return 64
@@ -589,12 +685,17 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 storedQuality = storedQuality,
                 autoHighestEnabled = autoHighestEnabled
             )
-        return resolvePlaybackDefaultQualityId(
+        val baseQuality = resolvePlaybackDefaultQualityId(
             storedQuality = storedQuality,
             autoHighestEnabled = autoHighestEnabled,
             isLoggedIn = isLoggedIn,
             isVip = isVip
         )
+        return if (SettingsManager.isDataSaverActive(context) && baseQuality > 32) {
+            32
+        } else {
+            baseQuality
+        }
     }
 
     /**
@@ -605,7 +706,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         episode: BangumiEpisode,
         episodeIndex: Int,
         startPositionMs: Long = 0L,
-        followSession: BangumiFollowSession = ensureFollowCacheSession()
+        followSession: BangumiFollowSession = ensureFollowCacheSession(),
+        shouldPlay: () -> Boolean = { true },
     ) {
         if (!acceptsFollowSession(followSession)) return
         com.android.purebilibili.core.util.Logger.d("BangumiPlayerVM", "🎬 fetchPlayUrl: epId=${episode.id}, cid=${episode.cid}, aid=${episode.aid}")
@@ -691,7 +793,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     dash.video.map { it.id }.filter { quality ->
                         when (quality) {
                             126 -> MediaUtils.isDolbyVisionSupported(NetworkModule.appContext)
-                            125 -> MediaUtils.isHdrSupported(NetworkModule.appContext)
+                            125, 129 -> MediaUtils.isHdrSupported(NetworkModule.appContext)
                             else -> true
                         }
                     }.maxOrNull() ?: playData.quality
@@ -702,7 +804,9 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 val video = dash.getBestVideo(
                     targetQuality,
                     preferCodec = resolveBangumiPreferredCodec(isCourse),
-                    isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext)
+                    isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext),
+                    isAv1Supported = MediaUtils.isAv1SupportedForPlayback(NetworkModule.appContext),
+                    isDolbyVisionSupported = MediaUtils.isDolbyVisionSupported(NetworkModule.appContext),
                 )
                 selectedQuality = video?.id ?: playData.quality
                 val audio = audioSelection?.selected?.track
@@ -721,23 +825,15 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     audioUrl = audio?.backupUrl?.firstOrNull()
                 }
 
-                // Keep the complete signed playurl candidates intact. The CDN plugin may only
-                // reorder these addresses in its safe mode; it never synthesizes a new host.
-                PluginManager.getEnabledPlugins(PlaybackCdnPlugin::class).firstOrNull()
-                    ?.rewritePlaybackCandidates(
-                        videoUrls = buildList {
-                            videoUrl?.takeIf { it.isNotBlank() }?.let(::add)
-                            video?.backupUrl.orEmpty().filter { it.isNotBlank() }.forEach(::add)
-                        },
-                        audioUrls = buildList {
-                            audioUrl?.takeIf { it.isNotBlank() }?.let(::add)
-                            audio?.backupUrl.orEmpty().filter { it.isNotBlank() }.forEach(::add)
-                        }
-                    )
-                    ?.let { rewrite ->
-                        videoUrl = rewrite.videoUrls.firstOrNull() ?: videoUrl
-                        audioUrl = rewrite.audioUrls.firstOrNull()?.takeIf { it.isNotBlank() } ?: audioUrl
-                    }
+                // 统一经过 CDN 插件与用户播放线路偏好（含海外节点与被动测速结果）
+                val resolvedCdn = resolveBangumiCdnUrls(
+                    video = video,
+                    audio = audio,
+                    fallbackVideoUrl = videoUrl,
+                    fallbackAudioUrl = audioUrl,
+                )
+                videoUrl = resolvedCdn.first
+                audioUrl = resolvedCdn.second
 
                 dashManifest = buildBangumiDashManifest(
                     dash = dash,
@@ -777,11 +873,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                             acceptQuality = emptyList(),
                             acceptDescription = emptyList(),
                             cachedDash = null,
-                            playbackErrorMessage = "该课程需购买后观看"
+                            playbackErrorMessage = localizedString(R.string.w12_pgm_course_purchase_required, "该课程需购买后观看")
                         )
                         return
                     }
-                    publishEpisodePlaybackFailure(detail, episode, episodeIndex, "无法获取播放地址：服务器未返回视频流")
+                    publishEpisodePlaybackFailure(detail, episode, episodeIndex, localizedString(R.string.w12_pgm_playurl_no_stream, "无法获取播放地址：服务器未返回视频流"))
                     return
                 }
             }
@@ -798,11 +894,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         acceptQuality = emptyList(),
                         acceptDescription = emptyList(),
                         cachedDash = null,
-                        playbackErrorMessage = "该课程需购买后观看"
+                        playbackErrorMessage = localizedString(R.string.w12_pgm_course_purchase_required, "该课程需购买后观看")
                     )
                     return
                 }
-                publishEpisodePlaybackFailure(detail, episode, episodeIndex, "无法获取播放地址")
+                publishEpisodePlaybackFailure(detail, episode, episodeIndex, localizedString(R.string.w12_pgm_playurl_unavailable, "无法获取播放地址"))
                 return
             }
             
@@ -894,11 +990,14 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             com.android.purebilibili.core.util.Logger.d("BangumiPlayerVM", "🔗 Using Referer: $referer")
             
             //  [修复] 多段 durl 使用拼接播放，避免只播第一段
+            val playWhenReady = shouldPlay()
+            currentLoadAutoPlay = playWhenReady
             if (audioUrl.isNullOrEmpty() && durlSegmentUrls.size > 1) {
                 playSegmentedVideo(
                     segmentUrls = durlSegmentUrls,
                     seekToMs = startPositionMs,
-                    referer = referer
+                    referer = referer,
+                    playWhenReady = playWhenReady,
                 )
             } else {
                 playDashVideo(
@@ -906,21 +1005,21 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     audioUrl = audioUrl,
                     seekToMs = startPositionMs,
                     referer = referer,
-                    dashManifest = dashManifest
+                    dashManifest = dashManifest,
+                    playWhenReady = playWhenReady,
                 )
             }
             
+            updateEpisodePlaybackMetadata(detail, episode)
+
             //  [重构] 使用基类方法加载弹幕
             //  UI 层 (BangumiPlayerScreen) 已经通过 DanmakuManager 加载了弹幕，此处无需重复加载
             // loadDanmaku(episode.cid)
             
-            //  [重构] 使用基类方法加载空降片段
-            episode.bvid.takeIf { it.isNotBlank() }?.let { loadSponsorSegments(it) }
-            
             startBangumiPlaybackHeartbeat(detail, episode)
             
         }.onFailure { e ->
-            publishEpisodePlaybackFailure(detail, episode, episodeIndex, e.message ?: "获取播放地址失败")
+            publishEpisodePlaybackFailure(detail, episode, episodeIndex, e.message ?: localizedString(R.string.w12_pgm_playurl_failed, "获取播放地址失败"))
         }
     }
 
@@ -988,11 +1087,14 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
     /**
      * 切换剧集
      */
-    fun switchEpisode(episode: BangumiEpisode) {
+    fun switchEpisode(episode: BangumiEpisode) = switchEpisode(episode, continuingPlayer = null)
+
+    private fun switchEpisode(episode: BangumiEpisode, continuingPlayer: ExoPlayer?) {
         val session = ensureFollowCacheSession()
         val currentState = _uiState.value as? BangumiPlayerState.Success ?: return
         
         if (episode.id == currentState.currentEpisode.id && currentState.playUrl != null) return
+        resetSponsorState()
         favoriteRequestGeneration++
         watchLaterRequestGeneration++
         _favoriteFolders.value = null
@@ -1003,6 +1105,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         playbackLoadJob?.cancel()
         currentEpId = episode.id
         videoshotLoadJob?.cancel()
+        currentLoadAutoPlay = true
         val seasonDetail = currentState.seasonDetail
         val newIndex = resolveBangumiPlaybackEpisodes(seasonDetail, episode.id).indexOfFirst { it.id == episode.id }
         
@@ -1027,9 +1130,21 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
 
-        playbackLoadJob = viewModelScope.launch {
-            fetchPlayUrl(seasonDetail, episode, newIndex, followSession = session)
+        val timerVersion = continuingPlayer?.let(PlayerBackgroundPlaybackSessions::timerPauseVersion)
+        val load = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchPlayUrl(seasonDetail, episode, newIndex, followSession = session) {
+                continuingPlayer == null ||
+                    (exoPlayer === continuingPlayer && continuingPlayer.playWhenReady &&
+                        PlayerBackgroundPlaybackSessions.timerPauseVersion(continuingPlayer) == timerVersion)
+            }
         }
+        playbackLoadJob = load
+        exoPlayer?.let { player ->
+            MiniPlayerManager.getInstanceOrNull()?.keepServiceForVideoContinuation(
+                player, load, fromPlaybackEnd = continuingPlayer != null,
+            )
+        }
+        load.start()
     }
 
     /**
@@ -1043,7 +1158,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         playbackLoadJob = viewModelScope.launch {
             fetchPlayUrl(
                 currentState.seasonDetail, currentState.currentEpisode,
-                currentState.currentEpisodeIndex, followSession = session
+                currentState.currentEpisodeIndex, followSession = session,
+                shouldPlay = { exoPlayer?.takeIf { it.mediaItemCount > 0 }?.playWhenReady ?: currentLoadAutoPlay },
             )
         }
     }
@@ -1074,11 +1190,12 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 options = options,
             )
             if (task == null) {
-                _toastEvent.send(state.playbackErrorMessage ?: "当前集暂时无法下载")
+                _toastEvent.send(state.playbackErrorMessage ?: localizedString(R.string.w12_pgm_ep_download_unavailable, "当前集暂时无法下载"))
                 return@launch
             }
             val added = DownloadManager.addTask(task)
-            _toastEvent.send(if (added) "已加入下载：${task.episodeLabel ?: task.title}" else "该集已在下载列表")
+            val dlLabel = task.episodeLabel ?: task.title
+            _toastEvent.send(if (added) localizedString(R.string.w12_pgm_added_download_fmt, "已加入下载：$dlLabel", dlLabel) else localizedString(R.string.w12_pgm_already_in_downloads, "该集已在下载列表"))
         }
     }
 
@@ -1096,6 +1213,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             val tasksToEnqueue = mutableListOf<DownloadTask>()
             var skippedExisting = 0
             var failed = 0
+            val audioOnly = isBatchAudioDownloadQuality(qualityId)
             selected.forEach { candidate ->
                 val ep = episodes.firstOrNull { item ->
                     item.cid == candidate.cid &&
@@ -1105,8 +1223,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     failed++
                     return@forEach
                 }
-                val existing = DownloadManager.getVideoTask(candidate.bvid, candidate.cid)
-                if (existing != null && !existing.isFailed) {
+                val existing = DownloadManager.findActiveDownload(candidate.bvid, candidate.cid, audioOnly)
+                if (existing != null) {
                     skippedExisting++
                     return@forEach
                 }
@@ -1155,8 +1273,19 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val episodeLabel = listOf(episode.title, episode.longTitle)
             .filter { it.isNotBlank() }
             .joinToString(" ")
-            .ifBlank { "第${episodeSortIndex.coerceAtLeast(1)}讲" }
+            .ifBlank { val n = episodeSortIndex.coerceAtLeast(1); localizedString(R.string.w12_pgm_ep_lec_fmt, "第${n}讲", n) }
         val groupPrefix = if (isCourse) "course" else "bangumi"
+        if (isBatchAudioDownloadQuality(requestedQuality)) {
+            return resolveBangumiEpisodeDownloadTask(
+                detail = detail,
+                episode = episode,
+                episodeSortIndex = episodeSortIndex,
+                episodeCount = episodeCount,
+                requestedQuality = requestedQuality,
+                isCourse = isCourse,
+                options = options,
+            )
+        }
         val canReuseCurrent = episode.id == state.currentEpisode.id &&
             requestedQuality == state.quality &&
             !state.playUrl.isNullOrBlank() &&
@@ -1218,12 +1347,12 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val currentState = _uiState.value as? BangumiPlayerState.Success ?: return
         if (currentState.quality > 80) {
             viewModelScope.launch {
-                _toastEvent.send("当前清晰度受版权保护，已切换为蓝光")
+                _toastEvent.send(localizedString(R.string.w12_pgm_drm_downgraded_bluray, "当前清晰度受版权保护，已切换为蓝光"))
                 changeQuality(80)
             }
         } else {
             viewModelScope.launch {
-                _toastEvent.send("该内容受版权保护，暂时无法播放")
+                _toastEvent.send(localizedString(R.string.w12_pgm_drm_blocked, "该内容受版权保护，暂时无法播放"))
             }
         }
     }
@@ -1272,11 +1401,20 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     //  设备支持 HEVC 时优先 hev1（HDR/杜比视界轨道基本为 HEVC），否则回退 avc1 保证可解码
                     val video = dash.getBestVideo(
                         qualityId,
-                        preferCodec = resolveBangumiPreferredCodec(isCourse)
+                        preferCodec = resolveBangumiPreferredCodec(isCourse),
+                        isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext),
+                        isAv1Supported = MediaUtils.isAv1SupportedForPlayback(NetworkModule.appContext),
+                        isDolbyVisionSupported = MediaUtils.isDolbyVisionSupported(NetworkModule.appContext),
                     )
                     val audio = audioSelection?.selected?.track
-                    videoUrl = video?.getValidUrl()
-                    audioUrl = audio?.getValidUrl()
+                    val resolvedCdn = resolveBangumiCdnUrls(
+                        video = video,
+                        audio = audio,
+                        fallbackVideoUrl = video?.getValidUrl(),
+                        fallbackAudioUrl = audio?.getValidUrl(),
+                    )
+                    videoUrl = resolvedCdn.first
+                    audioUrl = resolvedCdn.second
                     dashManifest = buildBangumiDashManifest(
                         dash = dash,
                         video = video,
@@ -1328,13 +1466,14 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 } else {
                     "https://www.bilibili.com/bangumi/play/ep${currentState.currentEpisode.id}"
                 }
-                val playWhenReady = exoPlayer?.playWhenReady ?: true
+                val playWhenReady = exoPlayer?.playWhenReady ?: currentLoadAutoPlay
                 if (audioUrl.isNullOrEmpty() && durlSegmentUrls.size > 1) {
                     playSegmentedVideo(
                         segmentUrls = durlSegmentUrls,
                         seekToMs = currentPos,
                         resetPlayer = false,
-                        referer = referer
+                        referer = referer,
+                        playWhenReady = playWhenReady,
                     )
                 } else {
                     playDashVideo(
@@ -1343,12 +1482,70 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         seekToMs = currentPos,
                         resetPlayer = false,
                         referer = referer,
-                        dashManifest = dashManifest
+                        dashManifest = dashManifest,
+                        playWhenReady = playWhenReady,
                     )
                 }
-                exoPlayer?.playWhenReady = playWhenReady
             }
         }
+    }
+
+    /** 统一应用 CDN 插件与设置页的播放线路偏好（使番剧/课程与普通视频共享一致的海外/测速选线能力）。 */
+    private suspend fun resolveBangumiCdnUrls(
+        video: DashVideo?,
+        audio: DashAudio?,
+        fallbackVideoUrl: String?,
+        fallbackAudioUrl: String?,
+    ): Pair<String?, String?> {
+        val rawVideoUrls = buildList {
+            fallbackVideoUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            video?.baseUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            video?.backupUrl.orEmpty().filter { it.isNotBlank() }.forEach(::add)
+        }.distinct()
+        if (rawVideoUrls.isEmpty()) return fallbackVideoUrl to fallbackAudioUrl
+        val rawAudioUrls = buildList {
+            fallbackAudioUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            audio?.baseUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            audio?.backupUrl.orEmpty().filter { it.isNotBlank() }.forEach(::add)
+        }.distinct()
+        val originalCandidates = com.android.purebilibili.feature.plugin.buildPlaybackCdnCandidates(
+            videoUrls = rawVideoUrls,
+            audioUrls = rawAudioUrls,
+        )
+        val cdnRewrite = PluginManager.getEnabledPlugins(PlaybackCdnPlugin::class)
+            .firstOrNull()
+            ?.rewritePlaybackCandidates(rawVideoUrls, rawAudioUrls)
+        val preference = NetworkModule.appContext?.let { context ->
+            runCatching {
+                com.android.purebilibili.feature.plugin.PlaybackCdnPreference.fromStorageValue(
+                    SettingsManager.getPlaybackCdnPreference(context).first()
+                )
+            }.getOrDefault(com.android.purebilibili.feature.plugin.PlaybackCdnPreference.DEFAULT)
+        } ?: com.android.purebilibili.feature.plugin.PlaybackCdnPreference.DEFAULT
+        val preferred = com.android.purebilibili.feature.plugin.applyPlaybackCdnPreference(
+            candidates = cdnRewrite?.candidates ?: originalCandidates,
+            preference = preference,
+            pluginApplied = cdnRewrite != null,
+            measuredPreference = if (cdnRewrite == null && preference == com.android.purebilibili.feature.plugin.PlaybackCdnPreference.AUTO) {
+                com.android.purebilibili.feature.plugin.CdnSpeedTest.recommendedPreference()
+            } else null,
+        )
+        val resolvedVideo = preferred.firstOrNull()?.videoUrl?.takeIf { it.isNotBlank() } ?: fallbackVideoUrl
+        val resolvedAudio = preferred.firstOrNull()?.audioUrl?.takeIf { it.isNotBlank() } ?: fallbackAudioUrl
+        return resolvedVideo to resolvedAudio
+    }
+
+    private fun resolveBangumiAudioCdnUrl(audio: DashAudio?, fallbackAudioUrl: String): String {
+        val urls = buildList {
+            add(fallbackAudioUrl)
+            audio?.baseUrl?.takeIf { it.isNotBlank() }?.let(::add)
+            audio?.backupUrl.orEmpty().filter { it.isNotBlank() }.forEach(::add)
+        }.distinct()
+        return com.android.purebilibili.feature.plugin.selectPlaybackCdnUrl(
+            urls = urls,
+            preference = com.android.purebilibili.feature.plugin.PlaybackCdnPreference.AUTO,
+            measuredPreference = com.android.purebilibili.feature.plugin.CdnSpeedTest.recommendedPreference(),
+        )
     }
 
     /**
@@ -1358,7 +1555,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         viewModelScope.launch {
             val switched = switchAudioQuality(audioQuality)
             if (!switched) {
-                _toastEvent.send("音质切换失败，请稍后重试")
+                _toastEvent.send(localizedString(R.string.w12_pgm_audio_switch_failed, "音质切换失败，请稍后重试"))
                 return@launch
             }
 
@@ -1391,13 +1588,17 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             isDolbyAudioSupported = MediaUtils.isDolbyAtmosAudioSupported(),
             isDolbyAudioSoftwareDecoded = MediaUtils.isDolbySoftwareAudioDecoderRequired()
         )
-        val audioUrl = selection.selected?.track?.getValidUrl()
+        val rawAudioUrl = selection.selected?.track?.getValidUrl()
             ?.takeIf { it.isNotBlank() }
             ?: return false
+        val audioUrl = resolveBangumiAudioCdnUrl(selection.selected?.track, rawAudioUrl)
         val selectedVideo = dash.video.firstOrNull { it.getValidUrl() == videoUrl }
             ?: dash.getBestVideo(
                 currentState.quality,
-                preferCodec = resolveBangumiPreferredCodec(currentState.seasonDetail.seasonType == 10)
+                preferCodec = resolveBangumiPreferredCodec(currentState.seasonDetail.seasonType == 10),
+                isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext),
+                isAv1Supported = MediaUtils.isAv1SupportedForPlayback(NetworkModule.appContext),
+                isDolbyVisionSupported = MediaUtils.isDolbyVisionSupported(NetworkModule.appContext),
             )
         val dashManifest = buildBangumiDashManifest(
             dash = dash,
@@ -1421,9 +1622,9 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             seekToMs = currentPosition,
             resetPlayer = false,
             referer = referer,
-            dashManifest = dashManifest
+            dashManifest = dashManifest,
+            playWhenReady = playWhenReady,
         )
-        player.playWhenReady = playWhenReady
         _uiState.update { state ->
             val latest = state as? BangumiPlayerState.Success ?: return@update state
             if (latest.currentEpisode.id != currentState.currentEpisode.id) return@update latest
@@ -1446,13 +1647,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             ?: "AAC"
         val message = when (state.audioFallbackReason) {
             AudioFallbackReason.SPEED_INCOMPATIBLE ->
-                "当前倍速暂不支持所选音质，已临时使用 $selectedLabel"
+                localizedString(R.string.w12_pgm_audio_fallback_speed_fmt, localizedString(R.string.w12_pgm_audio_fallback_speed_fmt, localizedString(R.string.w12_pgm_audio_fallback_speed_fmt, localizedString(R.string.w12_pgm_audio_fallback_speed_fmt, "当前倍速暂不支持所选音质，已临时使用 $selectedLabel", selectedLabel), selectedLabel), selectedLabel), selectedLabel)
             AudioFallbackReason.REQUESTED_UNAVAILABLE ->
-                "当前视频不支持所选音质，已使用 $selectedLabel"
+                localizedString(R.string.w12_pgm_audio_fallback_video_fmt, localizedString(R.string.w12_pgm_audio_fallback_video_fmt, localizedString(R.string.w12_pgm_audio_fallback_video_fmt, localizedString(R.string.w12_pgm_audio_fallback_video_fmt, "当前视频不支持所选音质，已使用 $selectedLabel", selectedLabel), selectedLabel), selectedLabel), selectedLabel)
             AudioFallbackReason.DECODER_ERROR ->
-                "当前设备无法稳定解码所选音质，已临时使用 $selectedLabel"
-            AudioFallbackReason.NO_PLAYABLE_AUDIO -> "当前视频没有可用音轨"
-            null -> "✓ 已切换至 $selectedLabel"
+                localizedString(R.string.w12_pgm_audio_fallback_codec_fmt, localizedString(R.string.w12_pgm_audio_fallback_codec_fmt, localizedString(R.string.w12_pgm_audio_fallback_codec_fmt, localizedString(R.string.w12_pgm_audio_fallback_codec_fmt, "当前设备无法稳定解码所选音质，已临时使用 $selectedLabel", selectedLabel), selectedLabel), selectedLabel), selectedLabel)
+            AudioFallbackReason.NO_PLAYABLE_AUDIO -> localizedString(R.string.w12_pgm_audio_none_available, "当前视频没有可用音轨")
+            null -> localizedString(R.string.w12_pgm_audio_switched_fmt, "✓ 已切换至 $selectedLabel", selectedLabel)
         }
         _toastEvent.send(message)
     }
@@ -1503,7 +1704,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     if (followResult.isSuccess) {
                         BangumiRepository.updateBangumiFollowStatus(seasonId, status)
                     } else {
-                        Result.failure(followResult.exceptionOrNull() ?: Exception("追番失败"))
+                        Result.failure(followResult.exceptionOrNull() ?: Exception(localizedString(R.string.w12_pgm_follow_failed, "追番失败")))
                     }
                 }
             }
@@ -1545,13 +1746,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 //  显示 Toast 反馈
                 _toastEvent.send(
                     if (newIsFollowing) {
-                        if (isCourse) "收藏成功" else "已标记为${resolveBangumiFollowStatusLabel(resolvedToastStatus)}"
+                        if (isCourse) localizedString(R.string.w12_fav_success, "收藏成功") else localizedString(R.string.w12_pgm_marked_as_fmt, "已标记为${resolveBangumiFollowStatusLabel(resolvedToastStatus)}", resolveBangumiFollowStatusLabel(resolvedToastStatus))
                     } else {
-                        if (isCourse) "已取消收藏" else "已取消追番"
+                        if (isCourse) localizedString(R.string.w12_fav_removed, "已取消收藏") else localizedString(R.string.w12_pgm_unfollowed_anime, "已取消追番")
                     }
                 )
             } else {
-                _toastEvent.send("操作失败，请重试")
+                _toastEvent.send(localizedString(R.string.w12_operation_failed_retry, "操作失败，请重试"))
             }
         }
     }
@@ -1560,8 +1761,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val session = ensureFollowCacheSession()
         val state = _uiState.value as? BangumiPlayerState.Success ?: return
         val episode = state.currentEpisode
-        if (TokenManager.csrfCache.isNullOrBlank()) { _toastEvent.trySend("请先登录"); return }
-        if (episode.aid <= 0L) { _toastEvent.trySend("当前剧集暂不支持稍后再看"); return }
+        if (TokenManager.csrfCache.isNullOrBlank()) { _toastEvent.trySend(localizedString(R.string.w12_please_login, "请先登录")); return }
+        if (episode.aid <= 0L) { _toastEvent.trySend(localizedString(R.string.w12_pgm_ep_watchlater_unsupported, "当前剧集暂不支持稍后再看")); return }
         if (state.watchLaterBusy) return
         val generation = ++watchLaterRequestGeneration
         _uiState.update { current ->
@@ -1579,9 +1780,9 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 if (!isCurrent()) return@launch
                 val response = withContext(Dispatchers.IO) { NetworkModule.api.getWatchLaterList() }
                 if (!isCurrent()) return@launch
-                check(response.code == 0) { response.message.ifBlank { "无法读取稍后再看状态" } }
-                val data = response.data ?: error("无法读取稍后再看状态")
-                check(data.list != null || data.count == 0) { "无法读取稍后再看列表" }
+                check(response.code == 0) { response.message.ifBlank { localizedString(R.string.w12_pgm_watchlater_read_failed, "无法读取稍后再看状态") } }
+                val data = response.data ?: error(localizedString(R.string.w12_pgm_watchlater_read_failed, "无法读取稍后再看状态"))
+                check(data.list != null || data.count == 0) { localizedString(R.string.w12_pgm_watchlater_list_failed, "无法读取稍后再看列表") }
                 val existing = data.list.orEmpty().any { it.aid == episode.aid }
                 val added = ActionRepository.toggleWatchLater(episode.aid, !existing).getOrThrow()
                 if (!isCurrent()) return@launch
@@ -1590,11 +1791,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         it.currentEpisode.id == episode.id && it.currentEpisode.aid == episode.aid
                     }?.copy(inWatchLater = added) ?: current
                 }
-                _toastEvent.trySend(if (added) "已加入稍后再看" else "已移出稍后再看")
+                _toastEvent.trySend(if (added) localizedString(R.string.w12_watchlater_added, "已加入稍后再看") else localizedString(R.string.w12_watchlater_removed, "已移出稍后再看"))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (isCurrent()) _toastEvent.trySend(error.message ?: "稍后再看操作失败")
+                if (isCurrent()) _toastEvent.trySend(error.message ?: localizedString(R.string.w12_watchlater_failed, "稍后再看操作失败"))
             } finally {
                 if (acceptsFollowSession(session) && generation == watchLaterRequestGeneration) {
                     _uiState.update { current ->
@@ -1613,11 +1814,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val episodeId = state.currentEpisode.id
         val csrf = TokenManager.csrfCache.orEmpty()
         if (episodeId <= 0L || csrf.isBlank()) {
-            _toastEvent.trySend(if (csrf.isBlank()) "请先登录" else "当前剧集暂不支持三连")
+            _toastEvent.trySend(if (csrf.isBlank()) localizedString(R.string.w12_please_login, "请先登录") else localizedString(R.string.w12_pgm_ep_triple_unsupported, "当前剧集暂不支持三连"))
             return
         }
         if (tripleEpisodeInFlight != null || likeToggleMutex.isLocked || _coinDialogVisible.value || _favoriteFolders.value != null) {
-            _toastEvent.trySend("请先完成当前操作")
+            _toastEvent.trySend(localizedString(R.string.w12_wait_current_action, "请先完成当前操作"))
             return
         }
         interactionRevision++
@@ -1636,7 +1837,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 if (!acceptsFollowSession(session)) return@launch
                 if ((_uiState.value as? BangumiPlayerState.Success)?.currentEpisode?.id != episodeId) return@launch
                 if (response.code != 0) {
-                    _toastEvent.trySend(response.message.ifBlank { "三连失败" })
+                    _toastEvent.trySend(response.message.ifBlank { localizedString(R.string.w12_triple_failed, "三连失败") })
                 } else {
                     val result = response.data
                     var applied = false
@@ -1653,16 +1854,17 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     }
                     if (!applied) return@launch
                     val completed = buildList {
-                        if (result?.like == 1) add("点赞")
-                        if (result?.coin == 1) add("投币")
-                        if (result?.favorite == 1) add("收藏")
+                        if (result?.like == 1) add(localizedString(R.string.w12_like, "点赞"))
+                        if (result?.coin == 1) add(localizedString(R.string.w12_coin, "投币"))
+                        if (result?.favorite == 1) add(localizedString(R.string.w12_favorite, "收藏"))
                     }
-                    _toastEvent.trySend(if (completed.isEmpty()) "操作已提交，请查看互动状态" else "已完成：${completed.joinToString("、")}")
+                    val joined = completed.joinToString("、")
+                    _toastEvent.trySend(if (completed.isEmpty()) localizedString(R.string.w12_pgm_triple_submitted, "操作已提交，请查看互动状态") else localizedString(R.string.w12_pgm_triple_completed_fmt, "已完成：$joined", joined))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (acceptsFollowSession(session)) _toastEvent.trySend(error.message ?: "三连失败")
+                if (acceptsFollowSession(session)) _toastEvent.trySend(error.message ?: localizedString(R.string.w12_triple_failed, "三连失败"))
             } finally {
                 if (tripleEpisodeInFlight == episodeId) tripleEpisodeInFlight = null
                 if (acceptsFollowSession(session)) {
@@ -1679,8 +1881,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val session = ensureFollowCacheSession()
         val current = _uiState.value as? BangumiPlayerState.Success ?: return
         val episode = current.currentEpisode
-        if (TokenManager.csrfCache.isNullOrBlank()) { _toastEvent.trySend("请先登录"); return }
-        if (episode.aid <= 0L) { _toastEvent.trySend("当前剧集暂不支持收藏"); return }
+        if (TokenManager.csrfCache.isNullOrBlank()) { _toastEvent.trySend(localizedString(R.string.w12_please_login, "请先登录")); return }
+        if (episode.aid <= 0L) { _toastEvent.trySend(localizedString(R.string.w12_pgm_ep_fav_unsupported, "当前剧集暂不支持收藏")); return }
         if (tripleEpisodeInFlight != null) return
         val generation = ++favoriteRequestGeneration
         _favoriteFolders.value = BangumiFavoriteFoldersState(episode.id, episode.aid)
@@ -1720,7 +1922,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             _favoriteFolders.update { latest ->
                 if (preserveSelection) latest?.copy(loading = false) else null
             }
-            _toastEvent.trySend(it.message ?: "加载收藏夹失败")
+            _toastEvent.trySend(it.message ?: localizedString(R.string.w12_fav_folders_load_failed, "加载收藏夹失败"))
         }
     }
 
@@ -1773,11 +1975,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     } else current
                 }
                 _favoriteFolders.value = null
-                _toastEvent.trySend(if (state.selected.isEmpty()) "已取消收藏" else "收藏设置已保存")
+                _toastEvent.trySend(if (state.selected.isEmpty()) localizedString(R.string.w12_fav_removed, "已取消收藏") else localizedString(R.string.w12_fav_settings_saved, "收藏设置已保存"))
             }.onFailure {
                 if (it is CancellationException) throw it
                 _favoriteFolders.update { current -> current?.copy(saving = false) }
-                _toastEvent.trySend(it.message ?: "收藏失败")
+                _toastEvent.trySend(it.message ?: localizedString(R.string.w12_fav_failed, "收藏失败"))
             }
         }
     }
@@ -1803,7 +2005,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 .onFailure {
                     if (it is CancellationException) throw it
                     _favoriteFolders.update { current -> current?.copy(loading = false) }
-                    _toastEvent.trySend(it.message ?: "创建收藏夹失败")
+                    _toastEvent.trySend(it.message ?: localizedString(R.string.w12_fav_folder_create_failed, "创建收藏夹失败"))
                 }
         }
     }
@@ -1815,7 +2017,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val aid = currentState.currentEpisode.aid
         if (aid <= 0L) {
             viewModelScope.launch {
-                _toastEvent.send("当前剧集暂不支持点赞")
+                _likeFeedbackEvents.send(localizedString(R.string.w12_pgm_ep_like_unsupported, "当前剧集暂不支持点赞"))
             }
             return
         }
@@ -1832,7 +2034,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         query = { ActionRepository.queryLikeStatus(aid) },
                     ).getOrElse {
                         if (it is kotlinx.coroutines.CancellationException) throw it
-                        if (isCurrent()) _toastEvent.trySend("点赞状态获取失败，请稍后重试")
+                        if (isCurrent()) _likeFeedbackEvents.trySend(localizedString(R.string.w12_pgm_like_status_failed, "点赞状态获取失败，请稍后重试"))
                         return@withLock
                     }
                 }
@@ -1864,11 +2066,11 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                         ).copy(likeStatusKnown = true)
                     }
                     if (applied) {
-                        _toastEvent.trySend(if (liked) "已点赞" else "已取消点赞")
+                        _likeFeedbackEvents.trySend(if (liked) localizedString(R.string.w12_liked, "已点赞") else localizedString(R.string.w12_unliked, "已取消点赞"))
                     }
                 }.onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    _toastEvent.trySend(error.message ?: "点赞失败")
+                    if (isCurrent()) _likeFeedbackEvents.trySend(error.message ?: localizedString(R.string.w12_like_failed, "点赞失败"))
                 }
             }
         }
@@ -1879,13 +2081,13 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         if (tripleEpisodeInFlight == currentState.currentEpisode.id) return
         if (currentState.currentEpisode.aid <= 0L) {
             viewModelScope.launch {
-                _toastEvent.send("当前剧集暂不支持投币")
+                _toastEvent.send(localizedString(R.string.w12_pgm_ep_coin_unsupported, "当前剧集暂不支持投币"))
             }
             return
         }
         if (currentState.coinCount >= 2) {
             viewModelScope.launch {
-                _toastEvent.send("已投满2个硬币")
+                _toastEvent.send(localizedString(R.string.w12_coin_limit_reached, "已投满2个硬币"))
             }
             return
         }
@@ -1903,7 +2105,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val aid = currentState.currentEpisode.aid
         if (aid <= 0L) {
             viewModelScope.launch {
-                _toastEvent.send("当前剧集暂不支持投币")
+                _toastEvent.send(localizedString(R.string.w12_pgm_ep_coin_unsupported, "当前剧集暂不支持投币"))
             }
             return
         }
@@ -1931,10 +2133,10 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 }
                 if (!applied) return@onSuccess
                 _coinSuccessEvents.trySend(currentState.currentEpisode.id to TokenManager.accountIdentity.value)
-                _toastEvent.trySend("投币成功")
+                _toastEvent.trySend(localizedString(R.string.w12_coin_success, "投币成功"))
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                _toastEvent.trySend(error.message ?: "投币失败")
+                _toastEvent.trySend(error.message ?: localizedString(R.string.w12_coin_failed, "投币失败"))
             }
         }
     }
@@ -1944,14 +2146,14 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
      */
     suspend fun sendEpisodeDanmaku(message: String, color: Int, mode: Int, fontSize: Int): Result<Unit> {
         val state = _uiState.value as? BangumiPlayerState.Success
-            ?: return Result.failure(IllegalStateException("剧集未加载"))
-        if (!state.isLoggedIn) return Result.failure(IllegalStateException("请先登录"))
+            ?: return Result.failure(IllegalStateException(localizedString(R.string.w12_pgm_ep_not_loaded, "剧集未加载")))
+        if (!state.isLoggedIn) return Result.failure(IllegalStateException(localizedString(R.string.w12_please_login, "请先登录")))
         if (state.currentEpisode.aid <= 0 || state.currentEpisode.cid <= 0) {
-            return Result.failure(IllegalStateException("该剧集不支持发送弹幕"))
+            return Result.failure(IllegalStateException(localizedString(R.string.w12_pgm_ep_no_danmaku, "该剧集不支持发送弹幕")))
         }
         if (!canShowBangumiDanmaku(state.seasonDetail.rights) ||
             com.android.purebilibili.data.repository.DanmakuRepository.isDanmakuServerDisabled(state.currentEpisode.cid)) {
-            return Result.failure(IllegalStateException("该剧集已关闭弹幕"))
+            return Result.failure(IllegalStateException(localizedString(R.string.w12_pgm_ep_danmaku_closed, "该剧集已关闭弹幕")))
         }
         val gradual = color == com.android.purebilibili.feature.video.ui.components.DANMAKU_SEND_VIP_GRADUAL_COLOR
         return com.android.purebilibili.data.repository.DanmakuRepository.sendDanmaku(
@@ -1968,7 +2170,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             val saved = com.android.purebilibili.feature.download.DownloadManager.saveImageToGallery(
                 context, cover, state.seasonDetail.title
             )
-            _toastEvent.send(if (saved) "封面已保存到相册" else "保存失败")
+            _toastEvent.send(if (saved) localizedString(R.string.w12_live_cover_saved, "封面已保存到相册") else localizedString(R.string.w12_save_failed, "保存失败"))
         }
     }
 
@@ -1976,7 +2178,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         val state = _uiState.value as? BangumiPlayerState.Success ?: return
         val audioUrl = state.audioUrl?.takeIf { it.isNotBlank() }
         if (audioUrl == null) {
-            viewModelScope.launch { _toastEvent.send("该剧集没有可下载的独立音频") }
+            viewModelScope.launch { _toastEvent.send(localizedString(R.string.w12_pgm_no_audio_track_download, "该剧集没有可下载的独立音频")) }
             return
         }
         val episode = state.currentEpisode
@@ -1990,7 +2192,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
             episodeCount = resolveBangumiPlaybackEpisodes(state.seasonDetail, episode.id).size,
             cover = episode.cover.ifBlank { state.seasonDetail.cover },
             ownerName = state.seasonDetail.title, ownerFace = "",
-            duration = (episode.duration / 1000L).toInt(), quality = 0, qualityDesc = "音频",
+            duration = (episode.duration / 1000L).toInt(), quality = 0, qualityDesc = localizedString(R.string.w12_audio, "音频"),
             videoUrl = "", audioUrl = audioUrl, isAudioOnly = true,
             audioBackupUrls = state.cachedDash?.allDownloadAudioTracks().orEmpty().downloadAudioBackupUrls(audioUrl),
             pgcEpisodeId = episode.id,
@@ -1999,12 +2201,19 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         )
         viewModelScope.launch {
             val started = com.android.purebilibili.feature.download.DownloadManager.addTask(task)
-            _toastEvent.send(if (started) "已开始下载音频" else "该音频已在下载中或已完成")
+            _toastEvent.send(if (started) localizedString(R.string.w12_audio_download_started, "已开始下载音频") else localizedString(R.string.w12_audio_already_downloaded, "该音频已在下载中或已完成"))
         }
     }
 
     fun retry() {
-        loadBangumiPlay(currentSeasonId, currentEpId, isCourse = isCourseMode, mediaId = currentMediaId)
+        val autoPlay = exoPlayer?.takeIf { it.mediaItemCount > 0 }?.playWhenReady ?: currentLoadAutoPlay
+        loadBangumiPlay(
+            currentSeasonId,
+            currentEpId,
+            isCourse = isCourseMode,
+            mediaId = currentMediaId,
+            autoPlay = autoPlay,
+        )
     }
 
     private fun startBangumiPlaybackHeartbeat(
@@ -2041,7 +2250,14 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
         requirePlaying: Boolean = true
     ) {
         val currentPositionMs = getPlayerCurrentPosition()
-        if (bvid.isNotBlank()) {
+        val isPlaying = if (requirePlaying) exoPlayer?.isPlaying == true else true
+        if (shouldSaveBangumiLocalProgressOnHeartbeat(
+                bvid = bvid,
+                isPlaying = isPlaying,
+                requirePlaying = requirePlaying,
+                currentPositionMs = currentPositionMs,
+            )
+        ) {
             progressManager?.savePosition(
                 bvid = bvid,
                 cid = episode.cid,
@@ -2049,7 +2265,6 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 durationMs = getPlayerDuration()
             )
         }
-        val isPlaying = if (requirePlaying) exoPlayer?.isPlaying == true else true
         if (!shouldSendBangumiPlaybackHeartbeat(
                 isPlaying = isPlaying,
                 bvid = bvid,
@@ -2146,8 +2361,8 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                     ensureActive()
                     if (!acceptsFollowSession(session) || revision != interactionRevision) return@launch
                     if ((_uiState.value as? BangumiPlayerState.Success)?.currentEpisode?.id != episodeId) return@launch
-                    check(response.code == 0) { response.message.ifBlank { "读取番剧互动状态失败" } }
-                    val data = requireNotNull(response.data) { "番剧互动状态为空" }
+                    check(response.code == 0) { response.message.ifBlank { localizedString(R.string.w12_pgm_status_load_failed, "读取番剧互动状态失败") } }
+                    val data = requireNotNull(response.data) { localizedString(R.string.w12_pgm_status_empty, "番剧互动状态为空") }
                     _uiState.update { state ->
                         val current = state as? BangumiPlayerState.Success ?: return@update state
                         if (current.currentEpisode.id != episodeId) return@update current
@@ -2163,7 +2378,7 @@ class BangumiPlayerViewModel : BasePlayerViewModel() {
                 } catch (error: Exception) {
                     if (acceptsFollowSession(session) && revision == interactionRevision &&
                         (_uiState.value as? BangumiPlayerState.Success)?.currentEpisode?.id == episodeId
-                    ) _toastEvent.trySend(error.message ?: "读取番剧互动状态失败")
+                    ) _toastEvent.trySend(error.message ?: localizedString(R.string.w12_pgm_status_load_failed, "读取番剧互动状态失败"))
                 }
             }
             return

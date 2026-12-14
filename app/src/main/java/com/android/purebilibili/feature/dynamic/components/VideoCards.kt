@@ -42,6 +42,7 @@ import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +86,7 @@ import com.android.purebilibili.feature.home.components.cards.videoCardShellRetu
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoStatRow
 import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
 import com.android.purebilibili.data.model.response.ArchiveMajor
+import androidx.compose.ui.res.stringResource
 
 /**
  * 对齐 BiliPai 的动态视频呈现：
@@ -122,6 +124,9 @@ fun VideoCardLarge(
     val cardBoundsRef = remember { object { var value: LayoutCoordinates? = null } }
     val coverBoundsRef = remember { object { var value: LayoutCoordinates? = null } }
     val infoBoundsRef = remember { object { var value: LayoutCoordinates? = null } }
+    val sharedSourceInstanceId = rememberSaveable(sourceIdentity) {
+        CardPositionManager.newVideoCardSourceInstanceId()
+    }
     val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(sourceIdentity)
     val stationaryCoverRequest = remember(context, coverUrl) {
         ImageRequest.Builder(context)
@@ -180,6 +185,7 @@ fun VideoCardLarge(
                 coverUrl = coverUrl,
                 coverCacheKey = coverUrl,
             ).withMeasuredCoverDecodeSize(sourceCoverBounds),
+            sourceInstanceId = sharedSourceInstanceId,
         )
         nativeCardSnapshot.captureThen(onClick)
     }
@@ -238,7 +244,13 @@ fun VideoCardLarge(
 
     Column(
         modifier = modifier
-            .videoCardSourceAnchor(sourceIdentity, coverShape, landingStyle = NavigationReturnLandingStyle.VIDEO_CARD)
+            .videoCardSourceAnchor(
+                bvid = sourceIdentity,
+                shape = coverShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.STACKED,
+                sourceInstanceId = sharedSourceInstanceId,
+            )
             .then(nativeCardSnapshot.modifier)
             .onGloballyPositioned { coordinates ->
                 cardBoundsRef.value = coordinates
@@ -292,10 +304,11 @@ private fun VideoCardLargeCover(
     overlayModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
+    val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 10f)
+            .aspectRatio(coverAspectRatio)
             .clip(coverShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
@@ -307,12 +320,12 @@ private fun VideoCardLargeCover(
                 model = coverRequest,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio)
             )
         }
 
         Box(modifier = Modifier.fillMaxSize().then(overlayModifier)) {
-        val badgeText = cornerBadgeText ?: if (isCollection) "合集" else null
+        val badgeText = cornerBadgeText ?: if (isCollection) stringResource(R.string.w11_collection) else null
         if (!badgeText.isNullOrBlank()) {
             Box(
                 modifier = Modifier
@@ -379,7 +392,7 @@ private fun VideoCardLargeCover(
 
             AppIcon(
                 painter = painterResource(R.drawable.ic_pili_tv_play),
-                contentDescription = "播放视频",
+                contentDescription = stringResource(R.string.w11_play_video),
                 tint = AppContentColors.accent(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

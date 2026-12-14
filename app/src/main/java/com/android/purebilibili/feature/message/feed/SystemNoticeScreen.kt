@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import com.android.purebilibili.core.util.responsiveContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +45,8 @@ import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
+import com.android.purebilibili.core.ui.components.showOrToast
 import com.android.purebilibili.data.model.response.SystemNoticeItem
 import com.android.purebilibili.data.repository.MessageRepository
 import kotlinx.collections.immutable.ImmutableList
@@ -59,6 +64,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import com.android.purebilibili.core.coroutines.AccountScopedRequests
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @Immutable
 data class SystemNoticeUiState(
@@ -117,7 +125,7 @@ class SystemNoticeViewModel : ViewModel() {
                 onFailure = { error ->
                     if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.update { it.copy(isLoading = false, error = error.message ?: "加载失败") }
+                    _uiState.update { it.copy(isLoading = false, error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")) }
                 }
             )
         }
@@ -148,7 +156,7 @@ class SystemNoticeViewModel : ViewModel() {
                 onFailure = { error ->
                     if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.update { it.copy(isRefreshing = false, error = error.message ?: "刷新失败") }
+                    _uiState.update { it.copy(isRefreshing = false, error = error.message ?: localizedString(R.string.w14_refresh_failed, "刷新失败")) }
                 }
             )
         }
@@ -174,7 +182,7 @@ class SystemNoticeViewModel : ViewModel() {
                     },
                     onFailure = { error ->
                         if (error is CancellationException) throw error
-                        _events.trySend(error.message ?: "删除通知失败")
+                        _events.trySend(error.message ?: localizedString(R.string.w14_msg_delete_sys_failed, "删除通知失败"))
                     },
                 )
             } finally {
@@ -205,7 +213,7 @@ class SystemNoticeViewModel : ViewModel() {
                 onFailure = { error ->
                     if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败") }
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
                 }
             )
         }
@@ -220,12 +228,16 @@ fun SystemNoticeScreen(
     viewModel: SystemNoticeViewModel = viewModel(key = "message_SystemNotice_" + TokenManager.accountIdentity.collectAsStateWithLifecycle().value)
 ) {
     val context = LocalContext.current
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingDelete by remember(TokenManager.accountIdentity.collectAsStateWithLifecycle().value) { mutableStateOf<Int?>(null) }
-    pendingDelete?.let { id -> MessageConfirmDialog("删除通知", "确定删除该通知？", onDismiss = { pendingDelete = null }) { pendingDelete = null; viewModel.remove(id) } }
-    LaunchedEffect(viewModel, context) {
+    pendingDelete?.let { id -> MessageConfirmDialog(stringResource(R.string.w14_msg_delete_notice_title), stringResource(R.string.w14_msg_delete_notice_confirm), onDismiss = { pendingDelete = null }) { pendingDelete = null; viewModel.remove(id) } }
+    LaunchedEffect(viewModel, context, bulletinController) {
         viewModel.events.collect { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            bulletinController.showOrToast(
+                context = context,
+                message = message,
+            )
         }
     }
 
@@ -233,10 +245,10 @@ fun SystemNoticeScreen(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = "系统通知",
+                title = stringResource(R.string.w14_msg_sys_notice),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w14_back))
                     }
                 }
             )
@@ -256,7 +268,8 @@ fun SystemNoticeScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = paddingValues.calculateTopPadding() + 12.dp, bottom = paddingValues.calculateBottomPadding() + 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -277,7 +290,7 @@ fun SystemNoticeScreen(
                         uiState.error != null -> {
                             item(key = "system_notice_error") {
                                 MessageFeedError(
-                                    text = uiState.error ?: "加载失败",
+                                    text = uiState.error ?: stringResource(R.string.w14_load_failed),
                                     onRetry = viewModel::loadInitial,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -289,7 +302,7 @@ fun SystemNoticeScreen(
                         uiState.items.isEmpty() -> {
                             item(key = "system_notice_empty") {
                                 MessageFeedEmpty(
-                                    text = "暂无系统通知",
+                                    text = stringResource(R.string.w14_msg_no_sys_notices),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .fillParentMaxHeight(0.6f)

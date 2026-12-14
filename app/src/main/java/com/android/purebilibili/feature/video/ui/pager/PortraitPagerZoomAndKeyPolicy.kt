@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.components.AppText
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal const val PORTRAIT_MAX_CACHED_PAGE_METADATA = 160
 
@@ -45,7 +47,7 @@ internal fun resolvePortraitPagerItemKey(
 }
 
 /**
- * 计算放大画面平移后的受限偏移量（双指缩放平移与单指拖动共用）。
+ * 将双指缩放或平移后的画面偏移限制在视口边界内。
  */
 internal fun resolvePortraitZoomedPan(
     currentPanX: Float,
@@ -101,7 +103,7 @@ internal fun PortraitZoomResetPill(
         val currentScale by rememberUpdatedState(scale)
         val percent by remember { derivedStateOf { (currentScale() * 100f).toInt().coerceAtLeast(100) } }
         AppText(
-            text = "${percent}% · 点击或双击恢复",
+            text = stringResource(R.string.w10v_zoom_reset_pct_fmt, percent),
             color = Color.White,
             fontSize = 12.sp,
             modifier = Modifier

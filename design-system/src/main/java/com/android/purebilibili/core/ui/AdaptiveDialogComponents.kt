@@ -23,7 +23,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.surfaceColorAtElevation
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,8 +94,16 @@ internal fun AdaptiveAlertDialog(
     keepCenteredInMiuix: Boolean = false,
 ) {
     val sceneConfig = LocalAppThemeConfig.current
+    val dialogOuterCornerDp = AppShapes.resolveContainerCornerDp(
+        level = ContainerLevel.Dialog,
+        uiStyle = LocalAppUiStyle.current,
+        liquidGlassEnabled = sceneConfig.popupGlassEnabled,
+    )
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAppThemeConfig provides sceneConfig.copy(liquidGlassEnabled = sceneConfig.popupGlassEnabled),
+        LocalProgressiveTopChromeActive provides false,
+        LocalImmersiveTopChromeActive provides false,
+        LocalContainerOuterCornerDp provides dialogOuterCornerDp,
     ) popupScene@ {
         val uiStyle = LocalAppUiStyle.current
         val themeConfig = LocalAppThemeConfig.current
@@ -190,6 +197,7 @@ internal fun AdaptiveAlertDialog(
                                         contentAlignment = Alignment.Center,
                                     ) { surface() }
                                 }
+                                AppStatusPillHost()
                             }
                         }
                     }
@@ -225,6 +233,7 @@ internal fun AdaptiveAlertDialog(
             ) {
                 nativeBackHandler()
                 ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                AppPopupStatusPillHost()
                 HingeSafeOverlayHost(
                     regionProvider = hingeSafeRegions,
                     modifier = Modifier.fillMaxSize().imePadding(),
@@ -272,6 +281,7 @@ internal fun AdaptiveAlertDialog(
                     ) {
                         nativeBackHandler()
                         ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                        AppPopupStatusPillHost()
                         NativeMiuixAlertDialogBody(icon, title, text, confirmButton, dismissButton)
                     }
                     return@popupScene
@@ -309,6 +319,7 @@ internal fun AdaptiveAlertDialog(
                 ) {
                     nativeBackHandler()
                     ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                    AppPopupStatusPillHost()
                     BoxWithConstraints {
                         AppPopupSurface(
                             type = AppPopupSurfaceType.DIALOG,
@@ -336,6 +347,7 @@ internal fun AdaptiveAlertDialog(
                     confirmButton = {
                         nativeBackHandler()
                         ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                        AppPopupStatusPillHost()
                         ProvideAppActionContentColor(confirmContentColor) {
                             confirmButton?.invoke() ?: Spacer(modifier = Modifier)
                         }
@@ -386,8 +398,8 @@ private fun MiuixAlertDialogBody(
                 ),
                 contentAlignment = Alignment.Center
             ) {
-                ProvideTextStyle(
-                    value = MaterialTheme.typography.titleMedium.copy(
+                ProvideAppTextStyle(
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold
                     )
                 ) {
@@ -407,8 +419,8 @@ private fun MiuixAlertDialogBody(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                ProvideTextStyle(
-                    value = MaterialTheme.typography.bodyMedium.copy(
+                ProvideAppTextStyle(
+                    style = MaterialTheme.typography.bodyMedium.copy(
                         color = AppContentColors.secondaryText()
                     )
                 ) {
@@ -500,8 +512,8 @@ private fun NativeMiuixDialogTextSlot(
             .padding(bottom = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalAppTextStyleOverride provides centeredStyle) {
-            ProvideTextStyle(centeredStyle) { ProvideAppActionContentColor(color, content) }
+        ProvideAppTextStyle(centeredStyle) {
+            ProvideAppActionContentColor(color, content)
         }
     }
 }

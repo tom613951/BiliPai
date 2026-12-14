@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.bangumi
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
 import com.android.purebilibili.core.ui.components.AppSnackbarHost
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import android.os.Build
@@ -119,6 +122,7 @@ private fun BangumiHubScreen(
         onChannelSelected = viewModel::selectChannel,
     )
     val snackbarHostState = remember { SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
@@ -126,6 +130,9 @@ private fun BangumiHubScreen(
     val selectionActive = state.page == BangumiHubPage.FOLLOW &&
         state.followStates[state.channel to state.followStatus]?.isSelecting == true
     var scrollToTopRequestId by rememberSaveable { mutableIntStateOf(0) }
+    StatusBarScrollToTopHandler(enabled = !selectionActive) {
+        if (state.page != BangumiHubPage.HOME || !channelPager.isScrollInProgress) scrollToTopRequestId++
+    }
     var homeScrollIndex by rememberSaveable { mutableIntStateOf(0) }
     var homeScrollOffset by rememberSaveable { mutableIntStateOf(0) }
     val shouldShowBackToTop by remember {
@@ -140,8 +147,14 @@ private fun BangumiHubScreen(
 
     LaunchedEffect(initialType) { viewModel.initialize(initialType) }
     LaunchedEffect(showPgcTimeline) { viewModel.setShowPgcTimeline(showPgcTimeline) }
-    LaunchedEffect(Unit) {
-        viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    LaunchedEffect(viewModel, bulletinController) {
+        viewModel.messages.collect { message ->
+            if (bulletinController != null) {
+                bulletinController.show(message = message)
+            } else {
+                snackbarHostState.showSnackbar(message)
+            }
+        }
     }
     LaunchedEffect(state.page) {
         if (state.page == BangumiHubPage.SEARCH) focusRequester.requestFocus()
@@ -194,7 +207,11 @@ private fun BangumiHubScreen(
     AppScaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0.dp),
-        snackbarHost = { AppSnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            if (bulletinController == null) {
+                AppSnackbarHost(snackbarHostState)
+            }
+        },
         topBar = {
             BiliPaiImmersiveTopBar(
                 backdrop = chromeBackdrop.takeIf { progressiveActive },
@@ -242,16 +259,16 @@ private fun BangumiHubScreen(
                     } else {
                         AppTopBar(
                             title = when (state.page) {
-                                BangumiHubPage.HOME -> "番剧影视"
-                                BangumiHubPage.INDEX -> "索引"
-                                BangumiHubPage.FOLLOW -> if (state.channel == BangumiChannel.BANGUMI) "我的追番" else "我的追剧"
-                                BangumiHubPage.SEARCH -> "搜索"
+                                BangumiHubPage.HOME -> stringResource(R.string.sm_bgm_hub_home)
+                                BangumiHubPage.INDEX -> stringResource(R.string.sm_bgm_hub_index)
+                                BangumiHubPage.FOLLOW -> stringResource(if (state.channel == BangumiChannel.BANGUMI) R.string.sm_bgm_hub_follow_bangumi else R.string.sm_bgm_hub_follow_cinema)
+                                BangumiHubPage.SEARCH -> stringResource(R.string.common_search)
                             },
                             navigationIcon = {
                                 AppIconButton(
                                     onClick = handleBack,
                                 ) {
-                                    AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                                    AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
                                 }
                             },
                             actions = {
@@ -259,7 +276,7 @@ private fun BangumiHubScreen(
                                     onClick = viewModel::openSearch,
                                     enabled = !selectionActive,
                                 ) {
-                                    AppIcon(rememberAppSearchIcon(), contentDescription = "搜索")
+                                    AppIcon(rememberAppSearchIcon(), contentDescription = stringResource(R.string.common_search))
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
@@ -452,16 +469,16 @@ private fun BangumiSearchTopBar(
         AppIconButton(
             onClick = onBack,
         ) {
-            AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+            AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
         }
         AppSearchField(
             query = query,
             onQueryChange = onQueryChange,
             onSearch = onSearch,
             placeholder = if (category == BangumiIndexCategory.CINEMA_ALL) {
-                "搜索影视"
+                stringResource(R.string.sm_bgm_search_cinema)
             } else {
-                "搜索${category.label}"
+                stringResource(R.string.sm_bgm_search_category, localizedBangumiCategoryLabel(category))
             },
             presentation = AppSearchFieldPresentation.TOP_BAR,
             autoFocusEnabled = true,
@@ -472,7 +489,21 @@ private fun BangumiSearchTopBar(
             onClick = onSearch,
             enabled = query.isNotBlank(),
         ) {
-            AppIcon(rememberAppSearchIcon(), contentDescription = "搜索")
+            AppIcon(rememberAppSearchIcon(), contentDescription = stringResource(R.string.common_search))
         }
     }
+}
+
+
+@Composable
+private fun localizedBangumiCategoryLabel(
+    category: BangumiIndexCategory,
+): String = when (category) {
+    BangumiIndexCategory.BANGUMI -> stringResource(R.string.sm_bgm_cat_bangumi)
+    BangumiIndexCategory.GUOCHUANG -> stringResource(R.string.sm_bgm_cat_guochuang)
+    BangumiIndexCategory.CINEMA_ALL -> stringResource(R.string.sm_bgm_cat_all)
+    BangumiIndexCategory.MOVIE -> stringResource(R.string.sm_bgm_cat_movie)
+    BangumiIndexCategory.TV_SHOW -> stringResource(R.string.sm_bgm_cat_tv)
+    BangumiIndexCategory.DOCUMENTARY -> stringResource(R.string.sm_bgm_cat_doc)
+    BangumiIndexCategory.VARIETY -> stringResource(R.string.sm_bgm_cat_variety)
 }

@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal data class ContentImageSettings(
     val listQuality: Int = 0,
@@ -15,8 +17,14 @@ internal data class ContentImageSettings(
     val darkDimPercent: Int = 0,
 )
 
-internal enum class ScrollFeedbackPreset(val value: Int, val label: String) {
+internal enum class ScrollFeedbackPreset(val value: Int, private val defaultLabel: String) {
     STANDARD(0, "标准"), GENTLE(1, "稳重"), LIVELY(2, "灵动");
+    val label: String
+        get() = when (this) {
+            STANDARD -> R.string.w15_tw_curve_std
+            else -> null
+        }?.let { localizedString(it, defaultLabel) } ?: defaultLabel
+
     companion object {
         fun fromValue(value: Int) = entries.firstOrNull { it.value == value } ?: STANDARD
     }
@@ -26,16 +34,24 @@ internal object ContentDisplayPreferences {
     val listQualityKey = intPreferencesKey("content_list_image_quality")
     val previewQualityKey = intPreferencesKey("content_preview_image_quality")
     val darkDimKey = intPreferencesKey("content_dark_image_dim_percent")
+    val previewRotateButtonVisibleKey = booleanPreferencesKey("content_preview_rotate_button_visible")
     val springKey = intPreferencesKey("scroll_feedback_preset")
     val rememberPlayerAdjustmentsKey = booleanPreferencesKey("remember_player_adjustments")
     val rotationSensitivityKey = intPreferencesKey("player_rotation_sensitivity")
     val playerControlsTimeoutKey = intPreferencesKey("player_controls_timeout_seconds")
+    val danmakuRefreshModeKey = intPreferencesKey("playback_danmaku_refresh_mode")
+    const val DANMAKU_REFRESH_AUTO = 0
+    const val DANMAKU_REFRESH_POWER_SAVING = 1
+    const val DANMAKU_REFRESH_SMOOTH = 2
     val dynamicVisibilityCheckKey = booleanPreferencesKey("dynamic_auto_visibility_check")
     val keepRecommendKey = booleanPreferencesKey("recommend_keep_old_content")
+    val homeBackgroundAutoRefreshMinutesKey = intPreferencesKey("home_background_auto_refresh_minutes")
+    const val DEFAULT_HOME_BACKGROUND_AUTO_REFRESH_MINUTES = 30
     private val legacyIncremental = booleanPreferencesKey("incremental_timeline_refresh")
     private val legacyTip = booleanPreferencesKey("home_refresh_tip_visible")
     private val qualityValues = setOf(0, 40, 70, 90, 100)
     private val dimValues = setOf(0, 10, 20, 30)
+    private val backgroundAutoRefreshMinuteValues = setOf(0, 15, 30, 60)
 
     @Volatile var rememberAdjustmentsSnapshot: Boolean? = null
         private set
@@ -56,6 +72,14 @@ internal object ContentDisplayPreferences {
 
     fun publishImageSnapshot(settings: ContentImageSettings) { imageSnapshot = settings }
 
+    fun previewRotateButtonVisible(context: Context) = context.settingsDataStore.data
+        .map { prefs -> prefs[previewRotateButtonVisibleKey] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setPreviewRotateButtonVisible(context: Context, visible: Boolean) {
+        context.settingsDataStore.edit { it[previewRotateButtonVisibleKey] = visible }
+    }
+
     fun spring(context: Context) = context.settingsDataStore.data
         .map { ScrollFeedbackPreset.fromValue(it[springKey] ?: 0) }.distinctUntilChanged()
 
@@ -72,6 +96,22 @@ internal object ContentDisplayPreferences {
 
     suspend fun setKeepRecommend(context: Context, keep: Boolean) {
         context.settingsDataStore.edit { it[keepRecommendKey] = keep }
+    }
+
+    fun normalizeHomeBackgroundAutoRefreshMinutes(value: Int): Int =
+        value.takeIf { it in backgroundAutoRefreshMinuteValues }
+            ?: DEFAULT_HOME_BACKGROUND_AUTO_REFRESH_MINUTES
+
+    fun homeBackgroundAutoRefreshMinutes(context: Context) = context.settingsDataStore.data.map { prefs ->
+        normalizeHomeBackgroundAutoRefreshMinutes(
+            prefs[homeBackgroundAutoRefreshMinutesKey] ?: DEFAULT_HOME_BACKGROUND_AUTO_REFRESH_MINUTES
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setHomeBackgroundAutoRefreshMinutes(context: Context, minutes: Int) {
+        context.settingsDataStore.edit {
+            it[homeBackgroundAutoRefreshMinutesKey] = normalizeHomeBackgroundAutoRefreshMinutes(minutes)
+        }
     }
 
     suspend fun setImage(context: Context, key: Preferences.Key<Int>, value: Int) {
@@ -110,6 +150,19 @@ internal object ContentDisplayPreferences {
         context.settingsDataStore.edit { it[playerControlsTimeoutKey] = normalizePlayerControlsTimeout(seconds) }
     }
 
+    fun danmakuRefreshMode(context: Context) = context.settingsDataStore.data.map {
+        normalizeDanmakuRefreshMode(it[danmakuRefreshModeKey] ?: DANMAKU_REFRESH_AUTO)
+    }.distinctUntilChanged()
+
+    fun normalizeDanmakuRefreshMode(value: Int): Int = when (value) {
+        DANMAKU_REFRESH_POWER_SAVING, DANMAKU_REFRESH_SMOOTH -> value
+        else -> DANMAKU_REFRESH_AUTO
+    }
+
+    suspend fun setDanmakuRefreshMode(context: Context, mode: Int) {
+        context.settingsDataStore.edit { it[danmakuRefreshModeKey] = normalizeDanmakuRefreshMode(mode) }
+    }
+
     fun dynamicVisibilityCheck(context: Context) = context.settingsDataStore.data
         .map { it[dynamicVisibilityCheckKey] ?: false }.distinctUntilChanged()
 
@@ -124,3 +177,8 @@ internal object ContentDisplayPreferences {
 
 internal fun resolveLegacyRecommendRetention(incremental: Boolean?, tip: Boolean?): Boolean =
     (incremental ?: false) || (tip ?: true)
+
+internal fun resolveHomeBackgroundAutoRefreshTimeoutMs(minutes: Int): Long? =
+    ContentDisplayPreferences.normalizeHomeBackgroundAutoRefreshMinutes(minutes)
+        .takeIf { it > 0 }
+        ?.let { it * 60_000L }

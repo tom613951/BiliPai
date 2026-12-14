@@ -4,7 +4,10 @@ import com.android.purebilibili.core.ui.components.appActionClickable
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
+import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.components.AppFloatingActionButton
@@ -14,6 +17,7 @@ import com.android.purebilibili.core.ui.BottomBarScrollHideTopRevealPx
 import com.android.purebilibili.core.ui.reduceBottomBarScrollHideDelta
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -35,6 +39,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.outlined.Edit
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.appElasticPress
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
@@ -89,6 +95,8 @@ import com.android.purebilibili.feature.settings.rememberSettingsHomeConfigurati
 import top.yukonga.miuix.kmp.blur.Backdrop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal const val BOTTOM_INPUT_BAR_PLACEHOLDER_MIN_CONTRAST = 4.5f
 
@@ -115,12 +123,13 @@ internal fun shouldUseFloatingLiquidBottomInputBar(
 internal fun rememberVideoCommentBarGlassEnabled(): Boolean {
     val context = LocalContext.current
     val homeSettings by remember(context) { SettingsManager.getHomeSettings(context) }
-        .collectAsStateWithLifecycle(initialValue = HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialHomeSettings() })
     return shouldUseFloatingLiquidBottomInputBar(homeSettings.commentBarGlassEnabled)
 }
 
 private val CommentReplyButtonMargin = AppSpacingTokens.Large
 private val CommentReplyButtonMaxHeight = 60.dp
+private val CompactCommentButtonHeight = 48.dp
 
 @Composable
 private fun commentReplyButtonInsets(): WindowInsets =
@@ -135,11 +144,14 @@ internal fun resolveBottomInputBarContentBottomPadding(
     floatingLiquidGlass: Boolean,
     showActionButtonsFallback: Boolean,
     replyButtonBottomInset: Dp = 0.dp,
+    compactCommentButton: Boolean = false,
 ): Dp {
     if (!showBar) {
         return if (showActionButtonsFallback) 84.dp else 12.dp
     }
-    return if (floatingLiquidGlass) {
+    return if (compactCommentButton) {
+        CompactCommentButtonHeight + CommentReplyButtonMargin + AppSpacingTokens.Small + replyButtonBottomInset
+    } else if (floatingLiquidGlass) {
         112.dp
     } else {
         CommentReplyButtonMaxHeight + CommentReplyButtonMargin + AppSpacingTokens.Small + replyButtonBottomInset
@@ -216,11 +228,13 @@ internal fun BottomInputBar(
     isScrollInProgressProvider: () -> Boolean = { false },
     scrollPositionProvider: () -> Pair<Int, Int>? = { null },
     showActionButtons: Boolean = true,
+    compactCommentButton: Boolean = false,
+    glassVisibilityState: MutableTransitionState<Boolean>? = null,
 ) {
     val context = LocalContext.current
     val appNavigationSettings by SettingsManager
         .getAppNavigationSettings(context)
-        .collectAsStateWithLifecycle(initialValue = AppNavigationSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialAppNavigationSettings() })
     val autoHideOnScroll = appNavigationSettings.bottomBarVisibilityMode ==
         SettingsManager.BottomBarVisibilityMode.SCROLL_HIDE
     val isVisible = rememberCommentBarScrollVisible(autoHideOnScroll, scrollPositionProvider = scrollPositionProvider)
@@ -245,11 +259,29 @@ internal fun BottomInputBar(
                 CompositionLocalProvider(
                     LocalAppThemeConfig provides themeConfig.copy(liquidGlassEnabled = false),
                 ) {
-                    AppFloatingActionButton(onClick = onCommentClick) {
-                        AppIcon(
-                            imageVector = Icons.AutoMirrored.Filled.Reply,
-                            contentDescription = "发评论",
-                        )
+                    if (compactCommentButton) {
+                        AppSurface(
+                            onClick = onCommentClick,
+                            shape = AppShapes.container(ContainerLevel.Pill),
+                            color = AppSurfaceTokens.cardContainer(),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier.height(CompactCommentButtonHeight),
+                        ) {
+                            CommentEntryBarContent(
+                                textColor = AppContentColors.primaryText(),
+                                iconSize = 20.dp,
+                                iconSpacing = 6.dp,
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxHeight().padding(horizontal = 16.dp),
+                            )
+                        }
+                    } else {
+                        AppFloatingActionButton(onClick = onCommentClick) {
+                            AppIcon(
+                                imageVector = Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = stringResource(R.string.w10v_send_comment),
+                            )
+                        }
                     }
                 }
             }
@@ -260,7 +292,7 @@ internal fun BottomInputBar(
     BoxWithConstraints(modifier = modifier) {
         val availableWidthDp = maxWidth.value.toInt()
         val effectiveShowActionButtons = shouldShowBottomInputBarActionButtons(
-            showActionButtons = showActionButtons,
+            showActionButtons = showActionButtons && !compactCommentButton,
             availableWidthDp = availableWidthDp,
         )
         val compactOnScroll = effectiveShowActionButtons &&
@@ -269,8 +301,10 @@ internal fun BottomInputBar(
         val compact = if (compactOnScroll) {
             !rememberCommentBarScrollVisible(true, scrollPositionProvider = scrollPositionProvider)
         } else null
+        val dockVisibility = glassVisibilityState?.apply { targetState = isVisible }
+            ?: rememberCommentDockVisibilityState(isVisible)
         CommentDockVisibility(
-            visible = isVisible,
+            visibilityState = dockVisibility,
             glassEnabled = true,
             mergeOnExit = autoHideOnScroll && effectiveShowActionButtons,
             compact = compact,
@@ -290,6 +324,7 @@ internal fun BottomInputBar(
                 onCommentClick = onCommentClick,
                 isScrollInProgressProvider = isScrollInProgressProvider,
                 showActionButtons = effectiveShowActionButtons,
+                compactCommentButton = compactCommentButton,
                 mergeProgress = mergeProgress,
                 mergeTowardStart = compactOnScroll,
                 interactionsEnabled = interactionsEnabled,
@@ -320,7 +355,7 @@ internal fun CommentEntryBarContent(
             modifier = Modifier.size(iconSize),
         )
         AppText(
-            text = "发评论",
+            text = stringResource(R.string.w10v_send_comment),
             modifier = if (trailingContent != null) Modifier.weight(1f, fill = false) else Modifier,
             color = textColor,
             style = textStyle,
@@ -347,6 +382,7 @@ private fun FloatingLiquidBottomInputBar(
     onCommentClick: () -> Unit,
     isScrollInProgressProvider: () -> Boolean,
     showActionButtons: Boolean = true,
+    compactCommentButton: Boolean,
     mergeProgress: (() -> Float)?,
     mergeTowardStart: Boolean,
     interactionsEnabled: Boolean,
@@ -359,41 +395,45 @@ private fun FloatingLiquidBottomInputBar(
             onSurfaceColor = AppContentColors.primaryText(),
             onSurfaceVariantColor = AppContentColors.secondaryText()
         )
-        val navigationBarBottomPadding = WindowInsets.navigationBars
-            .asPaddingValues()
-            .calculateBottomPadding()
-        val bottomInset = 12.dp + navigationBarBottomPadding
+        val barInsets = if (compactCommentButton) {
+            Modifier
+                .windowInsetsPadding(
+                    commentReplyButtonInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                )
+                .padding(end = CommentReplyButtonMargin, bottom = CommentReplyButtonMargin)
+        } else {
+            val navigationBarBottomPadding = WindowInsets.navigationBars
+                .asPaddingValues()
+                .calculateBottomPadding()
+            Modifier
+                .padding(start = 24.dp, end = 24.dp, bottom = 12.dp + navigationBarBottomPadding)
+                .widthIn(max = if (showActionButtons) 360.dp else 420.dp)
+                .fillMaxWidth()
+        }
+        val replyHeight = if (compactCommentButton) CompactCommentButtonHeight else 44.dp
         val (replyMotion, actionMotion) =
             rememberCommentDockCapsuleModifiers(mergeProgress, CommentDockGap, mergeTowardStart)
 
         Box(
             modifier = modifier.fillMaxWidth(),
-            contentAlignment = Alignment.BottomCenter
+            contentAlignment = if (compactCommentButton) Alignment.BottomEnd else Alignment.BottomCenter
         ) {
             // Keep the gesture area transparent so the detail list can draw beneath it.
             // Only the interactive capsules are inset; the page already owns the background.
             Row(
-                modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = bottomInset)
-                    .widthIn(max = if (showActionButtons) 360.dp else 420.dp)
-                    .fillMaxWidth(),
+                modifier = barInsets,
                 horizontalArrangement = if (showActionButtons) Arrangement.spacedBy(CommentDockGap) else Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 两枚胶囊各自保留按 44dp 高度缩放的透镜。融合时操作胶囊把轮廓交给回复胶囊。
+                // 胶囊按各自高度缩放透镜。融合时操作胶囊把轮廓交给回复胶囊。
                 BottomBarMatchedReusableLiquidDock(
                     shape = shellShape,
                     // Wrap the whole shell, not just its clickable content.
-                    modifier = (if (showActionButtons) {
-                        Modifier
-                            .weight(COMMENT_DOCK_REPLY_WEIGHT)
-                            .height(44.dp)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                    }).then(replyMotion),
+                    modifier = when {
+                        compactCommentButton -> Modifier
+                        showActionButtons -> Modifier.weight(COMMENT_DOCK_REPLY_WEIGHT)
+                        else -> Modifier.fillMaxWidth()
+                    }.height(replyHeight).then(replyMotion),
                     backdrop = backdrop,
                     reuseEnabled = true,
                     materialEnabled = true,
@@ -401,7 +441,7 @@ private fun FloatingLiquidBottomInputBar(
                     captureShellForContent = false,
                     elasticFeedbackEnabled = interactionsEnabled,
                     drawShellLens = true,
-                    shellLensIntensity = resolveFloatingDockGeometryScale(44f),
+                    shellLensIntensity = resolveFloatingDockGeometryScale(replyHeight.value),
                     isScrollInProgressProvider = isScrollInProgressProvider,
                 ) {
                     CommentEntryBarContent(
@@ -409,8 +449,7 @@ private fun FloatingLiquidBottomInputBar(
                         iconSize = 20.dp,
                         iconSpacing = 6.dp,
                         textStyle = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxSize()
+                        modifier = (if (compactCommentButton) Modifier.fillMaxHeight() else Modifier.fillMaxSize())
                             .appActionClickable(enabled = interactionsEnabled, role = Role.Button) { onCommentClick() }
                             .padding(horizontal = if (showActionButtons) 12.dp else 16.dp),
                     )
@@ -504,7 +543,7 @@ private fun BottomInputBarActionButtons(
         IconActionButton(
             modifier = Modifier.commentDockActionFade(mergeProgress, index = 0),
             icon = if (likeStatusKnown && isLiked) likeFilledIcon else likeIcon,
-            label = if (likeStatusKnown) "点赞" else "点赞状态待确认",
+            label = stringResource(if (likeStatusKnown) R.string.w10v_like else R.string.w10v_like_status_pending),
             tint = if (likeStatusKnown && isLiked) AppContentColors.accent() else AppContentColors.primaryText(),
             onClick = onLikeClick,
             itemSize = itemSize,
@@ -516,7 +555,7 @@ private fun BottomInputBarActionButtons(
         IconActionButton(
             modifier = Modifier.commentDockActionFade(mergeProgress, index = 1),
             icon = coinIcon,
-            label = "投币",
+            label = stringResource(R.string.w10v_coin),
             tint = if (isCoined) AppContentColors.accent() else AppContentColors.primaryText(),
             onClick = onCoinClick,
             itemSize = itemSize,
@@ -528,7 +567,7 @@ private fun BottomInputBarActionButtons(
         IconActionButton(
             modifier = Modifier.commentDockActionFade(mergeProgress, index = 2),
             icon = favoriteIcon,
-            label = "收藏",
+            label = stringResource(R.string.w10v_favorite),
             tint = if (isFavorited) AppContentColors.accent() else AppContentColors.primaryText(),
             onClick = onFavoriteClick,
             onLongClick = onFavoriteLongClick,
@@ -545,7 +584,7 @@ private fun BottomInputBarActionButtons(
             IconActionButton(
                 modifier = Modifier.commentDockActionFade(mergeProgress, index = 3),
                 icon = shareIcon,
-                label = "分享",
+                label = stringResource(R.string.w10v_share),
                 tint = AppContentColors.primaryText(),
                 onClick = anchoredShare,
                 itemSize = itemSize,

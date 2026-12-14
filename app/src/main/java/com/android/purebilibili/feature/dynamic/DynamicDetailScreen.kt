@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.dynamic
 
+import com.android.purebilibili.feature.comment.rememberDynamicCommentLikeAction
+import com.android.purebilibili.app.StatusBarScrollableContent
 import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.core.util.animateScrollToTop
 
@@ -10,6 +12,7 @@ import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.AppSpacingTokens
 
 import android.net.Uri
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,6 +104,8 @@ import com.android.purebilibili.feature.dynamic.components.RepostDialog
 import com.android.purebilibili.feature.dynamic.components.shareDynamicLink
 import com.android.purebilibili.feature.settings.rememberSettingsNavigationConfiguration
 import com.android.purebilibili.feature.video.ui.components.CommentDockVisibility
+import com.android.purebilibili.feature.video.ui.components.rememberCommentDockBackdrop
+import com.android.purebilibili.feature.video.ui.components.rememberCommentDockVisibilityState
 import com.android.purebilibili.feature.video.ui.components.CommentFraudFeedbackHost
 import com.android.purebilibili.feature.video.ui.components.rememberCommentBarScrollVisible
 import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
@@ -109,8 +114,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
 import com.android.purebilibili.core.ui.wallpaper.sharedGlobalWallpaperBackground
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 internal fun resolveDynamicDetailBottomBarColor(
     uiStyle: AppUiStyle,
@@ -122,7 +127,7 @@ internal fun resolveDynamicDetailBottomBarColor(
 
 @Composable
 private fun DynamicDetailCommentDock(
-    visible: Boolean,
+    visibilityState: MutableTransitionState<Boolean>,
     floating: Boolean,
     autoHideOnScroll: Boolean,
     compact: Boolean?,
@@ -130,7 +135,7 @@ private fun DynamicDetailCommentDock(
     content: @Composable (Modifier, (() -> Float)?, Boolean, Boolean) -> Unit,
 ) {
     CommentDockVisibility(
-        visible = visible,
+        visibilityState = visibilityState,
         glassEnabled = floating,
         mergeOnExit = autoHideOnScroll,
         modifier = modifier.fillMaxWidth().imePadding(),
@@ -194,6 +199,7 @@ fun DynamicDetailScreen(
     contentTransitionReady: Boolean = true,
 ) {
     val interactionViewModel: DynamicViewModel = viewModel()
+    val likeComment = rememberDynamicCommentLikeAction(interactionViewModel::likeComment)
     val detailViewModel: DynamicDetailViewModel = viewModel(key = "dynamic-detail:$dynamicId")
     val screenTitle = stringResource(R.string.dynamic_detail_title)
     val backLabel = stringResource(R.string.common_back)
@@ -221,21 +227,8 @@ fun DynamicDetailScreen(
     )
     val context = LocalContext.current
     val homeSettings by SettingsManager.getHomeSettings(context)
-        .collectAsStateWithLifecycle(initialValue = HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialHomeSettings() })
     val floatingCommentComposer = shouldUseFloatingLiquidBottomInputBar(homeSettings.commentBarGlassEnabled)
-    // Only scrolling content captures this backdrop. The comment controls remain sibling
-    // overlays, matching video detail and preventing a RenderNode backdrop cycle.
-    // Record a complete viewport, including its background. Capturing only the transparent
-    // LazyColumn leaves sparse glyph/image bounds as filter input; edge-clamped sampling
-    // can then stretch those bounds into rectangular bands inside the glass.
-    // The composer stays outside this source to prevent sampling itself.
-    val detailCommentSource = if (floatingCommentComposer) rememberChromeBackdropSource() else null
-    val detailCommentBackdrop = detailCommentSource?.backdrop
-    val detailCommentSourceModifier = if (detailCommentSource != null) {
-        detailCommentSource.modifier.sharedGlobalWallpaperBackground(MaterialTheme.colorScheme.background)
-    } else {
-        Modifier
-    }
     val gifImageLoader = context.imageLoader
     val defaultDetailImageLayout by SettingsManager.getDynamicDetailImageLayout(context)
         .collectAsStateWithLifecycle(
@@ -306,18 +299,23 @@ fun DynamicDetailScreen(
     )
     val detailScrollScope = rememberCoroutineScope()
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val showFeedback: (String) -> Unit = { feedbackMessage ->
         if (feedbackMessage.isNotBlank()) {
-            detailScrollScope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar(
-                    message = feedbackMessage,
-                    duration = androidx.compose.material3.SnackbarDuration.Short,
-                )
+            if (bulletinController != null) {
+                bulletinController.show(message = feedbackMessage)
+            } else {
+                detailScrollScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = feedbackMessage,
+                        duration = androidx.compose.material3.SnackbarDuration.Short,
+                    )
+                }
             }
         }
     }
-    LaunchedEffect(detailViewModel, snackbarHostState) {
+    LaunchedEffect(detailViewModel, snackbarHostState, bulletinController) {
         detailViewModel.favoriteFeedback.collect { showFeedback(it) }
     }
     var showImagePreview by remember { mutableStateOf(false) }
@@ -325,6 +323,11 @@ fun DynamicDetailScreen(
     var previewInitialIndex by remember { mutableIntStateOf(0) }
     var previewSourceRect by remember { mutableStateOf<ImagePreviewSourceAnchor?>(null) }
     var previewTextContent by remember { mutableStateOf<ImagePreviewTextContent?>(null) }
+    StatusBarScrollableContent(
+        activeCommentListState,
+        enabled = !subReplyState.visible && !showImagePreview && showRepostDialog == null &&
+            pendingReport == null && editingAction == null && pendingMessageShare == null && reactionItem == null,
+    )
     LaunchedEffect(commentsRefreshError) {
         commentsRefreshError?.let { message ->
             showFeedback(message)
@@ -346,7 +349,9 @@ fun DynamicDetailScreen(
             alpha = if (uiState is DynamicDetailUiState.Loading) 1f else contentRevealAlpha.value
         },
         snackbarHost = {
-            com.android.purebilibili.core.ui.components.AppSnackbarHost(hostState = snackbarHostState)
+            if (bulletinController == null) {
+                com.android.purebilibili.core.ui.components.AppSnackbarHost(hostState = snackbarHostState)
+            }
         },
         blurContentReady = uiState !is DynamicDetailUiState.Loading,
         topBar = {
@@ -375,7 +380,7 @@ fun DynamicDetailScreen(
                                 } else {
                                     rememberAppListLayoutIcon()
                                 },
-                                contentDescription = "切换图片展示（当前：${effectiveDetailImageLayout.label}）",
+                                contentDescription = stringResource(R.string.w11_switch_img_layout_cd_fmt, effectiveDetailImageLayout.label),
                             )
                         }
                     }
@@ -540,7 +545,7 @@ fun DynamicDetailScreen(
                                     onSaveDynamicClick = {
                                         detailScrollScope.launch {
                                             val saved = saveDynamicImageToGallery(context, state.item)
-                                            showFeedback(if (saved) "已保存动态图片" else "保存动态失败")
+                                            showFeedback(context.getString(if (saved) R.string.w11_dyn_img_saved else R.string.w11_dyn_img_save_failed))
                                         }
                                     },
                                     onShareToMessageClick = {
@@ -560,7 +565,7 @@ fun DynamicDetailScreen(
                                             onNotInterested = {
                                                 interactionViewModel.handleManageAction(it) { success, msg ->
                                                     if (success) {
-                                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                        AppStatusPillBus.showOrToast(context, msg)
                                                         onBack()
                                                     } else {
                                                         showFeedback(msg)
@@ -580,7 +585,7 @@ fun DynamicDetailScreen(
                                     onDeleteClick = { action ->
                                         interactionViewModel.deleteDynamic(action) { success, msg ->
                                             if (success) {
-                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                AppStatusPillBus.showOrToast(context, msg)
                                                 onBack()
                                             } else {
                                                 showFeedback(msg)
@@ -638,7 +643,7 @@ fun DynamicDetailScreen(
                             interactionViewModel.openSubReply(reply, target)
                         },
                         onReply = { reply -> interactionViewModel.startCommentReply(reply) },
-                        onLike = { reply -> interactionViewModel.likeComment(reply.rpid) },
+                        onLike = { reply -> likeComment(reply.rpid) },
                         onHate = { reply ->
                             interactionViewModel.hateComment(reply.rpid) { _, message ->
                                 showFeedback(message)
@@ -690,17 +695,27 @@ fun DynamicDetailScreen(
                 val isOpusFavorite = if (!state.isPreview && opusId != null) {
                     state.item.modules.module_stat?.favorite?.takeUnless { it.hidden }?.status
                 } else null
+                val commentDockVisibility = rememberCommentDockVisibilityState(
+                    visible = !autoHideCommentBar || commentBarExpanded,
+                )
+                // Record the scrolling viewport with its background. The dock samples it from a sibling layer.
+                val detailCommentSource = if (floatingCommentComposer) {
+                    rememberCommentDockBackdrop(commentDockVisibility)
+                } else null
+                val detailCommentSourceModifier = if (detailCommentSource != null) {
+                    detailCommentSource.modifier.sharedGlobalWallpaperBackground(MaterialTheme.colorScheme.background)
+                } else Modifier
                 val commentComposer: @Composable (Modifier) -> Unit = { modifier ->
                     DynamicDetailCommentDock(
                         modifier = modifier,
-                        visible = !autoHideCommentBar || commentBarExpanded,
+                        visibilityState = commentDockVisibility,
                         floating = floatingCommentComposer,
                         autoHideOnScroll = autoHideCommentBar,
                         compact = if (compactCommentBar) !commentBarExpanded else null,
                     ) { contentModifier, mergeProgress, interactionsEnabled, actionsEnabled ->
                         DynamicDetailCommentBar(
                             liquidGlassEnabled = floatingCommentComposer,
-                            backdrop = detailCommentBackdrop,
+                            backdrop = detailCommentSource?.backdrop,
                             isLiked = dynamicLiked,
                             repostEnabled = dynamicStats?.forward?.forbidden != true,
                             onComment = interactionViewModel::openCommentComposer,
@@ -802,7 +817,7 @@ fun DynamicDetailScreen(
                         // 保持楼中楼可见，避免输入弹层出现前先闪回主评论列表。
                         interactionViewModel.startCommentReply(reply)
                     },
-                    onCommentLike = { rpid -> interactionViewModel.likeComment(rpid) },
+                    onCommentLike = likeComment,
                     onCommentHate = { rpid ->
                         interactionViewModel.hateComment(rpid) { _, message ->
                             showFeedback(message)
@@ -901,7 +916,7 @@ fun DynamicDetailScreen(
                     var otherDesc by remember(reportAction.dynamicId) { mutableStateOf("") }
                     AppAlertDialog(
                         onDismissRequest = { pendingReport = null },
-                        title = { AppText("举报动态") },
+                        title = { AppText(stringResource(R.string.w11_report_dynamic)) },
                         text = {
                             Column {
                                 resolveDynamicReportReasons().forEach { reason ->
@@ -920,7 +935,7 @@ fun DynamicDetailScreen(
                                     AppTextField(
                                         value = otherDesc,
                                         onValueChange = { otherDesc = it },
-                                        placeholder = "补充详细说明",
+                                        placeholder = stringResource(R.string.w11_report_detail_hint),
                                         singleLine = false,
                                         minLines = 2,
                                     )
@@ -937,10 +952,10 @@ fun DynamicDetailScreen(
                                     showFeedback(msg)
                                     pendingReport = null
                                 }
-                            }) { AppText("提交") }
+                            }) { AppText(stringResource(R.string.w11_submit)) }
                         },
                         dismissButton = {
-                            AppDialogAction(onClick = { pendingReport = null }) { AppText("取消") }
+                            AppDialogAction(onClick = { pendingReport = null }) { AppText(stringResource(R.string.w11_cancel)) }
                         },
                     )
                 }

@@ -34,14 +34,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +65,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -74,7 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.zIndex
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage as AsyncImage
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -91,6 +91,8 @@ import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 internal fun musicCoverDragTarget(source: Int, count: Int, offset: Float, spacing: Float, rightToLeft: Boolean): Int {
     if (source !in 0 until count || spacing <= 0f) return source
@@ -329,10 +331,17 @@ internal fun Music3DCoverFlow(
                             beyondViewportPageCount = if (queue.size > 2) 2 else if (queue.size > 1) 1 else 0,
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
-                            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                            if (abs(pageOffset) >= 3f) return@HorizontalPager
+                            val pageOffset = remember(pagerState, page) {
+                                { (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction }
+                            }
+                            val isInRange by remember(pageOffset) {
+                                derivedStateOf { abs(pageOffset()) < 3f }
+                            }
+                            if (!isInRange) return@HorizontalPager
                             val item = queue[page]
-                            val isCenter = abs(pageOffset) < 0.45f
+                            val isCenter by remember(pageOffset) {
+                                derivedStateOf { abs(pageOffset()) < 0.45f }
+                            }
                             val entranceDistance = abs(page - validCurrentIndex).toFloat()
                             val previewShift = musicCoverPreviewShift(page, dragSourceIndex, dragTargetIndex)
                             val animatedShift = animateFloatAsState(
@@ -344,8 +353,15 @@ internal fun Music3DCoverFlow(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .zIndex(if (draggedKey == item.stableId) 20f else 10f - abs(pageOffset))
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        layout(placeable.width, placeable.height) {
+                                            val z = if (draggedKey == item.stableId) 20f else 10f - abs(pageOffset())
+                                            placeable.place(0, 0, zIndex = z)
+                                        }
+                                    }
                                     .graphicsLayer {
+                                        val offset = pageOffset()
                                         val itemEntrance = resolveMusicCoverFlowItemEntranceProgress(
                                             overallProgress = entranceProgress.value,
                                             distanceFromCenter = entranceDistance,
@@ -354,7 +370,7 @@ internal fun Music3DCoverFlow(
                                         cameraDistance = (fittedCardSizeDp * 0.075f).coerceIn(8f, 14f) * density
 
                                         // 2. Y 轴 3D 旋转角度（双向内旋折角，向中心聚拢呈弧形展台）
-                                        val visualPageOffset = pageOffset - animatedShift.value
+                                        val visualPageOffset = offset - animatedShift.value
                                         rotationY = (visualPageOffset * -32f).coerceIn(-52f, 52f) *
                                             (if (reduceMotion) 1f else itemEntrance)
 
@@ -367,11 +383,11 @@ internal fun Music3DCoverFlow(
                                         scaleY = scale
 
                                         // 4. 按距离均匀收拢，避免远端卡片挤成一排
-                                        val offsetMag = abs(pageOffset)
+                                        val offsetMag = abs(offset)
                                         // Place near neighbors beside the focus and tuck outer neighbors behind them.
                                         val spacingShift = -(offsetMag - minOf(offsetMag, 1f) * 0.86f -
                                             (offsetMag - 1f).coerceAtLeast(0f) * 0.48f) * fittedCardSizeDp.dp.toPx()
-                                        val finalTranslationX = if (pageOffset > 0f) -spacingShift else spacingShift
+                                        val finalTranslationX = if (offset > 0f) -spacingShift else spacingShift
                                         translationX = finalTranslationX *
                                             (if (reduceMotion) 1f else itemEntrance) +
                                             animatedShift.value * (if (rightToLeft) -1f else 1f) * fittedCardSizeDp.dp.toPx() * 0.86f +
@@ -387,8 +403,9 @@ internal fun Music3DCoverFlow(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = if (queueShelfControls) {
+                                        val playItemLabel = stringResource(R.string.w13_aud_play_merged_fmt, item.title)
                                         Modifier.semantics {
-                                            onClick(label = "播放${item.title}") {
+                                            onClick(label = playItemLabel) {
                                                 val index = latestQueue.indexOfFirst { it.stableId == item.stableId }
                                                 if (index < 0) false else { latestItemClick(index); true }
                                             }
@@ -460,7 +477,7 @@ internal fun Music3DCoverFlow(
                                             )
                                     ) {
                                         // 唱片封面大图
-                                        AsyncImage(
+                                        PageAwareAsyncImage(
                                             model = sizedCoverUrl,
                                             contentDescription = item.title,
                                             modifier = Modifier.fillMaxSize(),
@@ -537,7 +554,7 @@ internal fun Music3DCoverFlow(
                                                 }
                                             }
                                     ) {
-                                        AsyncImage(
+                                        PageAwareAsyncImage(
                                             model = sizedCoverUrl,
                                             contentDescription = null,
                                             modifier = Modifier
@@ -625,7 +642,7 @@ internal fun Music3DCoverFlow(
                 ) {
                     // 歌名 - 歌手（以 " - " 分隔）
                     AppText(
-                        text = "${playingItem.title} - ${playingItem.artist.ifBlank { "未知艺术家" }}",
+                        text = stringResource(R.string.w13_aud_artist_separator_fmt, playingItem.title, playingItem.artist.ifBlank { stringResource(R.string.w13_unknown_artist) }),
                         color = pillContentColor.copy(alpha = 0.95f),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
@@ -645,7 +662,7 @@ internal fun Music3DCoverFlow(
                             ) {
                                 AppIcon(
                                     imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = if (isLiked) "取消喜欢" else "喜欢",
+                                    contentDescription = stringResource(if (isLiked) R.string.w13_unlike_cd else R.string.w13_like_cd),
                                     tint = if (isLiked) MusicLikeColor else pillContentColor.copy(alpha = 0.82f),
                                     modifier = Modifier.size(17.dp)
                                 )
@@ -672,7 +689,7 @@ internal fun Music3DCoverFlow(
                         ) {
                             AppIcon(
                                 imageVector = Icons.Filled.SkipPrevious,
-                                contentDescription = "上一首",
+                                contentDescription = stringResource(R.string.w13_prev_track),
                                 tint = pillContentColor.copy(alpha = if (onPrevious != null) 0.88f else 0.28f),
                                 modifier = Modifier.size(19.dp)
                             )
@@ -683,11 +700,11 @@ internal fun Music3DCoverFlow(
                             onClick = onPlayPause,
                             modifier = Modifier.size(48.dp)
                         ) {
-                            AppIcon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
+                            com.android.purebilibili.core.ui.components.AppMorphingPlayPauseIcon(
+                                isPlaying = isPlaying,
+                                contentDescription = stringResource(if (isPlaying) R.string.w13_pause else R.string.w13_play),
                                 tint = pillContentColor.copy(alpha = 0.95f),
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(21.dp),
                             )
                         }
 
@@ -699,7 +716,7 @@ internal fun Music3DCoverFlow(
                         ) {
                             AppIcon(
                                 imageVector = Icons.Filled.SkipNext,
-                                contentDescription = "下一首",
+                                contentDescription = stringResource(R.string.w13_next_track),
                                 tint = pillContentColor.copy(alpha = if (onNext != null) 0.88f else 0.28f),
                                 modifier = Modifier.size(19.dp)
                             )
@@ -713,7 +730,7 @@ internal fun Music3DCoverFlow(
                         ) {
                             AppIcon(
                                 imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = if (isLiked) "取消喜欢" else "喜欢",
+                                contentDescription = stringResource(if (isLiked) R.string.w13_unlike_cd else R.string.w13_like_cd),
                                 tint = if (isLiked) MusicLikeColor else pillContentColor.copy(alpha = 0.82f),
                                 modifier = Modifier.size(17.dp)
                             )

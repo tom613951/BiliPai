@@ -68,6 +68,23 @@ class VideoDetailScrollCoordinatorTest {
     }
 
     @Test
+    fun preScrollLeavesRemainingDragForListAtCollapsedHeight() {
+        val dragPx = -80f
+        val update = requireNotNull(
+            reduceVideoDetailPreScroll(
+                currentOffsetPx = -290f,
+                deltaPx = dragPx,
+                minOffsetPx = -320f,
+                inlinePortraitScrollEnabled = true,
+                isPortraitFullscreen = false,
+            )
+        )
+
+        assertEquals(-320f, update.nextOffsetPx)
+        assertEquals(-50f, dragPx - update.consumedDeltaPx)
+    }
+
+    @Test
     fun postScroll_consumesDownwardSwipeToRestorePlayer() {
         val update = reduceVideoDetailPostScroll(
             currentOffsetPx = -80f,

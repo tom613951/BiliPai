@@ -488,6 +488,27 @@ class MiuixVideoCardNavTransitionTest {
     }
 
     @Test
+    fun flyingCardShadowElevationPeaksMidFlightAndClearsAtEndpointsAndReducedMotion() {
+        assertEquals(0f, resolveMiuixVideoCardShadowElevationPx(0f, density = 3f))
+        assertEquals(0f, resolveMiuixVideoCardShadowElevationPx(1f, density = 3f))
+        assertEquals(0f, resolveMiuixVideoCardShadowElevationPx(0.5f, density = 3f, reducedMotion = true))
+        val stackedPeak = resolveMiuixVideoCardShadowElevationPx(
+            morphProgress = 0.5f,
+            density = 3f,
+            sourceLayout = VideoCardSourceLayout.STACKED,
+            sourceCornerDp = 16,
+        )
+        val borderlessRowPeak = resolveMiuixVideoCardShadowElevationPx(
+            morphProgress = 0.5f,
+            density = 3f,
+            sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
+            sourceCornerDp = 0,
+        )
+        assertTrue(stackedPeak > borderlessRowPeak)
+        assertTrue(borderlessRowPeak > 0f)
+    }
+
+    @Test
     fun flyingCardCornersBloomMidPeelThenLandOnTheSourceRadius() {
         assertEquals(
             0f,
@@ -698,6 +719,34 @@ class MiuixVideoCardNavTransitionTest {
                 fullscreen = true,
             ),
         )
+    }
+
+    @Test
+    fun perCornerWindowRadiiInterpolateSplitAndRailEdgesIndependently() {
+        val mid = com.android.purebilibili.core.ui.transition.resolveVideoCardMorphCornerRadii(
+            sourceRadius = 16f,
+            targetTopLeft = 0f,
+            targetTopRight = 28f,
+            targetBottomRight = 28f,
+            targetBottomLeft = 0f,
+            progress = 0.5f,
+            visibleWidth = 1000f,
+            visibleHeight = 800f,
+        )
+        assertEquals(8f, mid.topLeft, absoluteTolerance = 0.001f)
+        assertEquals(22f, mid.topRight, absoluteTolerance = 0.001f)
+        assertEquals(22f, mid.bottomRight, absoluteTolerance = 0.001f)
+        assertEquals(8f, mid.bottomLeft, absoluteTolerance = 0.001f)
+
+        val shapeA = MiuixVideoCardClipShape().apply {
+            setPerCornerRadii(0f, 0f, 16f, 16f, 16f, 16f, 0f, 0f)
+        }
+        val shapeB = MiuixVideoCardClipShape().apply {
+            setPerCornerRadii(0f, 0f, 28f, 28f, 28f, 28f, 0f, 0f)
+        }
+        assertTrue(shapeA != shapeB)
+        assertTrue(!shapeA.matchesPerCornerRadii(0f, 0f, 28f, 28f, 28f, 28f, 0f, 0f))
+        assertTrue(shapeB.matchesPerCornerRadii(0f, 0f, 28f, 28f, 28f, 28f, 0f, 0f))
     }
 
 }

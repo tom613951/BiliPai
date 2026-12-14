@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +87,7 @@ fun LiveDanmakuOverlay(
     val density = context.resources.displayMetrics.density
     val safeDisplayArea = displayArea.takeIf(Float::isFinite)?.coerceIn(0.25f, 1f) ?: 1f
     val latestDanmakuSettings by rememberUpdatedState(danmakuSettings)
+    val latestIsFullscreen by rememberUpdatedState(isFullscreen)
     val latestCaptureReady by rememberUpdatedState(onCaptureReady)
     val latestUserClick by rememberUpdatedState(onUserClick)
     val latestReport by rememberUpdatedState(onReport)
@@ -101,14 +101,53 @@ fun LiveDanmakuOverlay(
     var engine by remember { mutableStateOf<DanmakuEngine?>(null) }
     var startTime by remember { mutableLongStateOf(0L) }
     var isStarted by remember { mutableStateOf(false) }
-    // 表情位图按当前渲染字号光栅化；字号由 update 块随设置刷新。
-    var latestTextSizePx by remember { mutableFloatStateOf(48f) }
     val activeItems = remember { ArrayDeque<DanmakuItem>() }
     // 排队消息在入队时绑定时间，画面文字样式由渲染器统一配置。
     val pendingItems = remember { ArrayDeque<PendingLiveDanmakuItem>() }
     val pendingItemsBeforeStart = remember { ArrayDeque<LiveDanmakuItem>() }
+    val inFlightImageDisposables = remember { ArrayDeque<coil3.request.Disposable>() }
+    val bitmapStyleGenerationRef = remember { intArrayOf(0) }
+    var lastAppliedConfigKey by remember { mutableStateOf<LiveDanmakuConfigKey?>(null) }
 
     val lastTargetFrameRateRef = remember { floatArrayOf(0f) }
+
+    fun cancelInFlightImageRequests() {
+        while (inFlightImageDisposables.isNotEmpty()) {
+            inFlightImageDisposables.removeFirst().dispose()
+        }
+    }
+
+    fun trackImageDisposable(disposable: coil3.request.Disposable) {
+        while (inFlightImageDisposables.peekFirst()?.isDisposed == true) {
+            inFlightImageDisposables.removeFirst()
+        }
+        while (inFlightImageDisposables.size >= MAX_ACTIVE_LIVE_DANMAKU * 2) {
+            inFlightImageDisposables.removeFirst().dispose()
+        }
+        if (!disposable.isDisposed) {
+            inFlightImageDisposables.addLast(disposable)
+        }
+    }
+
+    fun applyAsyncEmoteBitmapUpdate(
+        targetEngine: DanmakuEngine,
+        targetItem: DanmakuItem,
+        updatedBitmap: android.graphics.Bitmap,
+        expectedStyleGeneration: Int,
+    ) {
+        if (engine !== targetEngine ||
+            bitmapStyleGenerationRef[0] != expectedStyleGeneration ||
+            !sources.containsKey(targetItem)
+        ) {
+            return
+        }
+        val replacement = DanmakuItem().apply {
+            bitmap = updatedBitmap
+            bitmapWidth = targetItem.bitmapWidth
+            bitmapHeight = targetItem.bitmapHeight
+        }
+        targetEngine.updateBitmapItems(mapOf(targetItem to replacement))
+    }
 
     AndroidView(
         factory = { viewContext ->
@@ -145,40 +184,61 @@ fun LiveDanmakuOverlay(
                 view.engine.setTargetFrameRateHz(targetFrameRateHz)
                 lastTargetFrameRateRef[0] = targetFrameRateHz
             }
-            val textSize = resolveDanmakuTextSizePx(
-                density = density,
+            val configKey = LiveDanmakuConfigKey(
+                opacity = danmakuSettings.opacity,
                 fontScale = danmakuSettings.fontScale,
-                isFullscreen = isFullscreen
+                fontWeight = danmakuSettings.fontWeight,
+                strokeWidth = danmakuSettings.strokeWidth,
+                scrollDurationSeconds = danmakuSettings.scrollDurationSeconds,
+                speed = danmakuSettings.speed,
+                scrollFixedVelocity = danmakuSettings.scrollFixedVelocity,
+                lineHeight = danmakuSettings.lineHeight,
+                massiveMode = danmakuSettings.massiveMode,
+                staticDurationSeconds = danmakuSettings.staticDurationSeconds,
+                textColor = danmakuSettings.textColor,
+                safeDisplayArea = safeDisplayArea,
+                isFullscreen = isFullscreen,
+                density = density,
+                viewportWidthPx = view.width,
+                viewportHeightPx = view.height,
             )
-            latestTextSizePx = textSize
-            val strokeWidth = resolveDanmakuStrokeWidthPx(density, danmakuSettings.strokeWidth)
-            view.engine.updateConfig(
-                DanmakuRenderConfig(
-                    alpha = (danmakuSettings.opacity.coerceIn(0f, 1f) * 255).toInt(),
-                    textSizePx = textSize,
-                    typeface = resolveDanmakuTypeface(danmakuSettings.fontWeight),
-                    strokeWidthPx = strokeWidth,
-                    scrollDurationMs = resolveDanmakuScrollDurationMillis(
-                        scrollDurationSeconds = danmakuSettings.scrollDurationSeconds,
-                        speedFactor = danmakuSettings.speed,
-                        scrollFixedVelocity = danmakuSettings.scrollFixedVelocity,
-                        viewportWidthPx = view.width
-                    ),
-                    lineHeightPx = textSize * danmakuSettings.lineHeight.coerceIn(1f, 3f),
-                    lineCount = resolveDanmakuVisibleLineCount(
-                        visibleHeightPx = view.height.toFloat(),
-                        areaRatioHint = safeDisplayArea,
-                        fontSize = textSize,
-                        strokeWidth = strokeWidth,
-                        strokeEnabled = strokeWidth > 0f,
-                        lineHeight = danmakuSettings.lineHeight,
-                        massiveMode = danmakuSettings.massiveMode
-                    ),
-                    pinnedDurationMs = resolveDanmakuPinnedDurationMillis(
-                        danmakuSettings.staticDurationSeconds
+            if (lastAppliedConfigKey != configKey) {
+                lastAppliedConfigKey = configKey
+                val textSize = resolveDanmakuTextSizePx(
+                    density = density,
+                    fontScale = danmakuSettings.fontScale,
+                    isFullscreen = isFullscreen
+                )
+                val strokeWidth = resolveDanmakuStrokeWidthPx(density, danmakuSettings.strokeWidth)
+                view.engine.updateConfig(
+                    DanmakuRenderConfig(
+                        alpha = (danmakuSettings.opacity.coerceIn(0f, 1f) * 255).toInt(),
+                        textSizePx = textSize,
+                        typeface = resolveDanmakuTypeface(danmakuSettings.fontWeight),
+                        strokeWidthPx = strokeWidth,
+                        scrollDurationMs = resolveDanmakuScrollDurationMillis(
+                            scrollDurationSeconds = danmakuSettings.scrollDurationSeconds,
+                            speedFactor = danmakuSettings.speed,
+                            scrollFixedVelocity = danmakuSettings.scrollFixedVelocity,
+                            viewportWidthPx = view.width
+                        ),
+                        lineHeightPx = textSize * danmakuSettings.lineHeight.coerceIn(1f, 3f),
+                        lineCount = resolveDanmakuVisibleLineCount(
+                            visibleHeightPx = view.height.toFloat(),
+                            areaRatioHint = safeDisplayArea,
+                            fontSize = textSize,
+                            strokeWidth = strokeWidth,
+                            strokeEnabled = strokeWidth > 0f,
+                            lineHeight = danmakuSettings.lineHeight,
+                            massiveMode = danmakuSettings.massiveMode
+                        ),
+                        pinnedDurationMs = resolveDanmakuPinnedDurationMillis(
+                            danmakuSettings.staticDurationSeconds
+                        ),
+                        textColorOverride = danmakuSettings.textColor,
                     )
                 )
-            )
+            }
         }
     )
 
@@ -187,16 +247,20 @@ fun LiveDanmakuOverlay(
         selection = null
     }
 
+    LaunchedEffect(engine, renderingActive) {
+        if (renderingActive) engine?.start(SystemClock.elapsedRealtime() - startTime)
+        else {
+            engine?.pause()
+            cancelInFlightImageRequests()
+            pendingItems.clear()
+            pendingItemsBeforeStart.clear()
+        }
+    }
+
     DisposableEffect(engine, renderView, renderingActive, effectiveInteractionEnabled, isFullscreen, safeDisplayArea) {
         val currentEngine = engine
         val view = renderView
         dismissSelection()
-        if (renderingActive) currentEngine?.start(SystemClock.elapsedRealtime() - startTime)
-        else {
-            currentEngine?.pause()
-            pendingItems.clear()
-            pendingItemsBeforeStart.clear()
-        }
         if (renderingActive && effectiveInteractionEnabled && currentEngine != null && view != null) {
             currentEngine.setOnItemClickListener { rendered, rect, point ->
                 val source = sources[rendered]
@@ -266,8 +330,16 @@ fun LiveDanmakuOverlay(
                     // 排队及引擎提交留在主线程；表情测量与基础光栅化在后台串行完成。
                     val pendingBatch = ArrayList<PendingLiveDanmakuItem>(pendingItems.size)
                     while (pendingItems.isNotEmpty()) pendingBatch.add(pendingItems.removeFirst())
-                    val currentTextSize = latestTextSizePx
-                    val imageRequests = mutableListOf<() -> Unit>()
+                    val currentTextSize = resolveDanmakuTextSizePx(
+                        density = density,
+                        fontScale = settings.fontScale,
+                        isFullscreen = latestIsFullscreen,
+                    )
+                    val currentTypeface = resolveDanmakuTypeface(settings.fontWeight)
+                    val currentStrokeWidth = resolveDanmakuStrokeWidthPx(density, settings.strokeWidth)
+                    val currentTextColorOverride = settings.textColor
+                    val imageRequests = mutableListOf<() -> coil3.request.Disposable>()
+                    val styleGeneration = bitmapStyleGenerationRef[0]
                     val batch = withContext(Dispatchers.Default) {
                         pendingBatch.map { pending ->
                             createLiveDanmakuItem(
@@ -275,15 +347,23 @@ fun LiveDanmakuOverlay(
                                 currentTime = pending.queuedAtTime,
                                 staticDanmakuToScroll = settings.staticDanmakuToScroll,
                                 textSizePx = currentTextSize,
-                                onUpdate = { currentEngine.invalidate() },
+                                typeface = currentTypeface,
+                                strokeWidthPx = currentStrokeWidth,
+                                textColorOverride = currentTextColorOverride,
+                                onBitmapUpdated = { renderedItem, updatedBitmap ->
+                                    applyAsyncEmoteBitmapUpdate(
+                                        targetEngine = currentEngine,
+                                        targetItem = renderedItem,
+                                        updatedBitmap = updatedBitmap,
+                                        expectedStyleGeneration = styleGeneration,
+                                    )
+                                },
                                 context = context,
                                 deferredImageRequests = imageRequests,
                             )
                         }
                     }
                     if (!latestRenderingActive || engine !== currentEngine) return@LaunchedEffect
-                    // 图片回调只能在基础位图绘制完成后启动，仍由主线程更新引擎。
-                    imageRequests.forEach { it() }
                     // 排队时间较久的消息以当前时间入场，避免使用已过期的时间戳。
                     val readyTime = SystemClock.elapsedRealtime() - startTime + 50L
                     batch.forEachIndexed { index, it ->
@@ -292,6 +372,8 @@ fun LiveDanmakuOverlay(
                         activeItems.addLast(it)
                     }
                     appendLiveDanmakuBatch(batch, currentEngine::append)
+                    // 图片回调在基础位图入队引擎后再启动，命中内存缓存时也能直接走 updateBitmapItems。
+                    imageRequests.forEach { request -> trackImageDisposable(request()) }
                 }
 
                 var trimBefore = currentTime - LIVE_HISTORY_MS
@@ -313,6 +395,64 @@ fun LiveDanmakuOverlay(
             }
             delay(LIVE_BATCH_INTERVAL_MS)
         }
+    }
+
+    LaunchedEffect(
+        engine,
+        isStarted,
+        danmakuSettings.fontScale,
+        danmakuSettings.fontWeight,
+        danmakuSettings.strokeWidth,
+        danmakuSettings.textColor,
+        isFullscreen,
+    ) {
+        val currentEngine = engine ?: return@LaunchedEffect
+        if (!isStarted) return@LaunchedEffect
+        val targets = activeItems.mapNotNull { active ->
+            if (active.bitmap == null) return@mapNotNull null
+            val source = sources[active] ?: return@mapNotNull null
+            active to source
+        }
+        if (targets.isEmpty()) return@LaunchedEffect
+        val textSizePx = resolveDanmakuTextSizePx(density, danmakuSettings.fontScale, isFullscreen)
+        val typeface = resolveDanmakuTypeface(danmakuSettings.fontWeight)
+        val strokeWidthPx = resolveDanmakuStrokeWidthPx(density, danmakuSettings.strokeWidth)
+        val textColorOverride = danmakuSettings.textColor
+        val staticToScroll = danmakuSettings.staticDanmakuToScroll
+        val imageRequests = mutableListOf<() -> coil3.request.Disposable>()
+        val styleGeneration = ++bitmapStyleGenerationRef[0]
+        cancelInFlightImageRequests()
+        val replacements = withContext(Dispatchers.Default) {
+            val map = IdentityHashMap<DanmakuItem, DanmakuItem>(targets.size)
+            targets.forEach { (oldItem, sourceItem) ->
+                val rebuilt = createLiveDanmakuItem(
+                    item = sourceItem,
+                    currentTime = oldItem.showAtTime - 50L,
+                    staticDanmakuToScroll = staticToScroll,
+                    textSizePx = textSizePx,
+                    typeface = typeface,
+                    strokeWidthPx = strokeWidthPx,
+                    textColorOverride = textColorOverride,
+                    onBitmapUpdated = { _, updatedBitmap ->
+                        applyAsyncEmoteBitmapUpdate(
+                            targetEngine = currentEngine,
+                            targetItem = oldItem,
+                            updatedBitmap = updatedBitmap,
+                            expectedStyleGeneration = styleGeneration,
+                        )
+                    },
+                    context = context,
+                    deferredImageRequests = imageRequests,
+                )
+                if (rebuilt.bitmap != null) {
+                    map[oldItem] = rebuilt
+                }
+            }
+            map
+        }
+        if (engine !== currentEngine || replacements.isEmpty()) return@LaunchedEffect
+        currentEngine.updateBitmapItems(replacements)
+        imageRequests.forEach { request -> trackImageDisposable(request()) }
     }
 
     LaunchedEffect(danmakuFlow) {
@@ -355,6 +495,7 @@ fun LiveDanmakuOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            cancelInFlightImageRequests()
             engine?.setTargetFrameRateHz(0f)
             engine?.close()
             renderView?.releaseRenderer()
@@ -370,6 +511,25 @@ fun LiveDanmakuOverlay(
     }
 }
 
+private data class LiveDanmakuConfigKey(
+    val opacity: Float,
+    val fontScale: Float,
+    val fontWeight: Int,
+    val strokeWidth: Float,
+    val scrollDurationSeconds: Float,
+    val speed: Float,
+    val scrollFixedVelocity: Boolean,
+    val lineHeight: Float,
+    val massiveMode: Boolean,
+    val staticDurationSeconds: Float,
+    val textColor: Int,
+    val safeDisplayArea: Float,
+    val isFullscreen: Boolean,
+    val density: Float,
+    val viewportWidthPx: Int,
+    val viewportHeightPx: Int,
+)
+
 private data class LiveOverlaySelection(
     val rendered: DanmakuItem,
     val source: LiveDanmakuItem,
@@ -381,12 +541,16 @@ private fun createLiveDanmakuItem(
     currentTime: Long,
     staticDanmakuToScroll: Boolean,
     textSizePx: Float,
-    onUpdate: () -> Unit,
+    typeface: android.graphics.Typeface,
+    strokeWidthPx: Float,
+    textColorOverride: Int,
+    onBitmapUpdated: (DanmakuItem, android.graphics.Bitmap) -> Unit,
     context: android.content.Context,
-    deferredImageRequests: MutableList<() -> Unit>,
+    deferredImageRequests: MutableList<() -> coil3.request.Disposable>,
 ): DanmakuItem {
     val layerType = resolveDanmakuRenderLayerType(item.mode, staticDanmakuToScroll)
-    val textColor = if (item.color == 0) AndroidColor.WHITE else (0xFF000000 or item.color.toLong()).toInt()
+    val baseTextColor = if (item.color == 0) AndroidColor.WHITE else (0xFF000000 or item.color.toLong()).toInt()
+    val textColor = if (textColorOverride != 0) textColorOverride else baseTextColor
     val showAtTime = currentTime + 50L
 
     // 专属表情弹幕与内嵌表情在画面上光栅化为图文位图；纯文字消息仍走文本渲染，
@@ -418,6 +582,8 @@ private fun createLiveDanmakuItem(
             layerType = layerType,
             showAtTime = showAtTime,
             enableEmoticon = true,
+            typeface = typeface,
+            strokeWidth = strokeWidthPx,
             extraEmotes = extraEmotes,
             emoteAspectRatios = buildMap {
                 item.inlineEmotes.forEach { (key, emote) ->
@@ -427,7 +593,7 @@ private fun createLiveDanmakuItem(
                     put(item.text, emote.width.toFloat() / emote.height.coerceAtLeast(1))
                 }
             },
-            onUpdate = onUpdate,
+            onBitmapUpdated = onBitmapUpdated,
             deferredImageRequests = deferredImageRequests,
         )
         bitmapItem.isSelf = item.isSelf

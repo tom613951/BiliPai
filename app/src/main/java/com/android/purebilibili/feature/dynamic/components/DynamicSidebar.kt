@@ -80,6 +80,7 @@ import com.android.purebilibili.core.ui.blur.BlurStyles
 import com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity
 import com.android.purebilibili.feature.dynamic.isDynamicUpPanelItemSelected
 import com.android.purebilibili.feature.dynamic.isDynamicUpPanelShortcut
+import com.android.purebilibili.feature.dynamic.resolveDynamicUpPanelMenu
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarWidth
 import com.android.purebilibili.core.ui.blur.rememberRecoverableHazeState
 import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
@@ -100,6 +101,8 @@ import com.android.purebilibili.feature.dynamic.prefetchDynamicSidebarNeighborAv
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarFlingDampingFactor
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarUserAvatarUrl
 import com.android.purebilibili.feature.dynamic.shouldAnimateSidebarItemCascade
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal fun performDynamicSidebarUserAvatarClick(
     haptic: (HapticType) -> Unit,
@@ -348,7 +351,6 @@ fun DynamicSidebar(
                             selectedUserId = selectedUserId,
                             isSelected = selectedUserId == null,
                             showLabel = isExpanded,
-                            allowManageMenu = false,
                             onClick = { onUserClick(allUser.uid) },
                             onLiveClick = onLiveClick,
                             onTogglePin = { onTogglePin(allUser.uid) },
@@ -379,7 +381,7 @@ fun DynamicSidebar(
                             ) {
                                 AppIcon(
                                     imageVector = if (showHiddenUsers) rememberAppVisibilityOnIcon() else rememberAppVisibilityOffIcon(),
-                                    contentDescription = if (showHiddenUsers) "隐藏已隐藏用户" else "显示隐藏用户",
+                                    contentDescription = stringResource(if (showHiddenUsers) R.string.w11_hide_hidden_users else R.string.w11_show_hidden_users),
                                     tint = if (showHiddenUsers) AppContentColors.accent() else AppContentColors.secondaryText(),
                                     modifier = Modifier.size(AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall)
                                 )
@@ -418,14 +420,14 @@ fun DynamicSidebar(
                                 )
                                 AppIcon(
                                     imageVector = if (showLiveUsers) rememberAppChevronUpIcon() else rememberAppChevronDownIcon(),
-                                    contentDescription = if (showLiveUsers) "收起直播" else "展开直播",
+                                    contentDescription = stringResource(if (showLiveUsers) R.string.w11_collapse_live else R.string.w11_expand_live),
                                     modifier = Modifier.size(AppSpacingTokens.Medium)
                                 )
                             }
                         }
                     }
                 }
-                itemsIndexed(visibleUsers, key = { _, u -> "sidebar_${u.uid}" }) { index, user ->
+                itemsIndexed(visibleUsers, key = { _, u -> "sidebar_${u.uid}" }, contentType = { _, _ -> "sidebar_user" }) { index, user ->
                     val shouldAnimate = shouldAnimateSidebarItemCascade(
                         index = index,
                         hasScrolled = hasScrolled,
@@ -437,7 +439,6 @@ fun DynamicSidebar(
                         enabled = shouldAnimate,
                         itemModifier = Modifier.animateItem(),
                         content = {
-                            val isShortcut = isDynamicUpPanelShortcut(user.uid, selfUid)
                             SidebarUserItem(
                                 user = user,
                                 selfUid = selfUid,
@@ -445,7 +446,6 @@ fun DynamicSidebar(
                                 isSelected = isDynamicUpPanelItemSelected(selectedUserId, user.uid),
                                 showLabel = isExpanded,
                                 showUnreadBadge = user.uid in uplistUpdateMids,
-                                allowManageMenu = !isShortcut,
                                 onClick = appActionWithFeedback { onUserClick(user.uid) },
                                 onLiveClick = onLiveClick,
                                 onTogglePin = { onTogglePin(user.uid) },
@@ -497,7 +497,7 @@ fun DynamicSidebar(
                         AppIconButton(onClick = onBackClick) {
                             AppIcon(
                                 imageVector = rememberAppBackIcon(),
-                                contentDescription = "返回",
+                                contentDescription = stringResource(R.string.w11_back),
                                 tint = AppContentColors.primaryText(),
                                 modifier = Modifier.size(AppSpacingTokens.ExtraLarge)
                             )
@@ -625,8 +625,9 @@ internal fun DynamicSelfAvatar(face: String, isSelected: Boolean) {
     val faceUrl = remember(face) { resolveDynamicSidebarUserAvatarUrl(face) }
     var avatarLoaded by remember(faceUrl) { mutableStateOf(false) }
     val request = rememberDynamicUserAvatarRequest(face)
+    val meCd = stringResource(R.string.w11_me)
     Box(
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = "我" },
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = meCd },
         contentAlignment = Alignment.Center
     ) {
         // 本地图标仅作加载/失败占位，资料刷新后以真实头像替换。
@@ -662,7 +663,6 @@ fun SidebarUserItem(
     showLabel: Boolean,
     selectedUserId: Long? = null,
     showUnreadBadge: Boolean = false,
-    allowManageMenu: Boolean = true,
     onClick: () -> Unit,
     onLiveClick: (Long, String, String) -> Unit,
     onTogglePin: () -> Unit,
@@ -670,8 +670,9 @@ fun SidebarUserItem(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val glassMenuAvailable = com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
-    val displayName = if (user.isHidden) "${user.name}(隐)" else user.name
+    val displayName = if (user.isHidden) stringResource(R.string.w11_user_hidden_suffix_fmt, user.name) else user.name
     val isAllShortcut = isDynamicUpPanelAllShortcut(user.uid)
+    val menu = resolveDynamicUpPanelMenu(user.uid, selfUid)
     val navigationColors = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation()
     val accentColor = navigationColors?.selectedContent
         ?: AppContentColors.selectionAccent(LocalAppThemeConfig.current.liquidGlassEnabled)
@@ -687,7 +688,7 @@ fun SidebarUserItem(
         label = "sidebarUserFocusAlpha",
     )
 
-    DynamicUserMenuAnchor(user, enabled = allowManageMenu, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
+    DynamicUserMenuAnchor(user, enabled = menu.canHide, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -702,7 +703,7 @@ fun SidebarUserItem(
                             onClick = onClick
                         )
                     },
-                    onLongClick = if (glassMenuAvailable) null else ({ if (allowManageMenu) showMenu = true })
+                    onLongClick = if (glassMenuAvailable || !menu.canHide) null else ({ showMenu = true })
                 )
                 .padding(vertical = AppSpacingTokens.Small) // 内部间距
                 .graphicsLayer { alpha = animatedAlpha }
@@ -765,12 +766,8 @@ fun SidebarUserItem(
                     }
                 }
                 if (showUnreadBadge) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(AppSpacingTokens.Small)
-                            .clip(CircleShape)
-                            .background(AppContentColors.accent())
+                    DynamicUpUpdateRedDot(
+                        modifier = Modifier.align(Alignment.TopEnd)
                     )
                 }
             }
@@ -783,15 +780,17 @@ fun SidebarUserItem(
             modifier = if (com.android.purebilibili.core.ui.components.appGlassMenuAvailable()) Modifier
                 else Modifier.background(MaterialTheme.colorScheme.surfaceContainer) // 自适应菜单背景
         ) {
+            if (menu.canPin) {
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(if (user.isPinned) R.string.w11_unpin else R.string.w11_pin), color = AppContentColors.primaryText()) },
+                    onClick = {
+                        showMenu = false
+                        onTogglePin()
+                    }
+                )
+            }
             AppDropdownMenuItem(
-                text = { AppText(if (user.isPinned) "取消置顶" else "置顶", color = AppContentColors.primaryText()) },
-                onClick = {
-                    showMenu = false
-                    onTogglePin()
-                }
-            )
-            AppDropdownMenuItem(
-                text = { AppText(if (user.isHidden) "取消隐藏" else "隐藏", color = AppContentColors.primaryText()) },
+                text = { AppText(stringResource(if (user.isHidden) R.string.w11_unhide else R.string.w11_hide), color = AppContentColors.primaryText()) },
                 onClick = {
                     showMenu = false
                     onToggleHidden()
@@ -799,4 +798,19 @@ fun SidebarUserItem(
             )
         }
     }
+}
+
+private val DynamicUpUpdateDotColor = Color(0xFFFF3B30)
+
+@Composable
+internal fun DynamicUpUpdateRedDot(
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(10.dp)
+            .clip(CircleShape)
+            .background(DynamicUpUpdateDotColor)
+            .border(1.5.dp, AppSurfaceTokens.surface(), CircleShape)
+    )
 }

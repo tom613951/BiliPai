@@ -41,25 +41,27 @@ internal fun HorizontalVideoCardFrame(
     coverOverlayContent: (@Composable BoxScope.() -> Unit)? = null,
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     supportingContent: (@Composable ColumnScope.() -> Unit)? = null,
-    coverAspectRatio: Float = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
+    coverAspectRatio: Float? = null,
     stacked: Boolean = false,
     compactPartition: Boolean = false,
     allowPortraitCover: Boolean = false,
     fillInfoHeight: Boolean = compactPartition,
     plainHorizontal: Boolean = false,
     horizontalCoverMaxWidthDp: Float? = null,
+    coverShapeOverride: androidx.compose.ui.graphics.Shape? = null,
 ) {
     // 普通列表使用透明横卡；玻璃、MD3、Miuix 共用几何，紧凑分区保留独立布局。
     val plainRow = plainHorizontal && !compactPartition && !stacked
-    val coverShape = if (plainHorizontal && !compactPartition) {
+    val coverShape = coverShapeOverride ?: if (plainHorizontal && !compactPartition) {
         AppShapes.mediaCover(ContainerLevel.MediaCover)
     } else {
         AppShapes.mediaCover()
     }
-    val effectiveAspectRatio = coverAspectRatio.takeIf {
-        it.isFinite() && if (allowPortraitCover) it > 0f else it > 1f
-    }
-        ?: HORIZONTAL_VIDEO_CARD_COVER_ASPECT_RATIO
+    val effectiveAspectRatio = resolveHorizontalVideoCardAspectRatio(
+        explicitAspectRatio = coverAspectRatio,
+        globalAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
+        allowPortraitCover = allowPortraitCover,
+    )
     val infoPadding = if (plainRow) 0.dp else if (compactPartition) 4.dp else HORIZONTAL_VIDEO_CARD_INFO_PADDING_DP.dp
 
     Box(modifier = modifier) {
@@ -141,11 +143,10 @@ internal fun HorizontalVideoCardFrame(
                         (width - gap - minOf(92.dp.roundToPx(), (width - gap).coerceAtLeast(0) / 2)).coerceAtLeast(0),
                     )
                 } else if (plainRow) {
-                    // 标准封面以 100dp 高度计算，窄窗口只收缩封面，不随单条文字增高而放大。
                     resolvePlainHorizontalVideoCoverWidthDp(widthDp, effectiveAspectRatio)
                         .dp.toPx().toInt().coerceAtMost(width - gap)
                 } else {
-                    resolveHorizontalVideoCoverWidthDp(widthDp)
+                    resolveHorizontalVideoCoverWidthDp(widthDp, effectiveAspectRatio)
                         .dp.roundToPx().coerceAtMost(width - gap)
                 }
                 // 入口可进一步收窄横卡封面；竖排卡片不经过此处。

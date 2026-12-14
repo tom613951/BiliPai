@@ -10,15 +10,21 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -26,11 +32,11 @@ import coil3.compose.asPainter
 import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.android.purebilibili.core.store.DataSaverState
 import com.android.purebilibili.core.util.withBiliImageQuality
 import com.android.purebilibili.feature.home.LocalHomeCardCoverLoadingAllowed
 import com.android.purebilibili.feature.home.components.cards.LocalHomeCardScrolling
+import com.android.purebilibili.feature.home.components.cards.LocalHomeCardTransitionRunning
 
 /** 页面覆盖、滚动及返回时频繁切换，只使实际读取加载许可的组件失效。 */
 internal val LocalPageImageLoadingAllowed = compositionLocalOf { true }
@@ -50,6 +56,11 @@ internal fun PageAwareAsyncImage(
     loadingAllowed: Boolean = LocalPageImageLoadingAllowed.current,
     dimInDarkTheme: Boolean = false,
     colorFilter: ColorFilter? = null,
+    alpha: Float = DefaultAlpha,
+    placeholder: Painter? = null,
+    error: Painter? = null,
+    fallback: Painter? = error,
+    onLoading: ((AsyncImagePainter.State.Loading) -> Unit)? = null,
     onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
 ) {
@@ -62,7 +73,8 @@ internal fun PageAwareAsyncImage(
         } else {
             PageAwareAsyncImageContent(
                 model, contentDescription, modifier, imageLoader, contentScale, alignment,
-                loadingAllowed, dimInDarkTheme, onError, onSuccess, memory, colorFilter,
+                loadingAllowed, dimInDarkTheme, onLoading, onError, onSuccess, memory, colorFilter, alpha,
+                placeholder, error, fallback,
             )
         }
     }
@@ -78,10 +90,15 @@ private fun PageAwareAsyncImageContent(
     alignment: Alignment,
     loadingAllowed: Boolean,
     dimInDarkTheme: Boolean,
+    onLoading: ((AsyncImagePainter.State.Loading) -> Unit)?,
     onError: ((AsyncImagePainter.State.Error) -> Unit)?,
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)?,
     memory: PageImageMemory,
     colorFilter: ColorFilter?,
+    alpha: Float,
+    placeholder: Painter?,
+    error: Painter?,
+    fallback: Painter?,
 ) {
     val context = LocalContext.current
     val resolvedImageLoader = imageLoader ?: context.imageLoader
@@ -92,12 +109,16 @@ private fun PageAwareAsyncImageContent(
     // 首页淡入由实际网络结果与可见性控制，不把滚动/动画许可作为请求 key。
     // 关闭 Coil 淡入，避免缓存回放重播；其他列表继续使用各自的淡入配置。
     val homeFeedImage = LocalHomeCardCoverLoadingAllowed.current != null
+    val homeCardScrolling = if (homeFeedImage) LocalHomeCardScrolling.current else null
+    val homeTransition = if (homeFeedImage) LocalHomeCardTransitionRunning.current else null
     val request = remember(model, dataSaver, imageSettings.listQuality, homeFeedImage, context) {
         val source = model as? ImageRequest
             ?: if (model != null) ImageRequest.Builder(context).data(model).build() else null
-        source?.withBiliImageQuality(dataSaver, imageSettings.listQuality)?.let {
-            if (homeFeedImage) it.newBuilder().crossfade(false).build() else it
-        }
+        source?.withBiliImageQuality(
+            dataSaver = dataSaver,
+            listQuality = imageSettings.listQuality,
+            disableCrossfade = homeFeedImage,
+        )
     }
     val imageKey = request?.data ?: model
     val slot = remember(memory, imageKey, request?.memoryCacheKey, request?.memoryCacheKeyExtras, resolvedImageLoader) { PageImageSlot(memory) }
@@ -113,17 +134,20 @@ private fun PageAwareAsyncImageContent(
             HomeImageRevealState()
         }
     } else null
-    val revealGate = if (homeFeedImage) com.android.purebilibili.core.ui.rememberDecorativeAnimationGate() else null
-    // 首页滚动中网络封面直接显示；停下后不补播，已开始的淡入也随滚动取消并落位。
-    val revealAllowed = loadingAllowed && revealGate?.active == true &&
-        LocalHomeCardScrolling.current?.value != true
-    if (reveal != null) {
-        LaunchedEffect(reveal, reveal.pending, revealAllowed) {
+    // 仅在网络新图待淡入窗口内挂载动效门控与滚动观察；缓存命中或已落位图零订阅、不因滚动起停重组。
+    // 这里同步读取动效与生命周期条件，避免首帧新挂载 DecorativeAnimationGate 因初始 active=false 直接跳过 120ms 淡入。
+    val revealModifier = if (reveal != null && reveal.pending) {
+        val revealAllowed = loadingAllowed &&
+            com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
+            !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current &&
+            LocalWindowInfo.current.isWindowFocused &&
+            com.android.purebilibili.core.ui.rememberVisualWorkActive() &&
+            LocalLifecycleOwner.current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            homeCardScrolling?.value != true && homeTransition?.value != true
+        LaunchedEffect(reveal, revealAllowed) {
             reveal.finish(revealAllowed)
         }
-    }
-    val revealModifier = if (reveal != null && revealGate != null) {
-        revealGate.modifier.graphicsLayer { alpha = reveal.alpha }
+        if (revealAllowed) Modifier.graphicsLayer { this.alpha = reveal.alpha } else Modifier
     } else Modifier
     val retainedImage = slot.retained
     // A cached placeholder can already be visible before onSuccess, or this slot
@@ -131,9 +155,9 @@ private fun PageAwareAsyncImageContent(
     // identity; pausing must not discard a decoded cover or start another request.
     val cachedImage = remember(
         imageKey, request?.memoryCacheKey, request?.memoryCacheKeyExtras, request?.memoryCachePolicy,
-        resolvedImageLoader, loadingAllowed, slot,
+        resolvedImageLoader, loadingAllowed, slot, retainedImage,
     ) {
-        if (!loadingAllowed && request?.memoryCachePolicy?.readEnabled == true) {
+        if (!loadingAllowed && retainedImage == null && request?.memoryCachePolicy?.readEnabled == true) {
             val lookupKey = resolvedMemoryCacheKey[0]
                 ?: request.memoryCacheKey?.let { MemoryCache.Key(it, request.memoryCacheKeyExtras) }
             lookupKey?.let { key ->
@@ -157,6 +181,7 @@ private fun PageAwareAsyncImageContent(
             modifier = modifier.then(revealModifier),
             contentScale = contentScale,
             colorFilter = imageFilter,
+            alpha = alpha,
             alignment = alignment,
             transform = { state ->
                 when (state) {
@@ -164,10 +189,17 @@ private fun PageAwareAsyncImageContent(
                         val resource = slot.hold(state.result.image, state.painter)
                         state.copy(painter = resource, result = state.result.copy(image = resource))
                     }
-                    // 已解码封面优先，其次保留请求的缓存占位或全局 TV 占位。
-                    is AsyncImagePainter.State.Loading -> state.copy(painter = retainedPainter ?: state.painter)
+                    // 已解码封面优先，其次保留请求的缓存占位、显式 placeholder 或全局 TV 占位。
+                    is AsyncImagePainter.State.Loading -> state.copy(
+                        painter = retainedPainter ?: placeholder ?: state.painter
+                    )
                     is AsyncImagePainter.State.Error -> {
-                        val resource = slot.hold(state.result.image, state.painter)
+                        val fallbackPainter = if (state.result.throwable is coil3.request.NullRequestDataException) {
+                            fallback ?: error ?: state.painter
+                        } else {
+                            error ?: state.painter
+                        }
+                        val resource = slot.hold(state.result.image, fallbackPainter)
                         state.copy(painter = resource, result = state.result.copy(image = resource))
                     }
                     else -> state
@@ -175,11 +207,19 @@ private fun PageAwareAsyncImageContent(
             },
             onState = { state ->
                 when (state) {
+                    is AsyncImagePainter.State.Loading -> {
+                        if (slot.active) onLoading?.invoke(state)
+                    }
                     is AsyncImagePainter.State.Success -> {
                         val resource = state.result.image as ReleasablePageImage
                         resolvedMemoryCacheKey[0] = state.result.memoryCacheKey
                         resource.image?.let { image ->
-                            reveal?.onSuccess(state.result.dataSource, revealAllowed)
+                            reveal?.onSuccess(
+                                state.result.dataSource,
+                                motionAllowed = loadingAllowed && Snapshot.withoutReadObservation {
+                                    homeCardScrolling?.value != true && homeTransition?.value != true
+                                },
+                            )
                             slot.retain(resource)
                             onSuccess?.invoke(state.copy(result = state.result.copy(image = image)))
                         }
@@ -198,13 +238,15 @@ private fun PageAwareAsyncImageContent(
         SideEffect {
             replayImage?.stopAnimation()
         }
-        if (retainedPainter != null) {
+        val staticPainter = retainedPainter ?: placeholder ?: fallback
+        if (staticPainter != null) {
             Image(
-                painter = retainedPainter,
+                painter = staticPainter,
                 contentDescription = contentDescription,
                 modifier = modifier,
                 contentScale = contentScale,
                 colorFilter = imageFilter,
+                alpha = alpha,
                 alignment = alignment,
             )
         } else {

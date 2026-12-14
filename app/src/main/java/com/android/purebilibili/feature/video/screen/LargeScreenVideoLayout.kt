@@ -1,6 +1,9 @@
 package com.android.purebilibili.feature.video.screen
 
 import com.android.purebilibili.feature.video.ambient.PlayerAmbientLayout
+import com.android.purebilibili.core.ui.foldable.FoldableHingePaneSide
+import com.android.purebilibili.core.ui.foldable.foldableHingePaneParallax
+import com.android.purebilibili.core.ui.foldable.foldablePaneFallbackFrostedEffect
 import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import android.content.res.Configuration
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -11,7 +14,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -41,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.store.SettingsManager
@@ -77,10 +80,14 @@ import com.android.purebilibili.feature.video.ui.overlay.PLAYER_GLASS_VISIBILITY
 import com.android.purebilibili.feature.video.ui.overlay.PortraitEngagementRail
 import com.android.purebilibili.feature.video.ui.overlay.PlayerControlsBackdropHost
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun LargeScreenVideoLayout(
+    windowWidthDp: Float,
+    windowHeightDp: Float,
     playerState: VideoPlayerState,
     uiState: VideoPlaybackUiState,
     detailContentState: VideoPlaybackUiState.Success? = null,
@@ -136,8 +143,10 @@ internal fun LargeScreenVideoLayout(
     videoAiSummaryEntryEnabled: Boolean = true,
     videoNoteEnabled: Boolean = true,
     videoNoteDefaultCollapsed: Boolean = true,
+    modifier: Modifier = Modifier,
     playerContent: (@Composable (Modifier) -> Unit)? = null,
-    externalQueueTitle: String = "播放列表",
+    allowCoverSharedBounds: Boolean = true,
+    externalQueueTitle: String = stringResource(R.string.w10v_playlist),
     externalQueueContent: (@Composable () -> Unit)? = null,
     transitionChromeAlphaProvider: () -> Float = { 1f },
     wallpaperCardBackingAlpha: (() -> Float)? = null,
@@ -150,9 +159,7 @@ internal fun LargeScreenVideoLayout(
     } else Modifier
         val danmakuChrome = rememberTabletDanmakuChromeState(danmakuManager)
         val context = LocalContext.current
-        val secondaryDefaultTab by SettingsManager
-            .getTabletSecondaryDefaultTab(context)
-            .collectAsStateWithLifecycle(initialValue = TabletSecondaryDefaultTab.RELATED)
+        val (secondaryDefaultTab, secondaryDanmakuActionsEnabled) = rememberTabletPanePreferences()
         // 竖屏舞台（Split）里简介在侧栏 tab 中，互动操作固定在画面右缘的竖向 dock；
         // 评论按钮把侧栏 pager 切到评论 tab，分享复用详情页的分享面板。
         var requestedSideTabName by rememberSaveable(bvid) { mutableStateOf<String?>(null) }
@@ -161,24 +168,22 @@ internal fun LargeScreenVideoLayout(
             payload = pendingStageVideoShare,
             onDismiss = { pendingStageVideoShare = null },
         )
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .videoDetailBacking(pageColor, wallpaperCardBackingAlpha),
+    Box(
+        modifier = modifier.videoDetailBacking(pageColor, wallpaperCardBackingAlpha),
     ) {
         // 舞台 dock 的播放页 backdrop 出口：VideoPlayerSection 采样门控变化时写回，
         // dock 玻璃路径据此采样真实折射并随控制条显隐。
         val stageBackdropOutlet = remember { PlayerPageBackdropOutlet() }
-        val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+        val playerGlassEnabled = LocalAppThemeConfig.current.playerGlassEnabled
         CompositionLocalProvider(LocalStagePageBackdropOutlet provides stageBackdropOutlet) {
-        val windowWidthDp = maxWidth.value
-        val windowHeightDp = maxHeight.value
-        val metrics = remember(windowWidthDp, windowHeightDp, isVerticalVideo) {
+        val commentWidthPreset by rememberTabletCommentPanelWidthPreset(context)
+        val metrics = remember(windowWidthDp, windowHeightDp, isVerticalVideo, commentWidthPreset) {
             resolveLargeScreenVideoMetrics(
                 windowWidthDp = windowWidthDp,
                 windowHeightDp = windowHeightDp,
                 isVerticalVideo = isVerticalVideo,
                 enableVerticalExpand = true,
+                commentWidthPreset = commentWidthPreset,
             )
         }
         val companionPane = LocalVideoCompanionPane.current
@@ -193,6 +198,27 @@ internal fun LargeScreenVideoLayout(
             mode = metrics.mode,
         )
         val isTheaterMode = canUseTheater && theaterModePreferred
+        val curtainWidthDp = if (isTheaterMode && theaterSideCurtainOpen) {
+            val standardWidth = resolveLargeScreenVideoMetrics(
+                windowWidthDp = windowWidthDp,
+                windowHeightDp = windowHeightDp,
+                isVerticalVideo = isVerticalVideo,
+                enableVerticalExpand = true,
+            ).sidePaneWidthDp.coerceIn(LARGE_SCREEN_VIDEO_MIN_SIDE_PANE_DP, LARGE_SCREEN_VIDEO_MAX_SIDE_PANE_DP)
+            resolveLargeScreenCommentPaneWidthDp(standardWidth, windowWidthDp, commentWidthPreset)
+        } else {
+            0f
+        }
+        val theaterPlayerSize = if (isTheaterMode) {
+            val stageWidthDp = (windowWidthDp - curtainWidthDp).coerceAtLeast(1f)
+            resolveTabletTheaterPlayerSizeDp(
+                availableWidthDp = stageWidthDp,
+                screenHeightDp = windowHeightDp.toInt(),
+                isTheaterMode = true,
+                useTabletopLayout = false,
+                policyMaxWidthDp = stageWidthDp.toInt(),
+            )
+        } else null
         LaunchedEffect(isTheaterMode) {
             if (!isTheaterMode) theaterSideCurtainOpen = false
         }
@@ -216,15 +242,13 @@ internal fun LargeScreenVideoLayout(
             theaterController?.toggle()
         }
         val effectiveBackAction: () -> Unit = if (isTheaterMode) {
-            {
-                theaterController?.toggle()
-                Unit
-            }
+            { theaterController?.toggle() }
         } else {
             onBack
         }
         val applySideStatusBarPadding =
-            metrics.mode != LargeScreenVideoLayoutMode.AlmostSquare
+            metrics.mode != LargeScreenVideoLayoutMode.AlmostSquare &&
+                metrics.mode != LargeScreenVideoLayoutMode.Phone
         val detailRelatedVisible = rememberDetailRelatedVisibility().isVisible()
         val showRelatedInIntro = resolveShowRelatedInIntro(metrics.mode) && detailRelatedVisible
         val includeRelatedTab = resolveIncludeRelatedTabInSecondary(metrics.mode) && detailRelatedVisible
@@ -232,12 +256,21 @@ internal fun LargeScreenVideoLayout(
             mode = metrics.mode,
             defaultTab = secondaryDefaultTab,
         )
+        val showSupportingInfoInIntro = resolveShowSupportingInfoInIntro(metrics.mode)
+        val introSecondaryStream = resolveLargeScreenIntroSecondaryStream(
+            showSupportingInfo = showSupportingInfoInIntro,
+            showRelatedInIntro = showRelatedInIntro,
+            useThreePaneLayout = false,
+            relatedTabFirstInSecondary = relatedTabFirst,
+            detailRelatedVisible = detailRelatedVisible,
+        )
         val sideContentReady = if (relatedTabFirst) relatedContentReady else commentsContentReady
         val success = detailContentState ?: (uiState as? VideoPlaybackUiState.Success)
         val player: @Composable (Modifier) -> Unit = { modifier ->
             LargeScreenPlayerHost(
                 modifier = modifier,
                 playerContent = playerContent,
+                allowCoverSharedBounds = allowCoverSharedBounds,
                 playerState = playerState,
                 uiState = uiState,
                 commentStateHandle = commentStateHandle,
@@ -271,23 +304,7 @@ internal fun LargeScreenVideoLayout(
                 onSecondCodecChange = onSecondCodecChange,
                 onAudioQualityChange = onAudioQualityChange,
                 onPlayModeClick = onPlayModeClick,
-                viewportWidthDpOverride = (if (isTheaterMode) {
-                    val curtain = if (theaterSideCurtainOpen) {
-                        metrics.sidePaneWidthDp.coerceIn(
-                            LARGE_SCREEN_VIDEO_MIN_SIDE_PANE_DP,
-                            LARGE_SCREEN_VIDEO_MAX_SIDE_PANE_DP,
-                        )
-                    } else 0f
-                    resolveTabletTheaterPlayerSizeDp(
-                        availableWidthDp = (windowWidthDp - curtain).coerceAtLeast(1f),
-                        screenHeightDp = windowHeightDp.toInt(),
-                        isTheaterMode = true,
-                        useTabletopLayout = false,
-                        policyMaxWidthDp = (windowWidthDp - curtain).coerceAtLeast(1f).toInt(),
-                    ).first
-                } else {
-                    metrics.playerWidthDp
-                }).toInt(),
+                viewportWidthDpOverride = (theaterPlayerSize?.first ?: metrics.playerWidthDp).toInt(),
             )
         }
         val intro: @Composable (Modifier) -> Unit = { modifier ->
@@ -326,7 +343,12 @@ internal fun LargeScreenVideoLayout(
                         videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                         modifier = Modifier.fillMaxSize(),
                         showRelatedVideos = showRelatedInIntro,
-                        showSupportingInfo = metrics.mode == LargeScreenVideoLayoutMode.VerticalThreePane,
+                        showSupportingInfo = showSupportingInfoInIntro,
+                        introSecondaryStream = introSecondaryStream,
+                        commentStateHandle = commentStateHandle,
+                        onOpenCommentsTab = { requestedSideTabName = TabletSecondaryTab.COMMENTS.name },
+                        onOpenRelatedTab = { requestedSideTabName = TabletSecondaryTab.RELATED.name },
+                        onOpenCollectionTab = { requestedSideTabName = TabletSecondaryTab.COLLECTION.name },
                         onSearchKeywordClick = onSearchKeywordClick,
                     )
                 }
@@ -343,6 +365,8 @@ internal fun LargeScreenVideoLayout(
                     skeleton = {
                         com.android.purebilibili.feature.video.ui.components.VideoDetailSecondaryPaneSkeleton(
                             showComments = !relatedTabFirst || !includeRelatedTab,
+                            showDanmakuActions = secondaryDanmakuActionsEnabled,
+                            applyStatusBarPadding = applySideStatusBarPadding,
                             modifier = Modifier.fillMaxSize(),
                             showIntro = includeIntro,
                         )
@@ -371,6 +395,7 @@ internal fun LargeScreenVideoLayout(
                             requestedTabName = requestedSideTabName,
                             onRequestedTabConsumed = { requestedSideTabName = null },
                             danmakuEnabled = danmakuChrome.enabled,
+                            showDanmakuActions = secondaryDanmakuActionsEnabled,
                             onDanmakuSendClick = playbackActions.showDanmakuSendDialog,
                             onDanmakuToggle = danmakuChrome.onToggle,
                             introContent = if (includeIntro) {
@@ -390,30 +415,20 @@ internal fun LargeScreenVideoLayout(
         CompositionLocalProvider(LocalTabletTheaterModeController provides theaterController) {
         val sidePaneSurfaceColor = AppSurfaceTokens.surface()
         val splitDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
-        if (isTheaterMode) {
-            val curtainWidthDp = if (theaterSideCurtainOpen) {
-                metrics.sidePaneWidthDp.coerceIn(LARGE_SCREEN_VIDEO_MIN_SIDE_PANE_DP, LARGE_SCREEN_VIDEO_MAX_SIDE_PANE_DP)
-            } else {
-                0f
-            }
-            val stageColumnWidthDp = (windowWidthDp - curtainWidthDp).coerceAtLeast(1f)
-            val (theaterPlayerWidthDp, theaterPlayerHeightDp) = resolveTabletTheaterPlayerSizeDp(
-                availableWidthDp = stageColumnWidthDp,
-                screenHeightDp = windowHeightDp.toInt(),
-                isTheaterMode = true,
-                useTabletopLayout = false,
-                policyMaxWidthDp = stageColumnWidthDp.toInt(),
-            )
+        if (theaterPlayerSize != null) {
+            val (theaterPlayerWidthDp, theaterPlayerHeightDp) = theaterPlayerSize
             Row(modifier = Modifier.fillMaxSize()) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .zIndex(1f),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black)
+                            .zIndex(1f)
+                            .videoDetailTransitionSurface(Color.Black, transitionChromeAlphaProvider)
                             .statusBarsPadding(),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -429,6 +444,7 @@ internal fun LargeScreenVideoLayout(
                             .widthIn(max = 1080.dp)
                             .fillMaxWidth()
                             .align(Alignment.CenterHorizontally)
+                            .videoDetailTransitionChrome(transitionChromeAlphaProvider)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
@@ -441,7 +457,7 @@ internal fun LargeScreenVideoLayout(
                             color = AppSurfaceTokens.surfaceContainer(),
                         ) {
                             com.android.purebilibili.core.ui.components.AppText(
-                                text = if (theaterSideCurtainOpen) "收起评论侧栏" else "展开评论侧栏",
+                                text = stringResource(if (theaterSideCurtainOpen) R.string.w10v_collapse_comment_drawer else R.string.w10v_expand_comment_drawer),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = com.android.purebilibili.core.ui.AppContentColors.primaryText(),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -455,7 +471,7 @@ internal fun LargeScreenVideoLayout(
                             color = AppSurfaceTokens.surfaceContainer(),
                         ) {
                             com.android.purebilibili.core.ui.components.AppText(
-                                text = "退出影院",
+                                text = stringResource(R.string.w10v_exit_theater),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = com.android.purebilibili.core.ui.AppContentColors.secondaryText(),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -482,7 +498,7 @@ internal fun LargeScreenVideoLayout(
                         modifier = Modifier
                             .width(curtainWidthDp.dp)
                             .fillMaxHeight()
-                            .background(sidePaneSurfaceColor),
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
                         side(false)
                     }
@@ -494,9 +510,9 @@ internal fun LargeScreenVideoLayout(
                 Row(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
-                            .width(metrics.sidePaneWidthDp.dp)
+                            .width((windowWidthDp - metrics.playerWidthDp - metrics.sidePaneWidthDp).dp)
                             .fillMaxHeight()
-                            .background(sidePaneSurfaceColor)
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider)
                             .statusBarsPadding(),
                     ) {
                         intro(Modifier.fillMaxSize())
@@ -511,6 +527,7 @@ internal fun LargeScreenVideoLayout(
                         Modifier
                             .width(metrics.playerWidthDp.dp)
                             .height(metrics.playerHeightDp.dp)
+                            .zIndex(1f)
                             .then(playerBackdropModifier),
                     )
                     AppVerticalDivider(
@@ -523,7 +540,7 @@ internal fun LargeScreenVideoLayout(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
                             .fillMaxHeight()
-                            .background(sidePaneSurfaceColor),
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
                         side(false)
                     }
@@ -534,7 +551,8 @@ internal fun LargeScreenVideoLayout(
                     Box(
                         modifier = Modifier
                             .width(metrics.playerWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .zIndex(1f),
                     ) {
                         player(
                             Modifier
@@ -552,13 +570,15 @@ internal fun LargeScreenVideoLayout(
                             ) {
                                 // Row 嵌套作用域内必须显式限定顶层重载，避免误解析到 RowScope 扩展版本。
                                 androidx.compose.animation.AnimatedVisibility(
-                                    visible = !liquidGlassEnabled || stageBackdropOutlet.visible,
+                                    visible = !playerGlassEnabled || stageBackdropOutlet.visible,
                                     enter = fadeIn(animationSpec = tween(PLAYER_GLASS_VISIBILITY_DURATION_MS)),
                                     exit = fadeOut(animationSpec = tween(PLAYER_GLASS_VISIBILITY_DURATION_MS)),
-                                    modifier = Modifier.align(Alignment.CenterEnd),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .videoDetailTransitionChrome(transitionChromeAlphaProvider),
                                 ) {
                                     PlayerControlsBackdropHost(
-                                        enabled = true,
+                                        enabled = playerGlassEnabled,
                                         modifier = Modifier.padding(end = 8.dp),
                                     ) {
                                         PortraitEngagementRail(
@@ -608,11 +628,24 @@ internal fun LargeScreenVideoLayout(
                         color = splitDividerColor,
                         thickness = 0.5.dp,
                     )
+                    val theaterFoldableAdaptiveInfo = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
+                    val theaterHingeOrientation = theaterFoldableAdaptiveInfo.foldingFeature.hingeOrientation
+                    val theaterDarkTheme = com.android.purebilibili.core.ui.components.LocalContentImageDarkTheme.current
+                    val theaterLiquidGlass = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
                     Box(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
                             .fillMaxHeight()
-                            .background(sidePaneSurfaceColor),
+                            .foldableHingePaneParallax(
+                                side = FoldableHingePaneSide.End,
+                                hingeOrientation = theaterHingeOrientation,
+                            )
+                            .foldablePaneFallbackFrostedEffect(
+                                adaptiveInfo = theaterFoldableAdaptiveInfo,
+                                isDarkTheme = theaterDarkTheme,
+                                liquidGlassEnabled = theaterLiquidGlass,
+                            )
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
                         side(true)
                     }
@@ -624,6 +657,7 @@ internal fun LargeScreenVideoLayout(
                         Modifier
                             .fillMaxWidth()
                             .height(metrics.playerHeightDp.dp)
+                            .zIndex(1f)
                             .then(playerBackdropModifier),
                     )
                     AppHorizontalDivider(
@@ -633,6 +667,10 @@ internal fun LargeScreenVideoLayout(
                         color = splitDividerColor,
                         thickness = 0.5.dp,
                     )
+                    val foldableAdaptiveInfo = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
+                    val foldableHingeOrientation = foldableAdaptiveInfo.foldingFeature.hingeOrientation
+                    val foldableDarkTheme = com.android.purebilibili.core.ui.components.LocalContentImageDarkTheme.current
+                    val foldableLiquidGlass = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -640,8 +678,17 @@ internal fun LargeScreenVideoLayout(
                     ) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                                .weight(windowWidthDp - metrics.sidePaneWidthDp)
+                                .fillMaxHeight()
+                                .foldableHingePaneParallax(
+                                    side = FoldableHingePaneSide.Start,
+                                    hingeOrientation = foldableHingeOrientation,
+                                )
+                                .foldablePaneFallbackFrostedEffect(
+                                    adaptiveInfo = foldableAdaptiveInfo,
+                                    isDarkTheme = foldableDarkTheme,
+                                    liquidGlassEnabled = foldableLiquidGlass,
+                                ),
                         ) {
                             intro(Modifier.fillMaxSize())
                         }
@@ -653,9 +700,18 @@ internal fun LargeScreenVideoLayout(
                         )
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(metrics.sidePaneWidthDp)
                                 .fillMaxHeight()
-                                .background(sidePaneSurfaceColor),
+                                .foldableHingePaneParallax(
+                                    side = FoldableHingePaneSide.End,
+                                    hingeOrientation = foldableHingeOrientation,
+                                )
+                                .foldablePaneFallbackFrostedEffect(
+                                    adaptiveInfo = foldableAdaptiveInfo,
+                                    isDarkTheme = foldableDarkTheme,
+                                    liquidGlassEnabled = foldableLiquidGlass,
+                                )
+                                .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                         ) {
                             side(false)
                         }
@@ -663,17 +719,23 @@ internal fun LargeScreenVideoLayout(
                 }
             }
             LargeScreenVideoLayoutMode.Landscape -> {
+                val foldableAdaptiveInfo = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
+                val foldableHingeOrientation = foldableAdaptiveInfo.foldingFeature.hingeOrientation
+                val foldableDarkTheme = com.android.purebilibili.core.ui.components.LocalContentImageDarkTheme.current
+                val foldableLiquidGlass = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(
                         modifier = Modifier
                             .width(metrics.playerWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .zIndex(1f),
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             player(
                                 Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(LARGE_SCREEN_VIDEO_ASPECT_16_9)
+                                    .zIndex(1f)
                                     .then(playerBackdropModifier),
                             )
                             if (metrics.introBelowPlayer) {
@@ -695,7 +757,16 @@ internal fun LargeScreenVideoLayout(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
                             .fillMaxHeight()
-                            .background(sidePaneSurfaceColor),
+                            .foldableHingePaneParallax(
+                                side = FoldableHingePaneSide.End,
+                                hingeOrientation = foldableHingeOrientation,
+                            )
+                            .foldablePaneFallbackFrostedEffect(
+                                adaptiveInfo = foldableAdaptiveInfo,
+                                isDarkTheme = foldableDarkTheme,
+                                liquidGlassEnabled = foldableLiquidGlass,
+                            )
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
                         side(!metrics.introBelowPlayer)
                     }
@@ -708,13 +779,14 @@ internal fun LargeScreenVideoLayout(
                         Modifier
                             .fillMaxWidth()
                             .height(metrics.playerHeightDp.dp)
+                            .zIndex(1f)
                             .then(playerBackdropModifier),
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .background(sidePaneSurfaceColor),
+                            .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
                         side(true)
                     }
@@ -733,6 +805,7 @@ private fun LargeScreenPlayerHost(
     commentStateHandle: androidx.compose.runtime.State<com.android.purebilibili.feature.video.viewmodel.CommentUiState>,
     modifier: Modifier,
     playerContent: (@Composable (Modifier) -> Unit)? = null,
+    allowCoverSharedBounds: Boolean = true,
     playerState: VideoPlayerState,
     uiState: VideoPlaybackUiState,
     engagementState: VideoEngagementUiState,
@@ -789,6 +862,7 @@ private fun LargeScreenPlayerHost(
         )
     }
     val playerContainerModifier = if (
+        allowCoverSharedBounds &&
         transitionEnabled &&
         sharedTransitionScope != null &&
         animatedVisibilityScope != null &&
@@ -871,6 +945,7 @@ private fun LargeScreenPlayerHost(
                 actions = VideoPlayerSectionActions(
                     resolveNextWatch = playbackActions.resolveNextWatch,
                     playNextWatch = playbackActions.playNextWatch,
+                    playbackEnds = playbackActions.playbackEnds,
                     onSavePostcardToNote = playbackActions.openVideoNoteWithPostcard,
                     onToggleFullscreen = onToggleFullscreen,
                     onQualityChange = playbackActions.changeQuality,

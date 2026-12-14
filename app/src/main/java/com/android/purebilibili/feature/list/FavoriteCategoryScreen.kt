@@ -38,7 +38,6 @@ import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +45,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -69,7 +69,6 @@ import com.android.purebilibili.core.ui.components.AppDropdownMenuItem
 import com.android.purebilibili.core.ui.components.AppGlassMenuAnchor
 import com.android.purebilibili.core.ui.components.AppSnackbarHost
 import com.android.purebilibili.core.ui.rememberAppMoreIcon
-import com.android.purebilibili.core.util.animateScrollToTop
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
@@ -99,6 +98,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @androidx.compose.runtime.Immutable
 data class FavoriteCategoryUiState(
@@ -230,10 +232,10 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
 
     fun remove(item: FavoriteCategoryItem) {
         if (_uiState.value.isPgc) {
-            val shortLabel = if (item.section == FavoriteSection.CINEMA) "追剧" else "追番"
+            val shortLabel = if (item.section == FavoriteSection.CINEMA) localizedString(R.string.w13_follow_show, "追剧") else localizedString(R.string.w13_follow_anime, "追番")
             updatePgc(
                 ids = setOf(item.id),
-                successMessage = "已取消$shortLabel",
+                successMessage = if (item.section == FavoriteSection.CINEMA) localizedString(R.string.w13_unfollowed_show, "已取消追剧") else localizedString(R.string.w13_unfollowed_anime, "已取消追番"),
                 request = { BangumiRepository.unfollowBangumi(item.id) },
             )
             return
@@ -248,7 +250,7 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
             if (result.isSuccess) {
                 _uiState.update { it.copy(items = it.items.filterNot { candidate -> candidate.id == item.id }.toImmutableList()) }
             } else {
-                _uiState.update { it.copy(error = result.exceptionOrNull()?.message ?: "移除失败") }
+                _uiState.update { it.copy(error = result.exceptionOrNull()?.message ?: localizedString(R.string.w13_remove_failed, "移除失败")) }
             }
         }
     }
@@ -279,7 +281,7 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
                     )
                 }
             } else {
-                _uiState.update { it.copy(error = "部分内容移除失败：${selected.size - failures}/${selected.size}") }
+                _uiState.update { it.copy(error = localizedString(R.string.w13_partial_remove_failed_fmt, "部分内容移除失败：${selected.size - failures}/${selected.size}", selected.size - failures, selected.size)) }
             }
         }
     }
@@ -287,14 +289,14 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
     fun updateSelectedPgcStatus(status: FavoritePgcStatus) {
         val state = _uiState.value
         if (status == state.pgcStatus) return
-        updatePgc(state.selectedIds, "已标记为${status.label}", targetStatus = status) {
+        updatePgc(state.selectedIds, localizedString(R.string.w13_marked_as_fmt, "已标记为${status.label}", localizedPgcStatus(status)), targetStatus = status) {
             BangumiRepository.updateBangumiFollowStatuses(state.selectedIds, status.value)
         }
     }
 
     fun updatePgcStatus(item: FavoriteCategoryItem, status: FavoritePgcStatus) {
         if (status == _uiState.value.pgcStatus) return
-        updatePgc(setOf(item.id), "已标记为${status.label}", targetStatus = status) {
+        updatePgc(setOf(item.id), localizedString(R.string.w13_marked_as_fmt, "已标记为${status.label}", localizedPgcStatus(status)), targetStatus = status) {
             BangumiRepository.updateBangumiFollowStatus(item.id, status.value)
         }
     }
@@ -355,7 +357,7 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
                 onFailure = {
                     if (it is CancellationException) throw it
                     _uiState.update { current -> current.copy(isUpdatingPgc = false) }
-                    _messages.emit(it.message ?: "更新状态失败")
+                    _messages.emit(it.message ?: localizedString(R.string.w13_update_status_failed, "更新状态失败"))
                 },
             )
         }
@@ -424,11 +426,11 @@ class FavoriteCategoryViewModel(application: Application) : AndroidViewModel(app
                             isLoading = false,
                             isLoadingMore = false,
                             isRefreshing = false,
-                            error = if (refresh && it.items.isNotEmpty()) null else error.message ?: "加载失败",
+                            error = if (refresh && it.items.isNotEmpty()) null else error.message ?: localizedString(R.string.w13_load_failed, "加载失败"),
                         )
                     }
                     if (refresh && _uiState.value.items.isNotEmpty()) {
-                        _messages.emit(error.message ?: "刷新失败")
+                        _messages.emit(error.message ?: localizedString(R.string.w13_refresh_failed, "刷新失败"))
                     }
                 },
             )
@@ -517,7 +519,6 @@ internal fun rememberFavoritePgcGridState(
 
 @Composable
 internal fun FavoriteCategoryRoute(
-    section: FavoriteSection,
     state: FavoriteCategoryUiState,
     viewModel: FavoriteCategoryViewModel,
     pageActive: Boolean,
@@ -532,29 +533,26 @@ internal fun FavoriteCategoryRoute(
         com.android.purebilibili.core.ui.rememberCompatibleStaggeredGridState(),
 ) {
     val snackbarHostState = remember(viewModel) { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(viewModel, section) { viewModel.selectSection(section) }
-    LaunchedEffect(viewModel, pageActive) {
-        if (pageActive) viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
-    }
-    val contentState = if (state.section == section) state else {
-        FavoriteCategoryUiState(section = section, isLoading = true)
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
+    LaunchedEffect(viewModel, state.section) { viewModel.selectSection(state.section) }
+    LaunchedEffect(viewModel, pageActive, bulletinController) {
+        if (pageActive) {
+            viewModel.messages.collect { message ->
+                if (bulletinController != null) {
+                    bulletinController.show(message = message)
+                } else {
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        }
     }
     FavoriteCategoryContent(
-        state = contentState,
+        state = state,
         snackbarHostState = snackbarHostState,
         pageActive = pageActive,
         query = query,
         contentPadding = contentPadding,
         gridState = gridState,
-        onPgcStatusSelected = { status ->
-            if (status != contentState.pgcStatus) {
-                viewModel.selectPgcStatus(status)
-            } else if (contentState.items.isNotEmpty()) {
-                scope.launch { gridState.animateScrollToTop() }
-            }
-        },
-        onPublishedNotesSelected = viewModel::selectPublishedNotes,
         onRetry = viewModel::retry,
         onRefreshPgc = viewModel::refreshPgc,
         onLoadMore = viewModel::loadMore,
@@ -581,8 +579,6 @@ private fun FavoriteCategoryContent(
     query: String,
     contentPadding: androidx.compose.foundation.layout.PaddingValues,
     gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
-    onPgcStatusSelected: (FavoritePgcStatus) -> Unit,
-    onPublishedNotesSelected: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onRefreshPgc: () -> Unit,
     onLoadMore: () -> Unit,
@@ -609,18 +605,13 @@ private fun FavoriteCategoryContent(
             }.toImmutableList()
         }
     }
-    val pgcLabels = remember { FavoritePgcStatus.entries.map { it.label } }
-    val noteLabels = remember { listOf("未发布笔记", "公开笔记") }
     val headerInset = contentPadding.calculateTopPadding()
-    val hasFilterRow = state.isPgc || state.section == FavoriteSection.NOTE
-    val stickyChromeReserve = headerInset +
-        (if (hasFilterRow) 48.dp else AppSpacingTokens.None)
     Box(modifier = Modifier.fillMaxSize()) {
         AdaptivePullToRefreshBox(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefreshPgc,
             enabled = pageActive && state.isPgc && !state.isUpdatingPgc,
-            indicatorTopInset = stickyChromeReserve,
+            indicatorTopInset = headerInset,
             modifier = Modifier.fillMaxSize(),
         ) {
             when {
@@ -628,7 +619,7 @@ private fun FavoriteCategoryContent(
                     Modifier.fillMaxSize().padding(top = headerInset),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppText("正在加载…", color = AppContentColors.secondaryText())
+                    AppText(stringResource(R.string.w13_loading), color = AppContentColors.secondaryText())
                 }
                 state.error != null && state.items.isEmpty() -> Column(
                     Modifier.fillMaxSize().padding(top = headerInset),
@@ -636,14 +627,14 @@ private fun FavoriteCategoryContent(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     AppText(state.error, color = AppContentColors.error())
-                    AppButton(onClick = onRetry) { AppText("重试") }
+                    AppButton(onClick = onRetry) { AppText(stringResource(R.string.w13_retry)) }
                 }
                 visibleItems.isEmpty() -> Box(
                     Modifier.fillMaxSize().padding(top = headerInset),
                     contentAlignment = Alignment.Center,
                 ) {
                     AppText(
-                        if (query.isBlank()) "暂无${state.section.label}收藏" else "未找到相关内容",
+                        if (query.isBlank()) stringResource(R.string.w13_no_section_fav_fmt, localizedFavoriteSectionLabel(state.section)) else stringResource(R.string.w13_no_matching_content),
                         color = AppContentColors.secondaryText(),
                     )
                 }
@@ -651,7 +642,7 @@ private fun FavoriteCategoryContent(
                     state = state,
                     items = visibleItems,
                     gridState = gridState,
-                    topPadding = stickyChromeReserve,
+                    topPadding = headerInset,
                     bottomPadding = contentPadding.calculateBottomPadding() +
                         if (state.isSelecting) 80.dp else 0.dp,
                     pageActive = pageActive,
@@ -664,26 +655,6 @@ private fun FavoriteCategoryContent(
                     onTopicClick = onTopicClick,
                     onWebClick = onWebClick,
                     onCheeseClick = onCheeseClick,
-                )
-            }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = headerInset),
-        ) {
-            if (state.isPgc) {
-                FavoriteCategoryFilterRow(
-                    labels = pgcLabels,
-                    selectedIndex = FavoritePgcStatus.entries.indexOf(state.pgcStatus),
-                    enabled = !state.isUpdatingPgc,
-                    onSelected = { FavoritePgcStatus.entries.getOrNull(it)?.let(onPgcStatusSelected) },
-                )
-            } else if (state.section == FavoriteSection.NOTE) {
-                FavoriteCategoryFilterRow(
-                    labels = noteLabels,
-                    selectedIndex = if (state.publishedNotes) 1 else 0,
-                    onSelected = { onPublishedNotesSelected(it == 1) },
                 )
             }
         }
@@ -702,29 +673,64 @@ private fun FavoriteCategoryContent(
                         onClick = { onToggleAllPgcSelection(visibleIds) },
                         enabled = !state.isUpdatingPgc && visibleIds.isNotEmpty(),
                     ) {
-                        AppText(if (allSelected) "取消全选" else "全选")
+                        AppText(stringResource(if (allSelected) R.string.w13_deselect_all else R.string.w13_select_all))
                     }
                     otherPgcStatuses.forEach { status ->
                         AppTextButton(
                             onClick = { onUpdateSelectedPgcStatus(status) },
                             enabled = !state.isUpdatingPgc && state.selectedIds.isNotEmpty(),
                         ) {
-                            AppText("标记为${status.label}")
+                            AppText(stringResource(R.string.w13_mark_as_fmt, stringResource(pgcStatusRes(status))))
                         }
                     }
                 } else {
                     AppTextButton(onClick = onRemoveSelected) {
-                        AppText("删除(${state.selectedIds.size})")
+                        AppText(stringResource(R.string.w13_delete_count_fmt, state.selectedIds.size))
                     }
                 }
-                AppTextButton(onClick = onClearSelection, enabled = !state.isUpdatingPgc) { AppText("取消选择") }
+                AppTextButton(onClick = onClearSelection, enabled = !state.isUpdatingPgc) { AppText(stringResource(R.string.w13_cancel_selection)) }
             }
         }
-        AppSnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(
-                bottom = contentPadding.calculateBottomPadding() + if (state.isSelecting) 80.dp else 0.dp,
-            ),
+        if (com.android.purebilibili.core.ui.components.LocalAppBulletinController.current == null) {
+            AppSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(
+                    bottom = contentPadding.calculateBottomPadding() + if (state.isSelecting) 80.dp else 0.dp,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun FavoriteCategoryHeaderFilters(
+    state: FavoriteCategoryUiState,
+    onPgcStatusSelected: (FavoritePgcStatus) -> Unit,
+    onPublishedNotesSelected: (Boolean) -> Unit,
+    height: Dp,
+    labelFontSize: TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    if (state.isPgc) {
+        val labels = FavoritePgcStatus.entries.map { stringResource(pgcStatusRes(it)) }
+        FavoriteCategoryFilterRow(
+            labels = labels,
+            selectedIndex = FavoritePgcStatus.entries.indexOf(state.pgcStatus),
+            enabled = !state.isUpdatingPgc,
+            onSelected = { onPgcStatusSelected(FavoritePgcStatus.entries[it]) },
+            modifier = modifier,
+            height = height,
+            labelFontSize = labelFontSize,
+        )
+    } else if (state.section == FavoriteSection.NOTE) {
+        val labels = listOf(stringResource(R.string.w13_notes_unpublished), stringResource(R.string.w13_notes_public))
+        FavoriteCategoryFilterRow(
+            labels = labels,
+            selectedIndex = if (state.publishedNotes) 1 else 0,
+            onSelected = { onPublishedNotesSelected(it == 1) },
+            modifier = modifier,
+            height = height,
+            labelFontSize = labelFontSize,
         )
     }
 }
@@ -734,6 +740,9 @@ private fun FavoriteCategoryFilterRow(
     labels: List<String>,
     selectedIndex: Int,
     onSelected: (Int) -> Unit,
+    modifier: Modifier,
+    height: Dp,
+    labelFontSize: TextUnit,
     enabled: Boolean = true,
 ) {
     val options = remember(labels) {
@@ -759,12 +768,14 @@ private fun FavoriteCategoryFilterRow(
         options = options,
         selectedValue = selectedIndex.coerceIn(0, labels.lastIndex.coerceAtLeast(0)),
         onSelectionChange = onSelected,
+        height = height,
+        labelFontSize = labelFontSize,
         enabled = enabled,
         scrollable = isScrollable,
         minTabWidth = minTabWidth,
         dragSelectionEnabled = labels.size > 1,
         tapPressRefractionEnabled = true,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding)
             .then(
@@ -791,7 +802,6 @@ private fun FavoriteCategoryGrid(
     onWebClick: (String, String) -> Unit,
     onCheeseClick: ((Long) -> Unit)? = null,
 ) {
-    val itemKeys = remember(items) { items.map { "${it.section}_${it.id}" } }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val columns = resolveFavoriteCategoryColumnCount(state.section, maxWidth.value)
         val alignRows = columns > 1 && !com.android.purebilibili.core.ui.LocalFullVideoCardContentVisible.current
@@ -807,6 +817,10 @@ private fun FavoriteCategoryGrid(
             horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Medium),
             verticalItemSpacing = AppSpacingTokens.Medium,
         ) {
+            val itemKeys = items.map { "${it.section}_${it.id}" }
+            val alignedRows = if (alignRows) {
+                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(items.size, columns)
+            } else emptyList()
             val renderCard: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                 val item = items[index]
                 if (
@@ -867,13 +881,21 @@ private fun FavoriteCategoryGrid(
                 }
             }
             if (!alignRows) {
-                itemsIndexed(items, key = { index, _ -> itemKeys[index] }) { index, _ ->
+                itemsIndexed(
+                    items,
+                    key = { index, _ -> itemKeys[index] },
+                    contentType = { _, item -> item.section },
+                ) { index, _ ->
                     renderCard(index, Modifier)
                 }
             } else {
-                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(items.size, columns)
+                alignedRows
                     .forEach { row ->
-                        item(key = "favorite_category_row_${itemKeys[row.first]}", span = androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan.FullLine) {
+                        item(
+                            key = "favorite_category_row_${itemKeys[row.first]}",
+                            contentType = "favorite_category_row",
+                            span = androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan.FullLine,
+                        ) {
                             com.android.purebilibili.feature.home.HomeAlignedVideoRow(
                                 indices = row,
                                 itemKeys = itemKeys,
@@ -892,7 +914,7 @@ private fun FavoriteCategoryGrid(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         AppText(state.error, color = AppContentColors.error())
-                        AppTextButton(onClick = onLoadMore) { AppText("重试") }
+                        AppTextButton(onClick = onLoadMore) { AppText(stringResource(R.string.w13_retry)) }
                     }
                 }
             }
@@ -954,13 +976,13 @@ private fun FavoritePgcCard(
                         AppIconButton(onClick = { expanded = true }, enabled = !updating) {
                             AppIcon(
                                 rememberAppMoreIcon(),
-                                contentDescription = if (item.section == FavoriteSection.CINEMA) "追剧状态" else "追番状态",
+                                contentDescription = stringResource(if (item.section == FavoriteSection.CINEMA) R.string.w13_follow_show_status else R.string.w13_follow_anime_status),
                             )
                         }
                         AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                             FavoritePgcStatus.entries.asReversed().forEach { status ->
                                 AppDropdownMenuItem(
-                                    text = { AppText(status.label) },
+                                    text = { AppText(stringResource(pgcStatusRes(status))) },
                                     selected = status == selectedStatus,
                                     enabled = status != selectedStatus,
                                     onClick = {
@@ -970,7 +992,7 @@ private fun FavoritePgcCard(
                                 )
                             }
                             AppDropdownMenuItem(
-                                text = { AppText(if (item.section == FavoriteSection.CINEMA) "取消追剧" else "取消追番") },
+                                text = { AppText(stringResource(if (item.section == FavoriteSection.CINEMA) R.string.w13_unfollow_show else R.string.w13_unfollow_anime)) },
                                 onClick = {
                                     expanded = false
                                     onRemove()
@@ -1022,6 +1044,7 @@ private fun FavoriteGenericCategoryCard(
     } else null
     PersonalMediaCardFrame(
         modifier = modifier.then(container?.modifier ?: Modifier),
+        coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
         horizontalCoverMaxWidthDp = com.android.purebilibili.feature.home.components.cards.WIDE_LIST_COVER_MAX_WIDTH_DP,
         selected = selected,
         headlineContent = {
@@ -1051,14 +1074,16 @@ private fun FavoriteGenericCategoryCard(
                 dimInDarkTheme = true,
                 model = FormatUtils.fixImageUrl(item.cover),
                 contentDescription = item.title,
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(
+                    com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                ),
                 modifier = Modifier.fillMaxSize(),
             )
         },
         trailingContent = if (batchMode) null else {
             {
                 AppIconButton(onClick = onRemove) {
-                    AppIcon(Icons.Rounded.Close, contentDescription = "移除收藏")
+                    AppIcon(Icons.Rounded.Close, contentDescription = stringResource(R.string.w13_remove_favorite_cd))
                 }
             }
         },
@@ -1066,3 +1091,12 @@ private fun FavoriteGenericCategoryCard(
         onLongClick = onLongClick,
     )
 }
+
+private fun pgcStatusRes(status: FavoritePgcStatus): Int = when (status) {
+    FavoritePgcStatus.WANT -> com.android.purebilibili.R.string.w12_pgm_status_want
+    FavoritePgcStatus.WATCHING -> com.android.purebilibili.R.string.w12_pgm_status_watching
+    FavoritePgcStatus.WATCHED -> com.android.purebilibili.R.string.w12_pgm_status_watched
+}
+
+private fun localizedPgcStatus(status: FavoritePgcStatus): String =
+    localizedString(pgcStatusRes(status), status.label)

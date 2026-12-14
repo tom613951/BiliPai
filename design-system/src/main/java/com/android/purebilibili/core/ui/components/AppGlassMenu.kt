@@ -67,9 +67,17 @@ class AppGlassMenuRequest(
     val interactiveContent: Boolean = false,
     val darkTheme: Boolean? = null,
     val showScrollbar: Boolean = false,
+    /** 让正文占满弹窗宽度（列表/表单类内容需要分隔线通到边缘）。 */
+    val fillContentWidth: Boolean = false,
+    /** 非滚动条模式下是否在右边缘绘制轻量滚动提示。 */
+    val showScrollHint: Boolean = true,
     val fitWholeItems: Boolean = false,
     val useAvailableHeight: Boolean = false,
     val allowUserDismiss: () -> Boolean = { true },
+    val canNavigateBack: () -> Boolean = { false },
+    val onNavigateBack: () -> Unit = {},
+    val longPressDragSelection: Boolean = false,
+    val requestKeyboardFocus: Boolean = true,
 )
 
 class AppGlassMenuScope(
@@ -121,9 +129,15 @@ fun AppGlassMenu(
     onSourceVisibilityChange: (Boolean) -> Unit = {},
     interactiveContent: Boolean = false,
     showScrollbar: Boolean = false,
+    fillContentWidth: Boolean = false,
+    showScrollHint: Boolean = true,
     fitWholeItems: Boolean = false,
     useAvailableHeight: Boolean = false,
     allowUserDismiss: () -> Boolean = { true },
+    canNavigateBack: () -> Boolean = { false },
+    onNavigateBack: () -> Unit = {},
+    longPressDragSelection: Boolean = false,
+    requestKeyboardFocus: Boolean = true,
     content: @Composable () -> Unit,
 ): Boolean {
     val presenter = LocalAppGlassMenuPresenter.current
@@ -138,11 +152,21 @@ fun AppGlassMenu(
     var measuredAnchor by remember { mutableStateOf<Rect?>(null) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val retainedAnchor = remember { arrayOfNulls<Rect>(1) }
+    // 线锚点（零高度或零宽度）是合法输入：搜索联想框只声明输入框下沿那条水平线，
+    // 底栏联想只声明胶囊上方那条水平线，宿主全靠 anchor.top / anchor.right 定位。
+    // 只有宽高同时为零的未测量占位矩形才代表「没有锚点」，不能用 Rect.isEmpty 判定。
     val resolvedAnchor = if (expanded) {
-        (anchorBounds ?: activeSource?.bounds ?: measuredAnchor)?.translate(
-            with(density) { Offset(offset.x.toPx(), offset.y.toPx()) },
-        )
+        (anchorBounds ?: activeSource?.bounds ?: measuredAnchor)
+            ?.takeIf { isUsableAppGlassMenuAnchor(it.left, it.top, it.right, it.bottom) }
+            ?.translate(with(density) { Offset(offset.x.toPx(), offset.y.toPx()) })
+            ?: retainedAnchor[0]
     } else retainedAnchor[0]
+    // 与下方 LaunchedEffect 的展示条件保持一致：宿主只在拿到锚点（或非锚点布局）时才会 show。
+    // 只有「显式锚点已给、却不可用、也没有来源可补」这一种情况才报告未接管；
+    // 锚点/来源下一帧才测量出来的调用点仍按接管处理，避免首帧闪回调用点的原生外观。
+    val willPresent = resolvedAnchor != null ||
+        placement != AppGlassMenuPlacement.ANCHOR_END ||
+        anchorBounds == null || source?.enabled == true
     SideEffect {
         if (expanded) retainedAnchor[0] = resolvedAnchor
         // 下次打开重新测量，避免列表已经滚动后先使用上次的坐标。
@@ -153,6 +177,8 @@ fun AppGlassMenu(
     val scope = rememberCoroutineScope()
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     val latestAllowUserDismiss by rememberUpdatedState(allowUserDismiss)
+    val latestCanNavigateBack by rememberUpdatedState(canNavigateBack)
+    val latestOnNavigateBack by rememberUpdatedState(onNavigateBack)
     val latestContent by rememberUpdatedState(content)
     val popupConfig by rememberUpdatedState(com.android.purebilibili.core.ui.LocalAppThemeConfig.current)
     val locals = currentCompositionLocalContext
@@ -160,12 +186,12 @@ fun AppGlassMenu(
     // 显式锚点和真实触发源无需布局占位，避免横向 dock 为零尺寸节点再分配间距。
     // 关闭时不挂坐标观察器，避免列表里的每个菜单随滚动写回布局状态。
     // 展开后先测量锚点，下一帧再由下方 effect 交给弹窗宿主。
-    if (expanded && anchorBounds == null && activeSource == null && placement == AppGlassMenuPlacement.ANCHOR_END) {
+    if (expanded && anchorBounds == null && source?.enabled != true && placement == AppGlassMenuPlacement.ANCHOR_END) {
         Box(Modifier.onGloballyPositioned {
             measuredAnchor = it.parentLayoutCoordinates?.boundsInWindow() ?: it.boundsInWindow()
         })
     }
-    LaunchedEffect(expanded, presenter, suppliedDarkTheme, currentAnchor != null || placement != AppGlassMenuPlacement.ANCHOR_END) {
+    LaunchedEffect(expanded, presenter, suppliedDarkTheme, requestKeyboardFocus, currentAnchor != null || placement != AppGlassMenuPlacement.ANCHOR_END) {
         val requestGeneration = ++generation[0]
         if (expanded && (currentAnchor != null || placement != AppGlassMenuPlacement.ANCHOR_END)) {
             presenter.show(owner, AppGlassMenuRequest(
@@ -175,7 +201,7 @@ fun AppGlassMenu(
                 darkTheme = suppliedDarkTheme,
                 // 交互面板只响应自身滚动边界，不把触发按钮的按住拖动作为面板拉伸。
                 carriedPress = (activeSource?.press ?: carriedPress).takeUnless { interactiveContent },
-                sourceBounds = { activeSource?.bounds ?: anchorBounds },
+                sourceBounds = { activeSource?.takeIf { it.isAvailable }?.bounds ?: anchorBounds },
                 sourceAvailable = { activeSource?.isAvailable ?: (sourceLayer?.isReleased == false) },
                 sourceLayer = activeSource?.layer ?: sourceLayer,
                 onSourceVisibilityChange = { visible ->
@@ -191,9 +217,15 @@ fun AppGlassMenu(
                 },
                 interactiveContent = interactiveContent,
                 showScrollbar = showScrollbar,
+                fillContentWidth = fillContentWidth,
+                showScrollHint = showScrollHint,
                 fitWholeItems = fitWholeItems,
                 useAvailableHeight = useAvailableHeight,
                 allowUserDismiss = { latestAllowUserDismiss() },
+                canNavigateBack = { latestCanNavigateBack() },
+                onNavigateBack = { latestOnNavigateBack() },
+                longPressDragSelection = longPressDragSelection,
+                requestKeyboardFocus = requestKeyboardFocus,
                 content = { scope ->
                     CompositionLocalProvider(contentLocals) {
                         CompositionLocalProvider(
@@ -221,11 +253,18 @@ fun AppGlassMenu(
         generation[0]++
         presenter.dismiss(owner)
     } }
-    return true
+    // 返回真实接管结果：宿主拿不到锚点、也不会再补测时不会展示任何内容，
+    // 调用点必须继续走自己的原生兜底，否则就是「声称已接管、但屏幕上什么都没有」的隐形菜单。
+    // 关闭态没有可回退的外观，保持原值以维持既有的退场语义。
+    return !expanded || willPresent
 }
 
+/**
+ * 玻璃同窗菜单条目的统一按压反馈：命中项底色、滑选与点击分发都由菜单宿主管理。
+ * 非菜单宿主（例如 Dialog 内的普通列表）调用时会原样返回，不会引入额外点击行为。
+ */
 @Composable
-internal fun Modifier.glassMenuItem(
+fun Modifier.glassMenuItem(
     enabled: Boolean,
     dismissOnClick: Boolean,
     onClick: () -> Unit,

@@ -67,10 +67,14 @@ internal fun resolveStandalonePortraitPagerMotionSpec(): StandalonePortraitPager
 }
 
 internal fun shouldHidePausedInlinePlayerForComments(
+    collapseMode: PortraitPlayerCollapseMode,
     selectedTabIndex: Int,
     isPlaybackPaused: Boolean,
     isCommentThreadVisible: Boolean = false,
-): Boolean = isPlaybackPaused && (selectedTabIndex in 0..1 || isCommentThreadVisible)
+    isVerticalVideo: Boolean = true,
+): Boolean = collapseMode != PortraitPlayerCollapseMode.OFF &&
+    collapseMode.enablesVideoOrientation(isVerticalVideo) &&
+    isPlaybackPaused && (selectedTabIndex in 0..1 || isCommentThreadVisible)
 
 /** Restore the whole player before giving a downward comment drag to refresh. */
 internal fun shouldEnableCommentPullToRefresh(playerCollapseProgress: Float): Boolean =
@@ -96,7 +100,15 @@ internal fun shouldEnableInlinePortraitScrollTransform(
     isPlaybackPaused: Boolean = false,
     isCommentThreadVisible: Boolean = false,
 ): Boolean {
-    if (shouldHidePausedInlinePlayerForComments(selectedTabIndex, isPlaybackPaused, isCommentThreadVisible)) {
+    if (
+        shouldHidePausedInlinePlayerForComments(
+            collapseMode = collapseMode,
+            selectedTabIndex = selectedTabIndex,
+            isPlaybackPaused = isPlaybackPaused,
+            isCommentThreadVisible = isCommentThreadVisible,
+            isVerticalVideo = isVerticalVideo,
+        )
+    ) {
         return true
     }
     if (!collapseMode.enablesVideoOrientation(isVerticalVideo)) return false
@@ -233,22 +245,27 @@ internal fun resolveInlinePlayerCollapsedViewportHeightDp(
 } else standardCollapsedHeightDp.coerceAtLeast(0f)
 
 /**
- * Inline portrait detail player size.
- *
- * BiliPai parity for phone: expanded ≈ max(longestSide * 0.65, shortestSide),
- * so vertical videos get a tall preview without becoming full-screen cards.
- * Wide foldable portrait windows stay capped so intro/comment remain reachable.
+ * 宽屏竖屏全屏的舞台宽度。
+ * 手机与接近 9:16 的窗口保持铺满。只有窗口比铺满高度的竖屏画面至少宽 64dp 时才收成一列，
+ * 列宽等于该画面宽度，不再额外留按钮槽，也不再压到 620dp，避免画面被二次缩小。
  */
 internal fun resolvePortraitPagerStageWidthDp(
     containerWidthDp: Float,
     containerHeightDp: Float,
     isInPipMode: Boolean,
 ): Float? {
-    if (isInPipMode || containerWidthDp < 600f || containerHeightDp <= 0f) return null
-    val idealStageWidth = maxOf(containerHeightDp * 9f / 16f + 104f, 460f).coerceAtMost(620f)
-    return if (containerWidthDp - idealStageWidth >= 64f) idealStageWidth else null
+    if (isInPipMode || containerWidthDp < 600f || containerHeightDp <= containerWidthDp) return null
+    val stageWidth = containerHeightDp * 9f / 16f
+    return if (containerWidthDp - stageWidth >= 64f) stageWidth else null
 }
 
+/**
+ * Inline portrait detail player size.
+ *
+ * BiliPai parity for phone: expanded ≈ max(longestSide * 0.65, shortestSide),
+ * so vertical videos get a tall preview without becoming full-screen cards.
+ * Wide foldable portrait windows stay capped so intro/comment remain reachable.
+ */
 internal fun resolvePortraitInlinePlayerLayoutSpec(
     screenWidthDp: Float,
     screenHeightDp: Float,
@@ -257,17 +274,21 @@ internal fun resolvePortraitInlinePlayerLayoutSpec(
 ): PortraitInlinePlayerLayoutSpec {
     val width = screenWidthDp
     val standardCollapsedHeight = screenWidthDp * 9f / 16f
-    val collapsedHeight = if (
-        isFoldableCoverWindow &&
+    val isWideOrShortSingleColumnWindow = !isFoldableCoverWindow &&
         screenHeightDp > 0f &&
-        screenHeightDp < FOLDABLE_COVER_COMPACT_HEIGHT_MAX_DP
-    ) {
-        min(
+        screenWidthDp >= screenHeightDp
+    val collapsedHeight = when {
+        isFoldableCoverWindow &&
+            screenHeightDp > 0f &&
+            screenHeightDp < FOLDABLE_COVER_COMPACT_HEIGHT_MAX_DP -> min(
             standardCollapsedHeight,
             screenHeightDp * FOLDABLE_COVER_COLLAPSED_PLAYER_HEIGHT_FRACTION,
         )
-    } else {
-        standardCollapsedHeight
+        isWideOrShortSingleColumnWindow -> min(
+            standardCollapsedHeight,
+            screenHeightDp * 0.35f,
+        )
+        else -> standardCollapsedHeight
     }
     if (isCollapsed) {
         return PortraitInlinePlayerLayoutSpec(
@@ -279,11 +300,18 @@ internal fun resolvePortraitInlinePlayerLayoutSpec(
     val shortestSide = min(screenWidthDp, screenHeightDp)
     val longestSide = max(screenWidthDp, screenHeightDp)
     val isWidePortraitWindow = screenWidthDp >= 600f && screenHeightDp > screenWidthDp
-    val expandedHeight = if (isWidePortraitWindow) {
-        // 折叠屏内屏竖屏窗口不能按手机竖屏体验撑满首屏，否则详情区入口会被播放器挤出。
-        min(max(screenHeightDp * 0.52f, collapsedHeight), screenWidthDp)
-    } else {
-        max(longestSide * 0.65f, shortestSide)
+    val expandedHeight = when {
+        isWidePortraitWindow -> {
+            // 折叠屏内屏竖屏窗口不能按手机竖屏体验撑满首屏，否则详情区入口会被播放器挤出。
+            min(max(screenHeightDp * 0.52f, collapsedHeight), screenWidthDp)
+        }
+        isWideOrShortSingleColumnWindow -> {
+            // 平板关闭横屏适配或宽短窗口退回单栏时，竖屏视频同样保留下方简介与评论视口。
+            min(max(longestSide * 0.65f, shortestSide), resolvePhoneInlineMaxPlayerHeightDp(screenHeightDp))
+        }
+        else -> {
+            max(longestSide * 0.65f, shortestSide)
+        }
     }
     val coverExpandedHeightLimit = if (
         isFoldableCoverWindow &&

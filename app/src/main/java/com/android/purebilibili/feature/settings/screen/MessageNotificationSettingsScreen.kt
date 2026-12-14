@@ -1,14 +1,13 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -59,6 +58,9 @@ import com.android.purebilibili.feature.settings.ui.LocalSettingsTopContentPaddi
 import com.android.purebilibili.feature.settings.ui.SettingsPageScaffold
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 private enum class NotificationPermissionRequest {
     MASTER_ENABLE,
@@ -84,6 +86,7 @@ fun MessageNotificationSettingsScreen(
         mutableStateOf(resolveNotificationPermissionGranted(context))
     }
     var notificationsCanPost by remember(context) { mutableStateOf(false) }
+    var notificationStatusLoaded by remember(context) { mutableStateOf(false) }
     var permissionRequestAttempted by rememberSaveable {
         mutableStateOf(false)
     }
@@ -92,39 +95,27 @@ fun MessageNotificationSettingsScreen(
     }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    fun refreshNotificationStatus(): Boolean {
-        val permissionGranted = resolveNotificationPermissionGranted(context)
-        val canPost = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    suspend fun refreshNotificationStatus(): Boolean {
+        val (permissionGranted, canPost) = withContext(Dispatchers.IO) {
+            val granted = resolveNotificationPermissionGranted(context)
+            val available = try {
                 MessageNotificationNotifier.ensureChannels(context)
+                MessageNotificationNotifier.canPost(context)
+            } catch (_: SecurityException) {
+                false
             }
-            MessageNotificationNotifier.canPost(context)
-        }.getOrDefault(false)
+            granted to available
+        }
         notificationPermissionGranted = permissionGranted
         notificationsCanPost = canPost
+        notificationStatusLoaded = true
         return permissionGranted && canPost
     }
 
     fun openNotificationSettings() {
         statusMessage = if (notificationsCanPost) null else context.getString(R.string.notify_open_permission_message)
-        val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        }
-        runCatching {
-            context.startActivity(notificationIntent)
-        }.onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = android.net.Uri.parse("package:${context.packageName}")
-                    },
-                )
-            }.onFailure {
-                Toast.makeText(context, context.getString(R.string.notify_open_settings_failed), Toast.LENGTH_SHORT).show()
-            }
-        }
+        openSystemNotificationSettings(context)
     }
-
 
     suspend fun persistAndSync(save: suspend () -> Unit) {
         try {
@@ -132,11 +123,10 @@ fun MessageNotificationSettingsScreen(
             save()
             if (!MessageNotificationSync.sync(context)) {
                 statusMessage = context.getString(R.string.notify_background_fallback_status)
-                Toast.makeText(
+                AppStatusPillBus.showOrToast(
                     context,
                     context.getString(R.string.notify_background_fallback_toast),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                )
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
@@ -144,7 +134,7 @@ fun MessageNotificationSettingsScreen(
             val message = error.message?.takeIf { it.isNotBlank() }
                 ?: context.getString(R.string.notify_save_failed)
             statusMessage = message
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, message)
         }
     }
 
@@ -153,59 +143,54 @@ fun MessageNotificationSettingsScreen(
     ) { granted ->
         permissionRequestAttempted = true
         val request = pendingPermissionRequest
-        pendingPermissionRequest = null
-        val usable = refreshNotificationStatus()
-        if (request == NotificationPermissionRequest.MASTER_ENABLE) {
-            if (!granted) {
-                statusMessage = context.getString(R.string.notify_permission_denied_status)
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.notify_permission_denied),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } else if (usable) {
-                scope.launch {
+        scope.launch {
+            val usable = refreshNotificationStatus()
+            pendingPermissionRequest = null
+            if (request == NotificationPermissionRequest.MASTER_ENABLE) {
+                if (!granted) {
+                    statusMessage = context.getString(R.string.notify_permission_denied_status)
+                    AppStatusPillBus.showOrToast(
+                        context,
+                        context.getString(R.string.notify_permission_denied),
+                    )
+                } else if (usable) {
                     persistAndSync { MessageNotificationSettingsStore.setEnabled(context, true) }
-                }
-            } else {
-                statusMessage = context.getString(R.string.notify_permission_channels_off)
-                Toast.makeText(context, context.getString(R.string.notify_enable_in_settings), Toast.LENGTH_SHORT).show()
-            }
-        } else if (request == NotificationPermissionRequest.PERMISSION_ROW) {
-            if (granted && usable) {
-                scope.launch {
-                    persistAndSync {}
-                }
-            } else {
-                val message = if (!granted) {
-                    context.getString(R.string.notify_permission_not_enabled)
                 } else {
-                    context.getString(R.string.notify_permission_channels_off)
+                    statusMessage = context.getString(R.string.notify_permission_channels_off)
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.notify_enable_in_settings))
                 }
-                statusMessage = message
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            } else if (request == NotificationPermissionRequest.PERMISSION_ROW) {
+                if (granted && usable) {
+                    persistAndSync {}
+                } else {
+                    val message = if (!granted) {
+                        context.getString(R.string.notify_permission_not_enabled)
+                    } else {
+                        context.getString(R.string.notify_permission_channels_off)
+                    }
+                    statusMessage = message
+                    AppStatusPillBus.showOrToast(context, message)
+                }
             }
         }
     }
     fun requestNotificationPermission(request: NotificationPermissionRequest) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            refreshNotificationStatus()
-            return
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         pendingPermissionRequest = request
         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     LaunchedEffect(context) {
         com.android.purebilibili.core.util.AnalyticsHelper.logScreenView("MessageNotificationSettingsScreen")
-        refreshNotificationStatus()
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refreshNotificationStatus()
-                scope.launch { persistAndSync {} }
+            if (event == Lifecycle.Event.ON_RESUME && pendingPermissionRequest == null) {
+                scope.launch {
+                    refreshNotificationStatus()
+                    persistAndSync {}
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -213,12 +198,14 @@ fun MessageNotificationSettingsScreen(
     }
 
     val notificationPermissionValue = when {
+        !notificationStatusLoaded -> context.getString(R.string.w16a_processing_dots)
         !notificationPermissionGranted && permissionRequestAttempted -> context.getString(R.string.notify_permission_off_open_settings)
         !notificationPermissionGranted -> context.getString(R.string.notify_permission_off)
         !notificationsCanPost -> context.getString(R.string.notify_system_off_open_settings)
         else -> context.getString(R.string.notify_enabled)
     }
     val masterSubtitle = when {
+        !notificationStatusLoaded -> context.getString(R.string.notify_master_subtitle)
         !notificationPermissionGranted -> context.getString(R.string.notify_master_subtitle_permission)
         !notificationsCanPost -> context.getString(R.string.notify_master_subtitle_channels)
         else -> context.getString(R.string.notify_master_subtitle)
@@ -233,6 +220,7 @@ fun MessageNotificationSettingsScreen(
         externalContentHandlesTopPadding = true,
     ) {
         val scrollState = rememberScrollState()
+        StatusBarScrollableContent(scrollState)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -263,6 +251,7 @@ fun MessageNotificationSettingsScreen(
                         title = context.getString(R.string.notify_item_enabled),
                         subtitle = masterSubtitle,
                         checked = settings.enabled,
+                        enabled = notificationStatusLoaded && pendingPermissionRequest == null,
                         onCheckedChange = { enabled ->
                             if (!enabled) {
                                 scope.launch {
@@ -292,9 +281,9 @@ fun MessageNotificationSettingsScreen(
                 AppPreferenceDivider()
                 SettingsItemAnchor("notification.foreground_toast_enabled") {
                     SettingSwitchItem(
-                        icon = rememberSettingsSemanticIcon(SettingsIconRole.MESSAGE_NOTIFICATION),
+                        icon = rememberSettingsSemanticIcon(SettingsIconRole.FOREGROUND_NOTIFICATION),
                         title = com.android.purebilibili.feature.settings.settingItemTitle("notification.foreground_toast_enabled"),
-                        subtitle = "应用在前台收到新消息时弹出底部提示",
+                        subtitle = context.getString(R.string.notify_foreground_toast_summary),
                         checked = settings.foregroundToastEnabled,
                         onCheckedChange = { enabled ->
                             scope.launch {
@@ -485,7 +474,7 @@ fun MessageNotificationSettingsScreen(
                             context.getString(R.string.notify_resident_requires_desc)
                         },
                         checked = settings.residentEnabled,
-                        enabled = settings.enabled,
+                        enabled = settings.enabled || settings.residentEnabled,
                         onCheckedChange = { enabled ->
                             if (!enabled) {
                                 scope.launch {
@@ -495,17 +484,14 @@ fun MessageNotificationSettingsScreen(
                                 }
                             } else if (!settings.enabled) {
                                 statusMessage = context.getString(R.string.notify_resident_first_status)
-                                Toast.makeText(context, context.getString(R.string.notify_resident_first_status), Toast.LENGTH_SHORT).show()
+                                AppStatusPillBus.showOrToast(context, context.getString(R.string.notify_resident_first_status))
                             } else if (!notificationPermissionGranted || !notificationsCanPost) {
                                 statusMessage = context.getString(R.string.notify_permission_setup_status)
-                                Toast.makeText(
+                                AppStatusPillBus.showOrToast(
                                     context,
                                     context.getString(R.string.notify_permission_setup_status),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                                if (notificationPermissionGranted && !notificationsCanPost) {
-                                    openNotificationSettings()
-                                }
+                                )
+                                openNotificationSettings()
                             } else {
                                 scope.launch {
                                     persistAndSync {
@@ -520,7 +506,7 @@ fun MessageNotificationSettingsScreen(
 
             }
 
-            AppPreferenceSectionTitle("远程推送")
+            AppPreferenceSectionTitle(context.getString(R.string.notify_section_remote_push))
             SettingsCardGroup {
                 SettingsItemAnchor("notification.custom_push") {
                     SettingClickableItem(
@@ -528,9 +514,9 @@ fun MessageNotificationSettingsScreen(
                         title = customPushCopy.title,
                         subtitle = customPushCopy.summary,
                         value = when (customPushConfig.mode) {
-                            PushChannelMode.DISABLED -> "关闭"
+                            PushChannelMode.DISABLED -> context.getString(R.string.common_close)
                             PushChannelMode.UNIFIED_PUSH -> "UnifiedPush"
-                            PushChannelMode.FCM_RELAY -> "FCM 中转"
+                            PushChannelMode.FCM_RELAY -> context.getString(R.string.notify_remote_push_fcm_relay)
                         },
                         onClick = onCustomPushClick,
                         iconTint = AppContentColors.secondaryText(),

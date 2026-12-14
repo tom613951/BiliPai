@@ -6,7 +6,9 @@ import com.android.purebilibili.core.util.appendDistinctByKey
 import com.android.purebilibili.core.util.prependDistinctByKey
 import com.android.purebilibili.data.model.response.DynamicItem
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toPersistentMap
 import kotlin.math.max
+import com.android.purebilibili.R
 
 // 头像、名称基线及字体下行（如英文 y）都需要落在裁切边界内。
 internal const val DynamicHorizontalUserListReservedHeightDp = 96
@@ -156,18 +158,23 @@ internal const val DYNAMIC_UP_PANEL_ALL_UID = -1L
 internal fun resolveDynamicUpPanelUsers(
     users: List<SidebarUser>,
     selfUid: Long,
-    selfFace: String
+    selfFace: String,
+    hiddenUserIds: Set<Long>,
+    showHidden: Boolean,
 ): List<SidebarUser> {
     val allItem = SidebarUser(
         uid = DYNAMIC_UP_PANEL_ALL_UID,
-        name = "全部动态",
+        name = w11DynStr(R.string.w11_all_dynamics, "全部动态"),
         face = ""
     )
-    val selfItem = selfUid.takeIf { it > 0L }?.let { uid ->
+    // “我”在关注列表过滤后单独插入，仍需遵守当前账号的隐藏设置。
+    val selfHidden = selfUid in hiddenUserIds
+    val selfItem = selfUid.takeIf { it > 0L && (showHidden || !selfHidden) }?.let { uid ->
         SidebarUser(
             uid = uid,
-            name = "我",
-            face = selfFace
+            name = w11DynStr(R.string.w11_me, "我"),
+            face = selfFace,
+            isHidden = selfHidden,
         )
     }
     val rest = users.filterNot { user ->
@@ -176,12 +183,64 @@ internal fun resolveDynamicUpPanelUsers(
     return listOfNotNull(allItem, selfItem) + rest
 }
 
+internal fun sortDynamicFollowedUsers(
+    users: List<SidebarUser>,
+    pinnedUserIds: Set<Long>,
+    hiddenUserIds: Set<Long>,
+    showHidden: Boolean,
+    sortUpdateMids: Set<Long>,
+    sortMode: com.android.purebilibili.core.store.home.DynamicUpListSortMode,
+): List<SidebarUser> {
+    val comparator = when (sortMode) {
+        com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST ->
+            compareByDescending<SidebarUser> { it.isPinned }
+                .thenByDescending { it.isLive }
+                .thenByDescending { it.uid in sortUpdateMids }
+                .thenByDescending { it.lastActiveTs }
+                .thenBy { it.name }
+        com.android.purebilibili.core.store.home.DynamicUpListSortMode.RECENT_ACTIVE ->
+            compareByDescending<SidebarUser> { it.isPinned }
+                .thenByDescending { it.isLive }
+                .thenByDescending { it.lastActiveTs }
+                .thenBy { it.name }
+        com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_ONLY_PRIORITY ->
+            compareByDescending<SidebarUser> { it.isPinned }
+                .thenByDescending { it.uid in sortUpdateMids }
+                .thenByDescending { it.lastActiveTs }
+                .thenBy { it.name }
+        com.android.purebilibili.core.store.home.DynamicUpListSortMode.NAME_ASC ->
+            compareByDescending<SidebarUser> { it.isPinned }
+                .thenBy { it.name }
+    }
+    return users
+        .map { user ->
+            user.copy(
+                isPinned = pinnedUserIds.contains(user.uid),
+                isHidden = hiddenUserIds.contains(user.uid),
+            )
+        }
+        .filter { showHidden || !it.isHidden }
+        .sortedWith(comparator)
+}
+
 internal fun isDynamicUpPanelAllShortcut(uid: Long?): Boolean {
     return uid == DYNAMIC_UP_PANEL_ALL_UID
 }
 
 internal fun isDynamicUpPanelShortcut(uid: Long, selfUid: Long): Boolean {
     return uid == DYNAMIC_UP_PANEL_ALL_UID || (selfUid > 0L && uid == selfUid)
+}
+
+internal enum class DynamicUpPanelMenu(val canHide: Boolean, val canPin: Boolean) {
+    NONE(canHide = false, canPin = false),
+    HIDE_ONLY(canHide = true, canPin = false),
+    PIN_AND_HIDE(canHide = true, canPin = true),
+}
+
+internal fun resolveDynamicUpPanelMenu(uid: Long, selfUid: Long): DynamicUpPanelMenu = when {
+    isDynamicUpPanelAllShortcut(uid) -> DynamicUpPanelMenu.NONE
+    isDynamicUpPanelShortcut(uid, selfUid) -> DynamicUpPanelMenu.HIDE_ONLY
+    else -> DynamicUpPanelMenu.PIN_AND_HIDE
 }
 
 internal fun isDynamicUpPanelItemSelected(
@@ -578,6 +637,28 @@ internal fun resolveDynamicTimelinePageForLoadStart(
     }
 }
 
+/** 动态时间流单标签本地上限，防止长会话无限追加导致堆内存持续膨胀。 */
+internal const val DYNAMIC_FEED_MAX_ITEMS = 300
+
+internal fun trimInactiveDynamicTimelinePagesForBackground(state: DynamicUiState): DynamicUiState {
+    if (state.timelinePages.isEmpty()) return state
+    val activeType = state.timelineRequestType
+    var changed = false
+    val trimmed = state.timelinePages.entries.associate { (type, page) ->
+        if (type == activeType || (page.items.isEmpty() && !page.isLoading && page.error == null)) {
+            type to page
+        } else {
+            changed = true
+            type to DynamicTimelinePageState()
+        }
+    }
+    return if (changed) {
+        state.copy(timelinePages = trimmed.toPersistentMap())
+    } else {
+        state
+    }
+}
+
 internal fun resolveDynamicTimelinePageAfterSuccess(
     currentPage: DynamicTimelinePageState,
     incomingItems: List<DynamicItem>,
@@ -593,7 +674,7 @@ internal fun resolveDynamicTimelinePageAfterSuccess(
         existingItems = currentItems,
         incomingItems = incomingItems
     )
-    val mergedItems = when {
+    val rawMergedItems = when {
         canUseIncrementalRefresh -> sortDynamicTimelineItemsByPublishTime(
             prependDistinctByKey(
                 existing = currentItems,
@@ -608,6 +689,8 @@ internal fun resolveDynamicTimelinePageAfterSuccess(
             keySelector = ::dynamicFeedItemKey
         )
     }
+    val reachedCap = rawMergedItems.size > DYNAMIC_FEED_MAX_ITEMS
+    val mergedItems = if (reachedCap) rawMergedItems.take(DYNAMIC_FEED_MAX_ITEMS) else rawMergedItems
     val boundary = when {
         canUseIncrementalRefresh -> resolveIncrementalRefreshBoundary(
             existingKeys = currentItems.map(::dynamicFeedItemKey),
@@ -623,7 +706,7 @@ internal fun resolveDynamicTimelinePageAfterSuccess(
         items = mergedItems.toImmutableList(),
         isLoading = false,
         error = null,
-        hasMore = hasMore,
+        hasMore = hasMore && mergedItems.size < DYNAMIC_FEED_MAX_ITEMS,
         incrementalRefreshBoundaryKey = boundary.boundaryKey,
         incrementalPrependedCount = boundary.prependedCount,
         errorSource = DynamicFeedErrorSource.NONE,
@@ -763,4 +846,62 @@ internal fun resolveDynamicFeedStateAfterFailure(
         error = errorMessage,
         errorSource = source
     )
+}
+
+internal data class DynamicPostMark(val id: String, val pubTs: Long) {
+    fun isNewerThan(other: DynamicPostMark): Boolean {
+        if (id == other.id) return false
+        if (pubTs > 0 && other.pubTs > 0 && pubTs != other.pubTs) return pubTs > other.pubTs
+        // 同秒发布或缺少时间时只比较可排序的数字 ID，不能把不同的 ID 一律当成更新。
+        val currentId = id.toULongOrNull() ?: return false
+        val previousId = other.id.toULongOrNull() ?: return false
+        return currentId > previousId
+    }
+}
+
+// 作者页可能先返回置顶旧帖，各分类也可能只包含该作者较早的动态。
+internal fun DynamicUiState.latestDynamicPosts(mids: Set<Long>): Map<Long, DynamicPostMark> {
+    if (mids.isEmpty()) return emptyMap()
+    val latest = mutableMapOf<Long, DynamicPostMark>()
+    fun collect(posts: List<DynamicItem>) {
+        for (item in posts) {
+            val author = item.modules.module_author ?: continue
+            if (author.mid !in mids || item.id_str.isBlank()) continue
+            val candidate = DynamicPostMark(item.id_str, author.pub_ts)
+            val previous = latest[author.mid]
+            if (previous == null || candidate.isNewerThan(previous)) {
+                latest[author.mid] = candidate
+            }
+        }
+    }
+    collect(userItems)
+    collect(items)
+    for ((type, page) in timelinePages) {
+        if (type != timelineRequestType && !page.isCachePlaceholder) collect(page.items)
+    }
+    return latest
+}
+
+internal fun reconcileDynamicUplistUpdateMids(
+    serverUpdates: Map<Long, Boolean>,
+    dismissedMids: Set<Long>,
+    seenPosts: Map<Long, DynamicPostMark> = emptyMap(),
+    latestPosts: Map<Long, DynamicPostMark> = emptyMap(),
+    selectedUserId: Long? = null,
+): Pair<Set<Long>, Set<Long>> {
+    // 最近更新列表可能只返回部分作者。缺席不等于服务端已明确清零。
+    val retained = dismissedMids.filterTo(mutableSetOf()) { serverUpdates[it] != false }
+    val visible = serverUpdates.filterValues { it }.keys.toMutableSet()
+    visible.removeAll(retained)
+    for ((mid, seen) in seenPosts) {
+        val latest = latestPosts[mid] ?: continue
+        if (latest.isNewerThan(seen)) {
+            visible.add(mid)
+            retained.remove(mid)
+        } else {
+            visible.remove(mid)
+        }
+    }
+    if (selectedUserId != null) visible.remove(selectedUserId)
+    return visible to retained
 }

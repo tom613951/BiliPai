@@ -16,7 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.adaptive.AppHingePaneLayout
 import com.android.purebilibili.core.util.AppFoldPosture
@@ -42,18 +42,29 @@ internal fun LiveRoomLayout(
     val headerBackdrop = if (!isFullscreen && com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled) {
         com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(recordingBackground = Color.Black)
     } else null
+    val liveBackdrop = headerBackdrop?.takeIf { it.isReady }?.backdrop
     val roomHeader: @Composable () -> Unit = {
-        CompositionLocalProvider(LocalLiveRoomHeaderBackdrop provides headerBackdrop?.takeIf { it.isReady }?.backdrop) {
+        CompositionLocalProvider(LocalLiveRoomHeaderBackdrop provides liveBackdrop) {
             header()
         }
     }
     val adaptiveInfo = LocalAppWindowAdaptiveInfo.current
     val tabletopFullscreen = isFullscreen && adaptiveInfo.posture == AppFoldPosture.Tabletop
+    val latestPlayer = androidx.compose.runtime.rememberUpdatedState(player)
+    val movablePlayer = androidx.compose.runtime.remember {
+        androidx.compose.runtime.movableContentOf {
+            latestPlayer.value()
+        }
+    }
     Box(modifier.background(Color.Black)) {
         if (!isFullscreen) LiveRoomBackground(
             backgroundUrl,
             Modifier.fillMaxSize().then(headerBackdrop?.modifier ?: Modifier),
         )
+        CompositionLocalProvider(
+            com.android.purebilibili.core.ui.blur.LocalFloatingChromeBackdrop provides
+                (liveBackdrop ?: com.android.purebilibili.core.ui.blur.LocalFloatingChromeBackdrop.current)
+        ) {
         // 全屏悬停态（Tabletop）由播放器内部将画面收进上半屏、控制条留于下半屏，避免整屏下黑。
         if (hasObstructingHinge && !tabletopFullscreen) {
             AppHingePaneLayout(
@@ -61,7 +72,7 @@ internal fun LiveRoomLayout(
                 primaryContent = {
                     Column(Modifier.fillMaxSize().focusGroup()) {
                         if (!isFullscreen) roomHeader()
-                        Box(Modifier.weight(1f).fillMaxWidth()) { player() }
+                        Box(Modifier.weight(1f).fillMaxWidth()) { movablePlayer() }
                     }
                 },
                 secondaryContent = if (!isFullscreen) ({
@@ -89,7 +100,7 @@ internal fun LiveRoomLayout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
                     Box { if (!isFullscreen) roomHeader() }
-                    Box(Modifier.clipToBounds().focusGroup()) { player() }
+                    Box(Modifier.clipToBounds().focusGroup()) { movablePlayer() }
                     Box(Modifier.focusGroup()) { if (showInteraction) interaction(vertical, !vertical) }
                     Box { if (vertical && !isFullscreen) inputFooter() }
                     Box { superChat?.invoke() }
@@ -151,13 +162,14 @@ internal fun LiveRoomLayout(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
 private fun LiveRoomBackground(imageUrl: String, modifier: Modifier = Modifier) {
     val fallback = painterResource(R.drawable.live_room_background)
-    AsyncImage(
+    PageAwareAsyncImage(
         model = if (imageUrl.isBlank()) R.drawable.live_room_background else imageUrl,
         placeholder = fallback,
         error = fallback,

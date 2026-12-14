@@ -45,16 +45,17 @@ import com.android.purebilibili.core.ui.rememberAppLikeFilledIcon
 import com.android.purebilibili.core.ui.rememberAppLikeIcon
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
-import com.android.purebilibili.feature.dynamic.resolveDynamicActionButtonText
+import com.android.purebilibili.feature.dynamic.resolveDynamicActionButtonCountText
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import androidx.compose.ui.res.stringResource
 /**
  *  iOS 风格操作按钮 - 现代化胶囊设计
  *
  * @param icon 图标
  * @param count 数量
- * @param label 标签（点赞/评论/转发）
+ * @param label 操作名称，用于选择图标和无障碍描述
  * @param isActive 是否激活状态（如已点赞）
  * @param onClick 点击回调
  */
@@ -69,9 +70,9 @@ fun ActionButton(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val isLike = label == "点赞"
-    val isForward = label == "转发"
-    val isComment = label == "评论"
+    val isLike = label == stringResource(R.string.w11_like) || label == "点赞"
+    val isForward = label == stringResource(R.string.w11_forward) || label == "转发"
+    val isComment = label == stringResource(R.string.w11_comments) || label == "评论"
 
     // Ordinary actions remain neutral; confirmed likes use the active theme accent.
     val miuix = LocalAppUiStyle.current == AppUiStyle.MIUIX
@@ -101,14 +102,12 @@ fun ActionButton(
     val countFadeAnimationSpec = AppMotionTokens.standardSpec<Float>()
     val countSlideAnimationSpec = AppMotionTokens.standardSpec<IntOffset>()
     Box(modifier = modifier) {
-        val actionText = remember(label, count) {
-            resolveDynamicActionButtonText(
-                label = label,
-                count = count
-            )
+        val lfmtBtnCtx = androidx.compose.ui.platform.LocalContext.current
+        val actionText = remember(lfmtBtnCtx, count) {
+            resolveDynamicActionButtonCountText(count) { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtBtnCtx, it) }
         }
 
-        // Miuix 动态底栏统一使用原生 Button，保证图标、文字、触控区与桌面 PiliPlus 风格一致。
+        // Miuix 动态底栏使用原生 Button 承载图标和计数。
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             MiuixButton(
                 onClick = onClick,
@@ -123,7 +122,7 @@ fun ActionButton(
             ) {
                 AppIcon(
                     imageVector = buttonIcon,
-                    contentDescription = null,
+                    contentDescription = label,
                     modifier = Modifier.size(20.dp),
                     tint = buttonColor,
                 )

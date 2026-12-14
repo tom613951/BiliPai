@@ -21,7 +21,7 @@ internal fun reduceVideoDetailPreScroll(
     inlinePortraitScrollEnabled: Boolean,
     isPortraitFullscreen: Boolean,
     layoutAlreadyCollapsed: Boolean = false,
-    minUpdateDeltaPx: Float = 0.75f
+    minUpdateDeltaPx: Float = 0.75f,
 ): VideoDetailScrollUpdate? {
     if (!inlinePortraitScrollEnabled || isPortraitFullscreen) return null
     if (layoutAlreadyCollapsed) return null

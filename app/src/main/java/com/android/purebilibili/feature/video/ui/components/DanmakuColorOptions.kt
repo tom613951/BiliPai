@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,6 +31,8 @@ import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppFilterChip
 import com.android.purebilibili.core.ui.components.AppText
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -42,9 +45,9 @@ internal fun DanmakuCompactColorGrid(
 ) {
     val presets = danmakuSendColorOptions()
     val options = presets +
-        (if (vipColorAvailable) listOf(DanmakuSendOption(DANMAKU_SEND_VIP_GRADUAL_COLOR, "会员渐变色")) else emptyList()) +
+        (if (vipColorAvailable) listOf(DanmakuSendOption(DANMAKU_SEND_VIP_GRADUAL_COLOR, stringResource(R.string.w9v_danmaku_vip_gradual_color))) else emptyList()) +
         (if (selectedColor >= 0 && presets.none { it.value == selectedColor }) {
-            listOf(DanmakuSendOption(selectedColor, "当前自定义颜色"))
+            listOf(DanmakuSendOption(selectedColor, stringResource(R.string.w9v_danmaku_custom_color_current)))
         } else emptyList())
     FlowRow(
         modifier = modifier,
@@ -52,17 +55,13 @@ internal fun DanmakuCompactColorGrid(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { option ->
-            val shape = RoundedCornerShape(8.dp)
-            Box(
-                modifier = Modifier.size(40.dp)
-                    .border(2.dp, if (selectedColor == option.value) AppContentColors.accent() else Color.Transparent, shape)
-                    .padding(3.dp)
-                    .then(if (option.value == DANMAKU_SEND_VIP_GRADUAL_COLOR) {
-                        Modifier.background(Brush.linearGradient(listOf(Color(0xFFDD94DA), Color(0xFF72B2EA))), shape)
-                    } else Modifier.background(Color(option.value or 0xFF000000.toInt()), shape))
-                    .selectable(selectedColor == option.value, role = Role.RadioButton,
-                        onClick = { onColorSelected(option.value) })
-                    .semantics { contentDescription = option.label },
+            DanmakuColorSwatchItem(
+                colorInt = option.value,
+                label = option.label,
+                selected = selectedColor == option.value,
+                onClick = { onColorSelected(option.value) },
+                swatchSize = 40.dp,
+                isVipGradient = option.value == DANMAKU_SEND_VIP_GRADUAL_COLOR,
             )
         }
         Box(
@@ -71,7 +70,7 @@ internal fun DanmakuCompactColorGrid(
                 .selectable(false, role = Role.Button, onClick = onCustomColor),
             contentAlignment = Alignment.Center,
         ) {
-            AppIcon(Icons.Outlined.Edit, contentDescription = "自定义颜色",
+            AppIcon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.w9v_danmaku_custom_color),
                 tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
@@ -90,20 +89,64 @@ internal fun DanmakuColorOptions(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         options.forEach { option ->
-            Box(
-                Modifier.size(36.dp)
-                    .background(Color(option.value or 0xFF000000.toInt()), RoundedCornerShape(8.dp))
-                    .border(2.dp, if (selectedColor == option.value) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                    .selectable(selected = selectedColor == option.value, role = Role.RadioButton,
-                        onClick = { onColorSelected(option.value) })
-                    .semantics { contentDescription = option.label },
+            DanmakuColorSwatchItem(
+                colorInt = option.value,
+                label = option.label,
+                selected = selectedColor == option.value,
+                onClick = { onColorSelected(option.value) },
+                swatchSize = 36.dp,
+                unselectedBorderColor = MaterialTheme.colorScheme.outline,
             )
         }
         AppFilterChip(
             selected = selectedColor >= 0 && options.none { it.value == selectedColor },
             onClick = onCustomColor,
-            label = { AppText("自定义") },
+            label = { AppText(stringResource(R.string.w9v_custom)) },
         )
     }
+}
+
+@Composable
+internal fun DanmakuColorSwatchItem(
+    colorInt: Int,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    swatchSize: Dp = 36.dp,
+    cornerRadius: Dp = 8.dp,
+    unselectedBorderColor: Color = Color.Transparent,
+    isVipGradient: Boolean = false,
+) {
+    val outerShape = RoundedCornerShape(cornerRadius)
+    val innerShape = RoundedCornerShape((cornerRadius - 2.dp).coerceAtLeast(4.dp))
+    val fillModifier = if (isVipGradient) {
+        Modifier.background(Brush.linearGradient(listOf(Color(0xFFDD94DA), Color(0xFF72B2EA))), innerShape)
+    } else {
+        Modifier.background(Color(colorInt or 0xFF000000.toInt()), innerShape)
+    }
+    Box(
+        modifier = modifier
+            .size(swatchSize)
+            .border(
+                width = 2.dp,
+                color = if (selected) AppContentColors.accent() else Color.Transparent,
+                shape = outerShape,
+            )
+            .padding(3.dp)
+            .then(fillModifier)
+            .then(
+                if (!selected && unselectedBorderColor != Color.Transparent) {
+                    Modifier.border(1.dp, unselectedBorderColor, innerShape)
+                } else {
+                    Modifier
+                }
+            )
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = label },
+    )
 }

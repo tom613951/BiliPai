@@ -1,6 +1,9 @@
 // 文件路径: feature/video/ui/components/CollectionSheet.kt
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
@@ -58,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.android.purebilibili.core.ui.AppShapes
@@ -90,6 +93,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  * 合集底部弹窗：
@@ -109,6 +114,7 @@ fun CollectionSheet(
     onEpisodeClick: (UgcEpisode) -> Unit,
     inlinePanel: Boolean = false,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val selectionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.MENUS)
     val sheetMaxHeight = episodeSheetMaxHeight()
     val context = LocalContext.current
@@ -177,6 +183,7 @@ fun CollectionSheet(
         direction = resolveCollectionSortTransitionDirection(sortMode),
         enabled = sortMotionEnabled,
     )
+    val listReboundState = rememberEpisodeListReboundState()
 
     fun scrollToEpisode(index: Int) {
         if (index < 0 || sortedEpisodes.isEmpty()) return
@@ -215,7 +222,7 @@ fun CollectionSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppText(
-                    text = "合集",
+                    text = stringResource(R.string.w10v_collection),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AppContentColors.primaryText()
@@ -232,8 +239,18 @@ fun CollectionSheet(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 EpisodeListNavigationActions(
-                    onTopClick = { scrollToEpisode(0) },
-                    onBottomClick = { scrollToEpisode(sortedEpisodes.lastIndex) },
+                    onTopClick = {
+                        if (sortedEpisodes.isNotEmpty()) {
+                            scope.launch { listReboundState.scrollToTopWithRebound(listState) }
+                        }
+                    },
+                    onBottomClick = {
+                        if (sortedEpisodes.isNotEmpty()) {
+                            scope.launch {
+                                listReboundState.scrollToBottomWithRebound(listState, sortedEpisodes.lastIndex)
+                            }
+                        }
+                    },
                     onCurrentClick = { scrollToEpisode(currentIndex) },
                     hasItems = sortedEpisodes.isNotEmpty(),
                     hasCurrent = currentIndex >= 0,
@@ -248,9 +265,9 @@ fun CollectionSheet(
                         )
                     }
                 ) {
-                    Icon(
+                    AppIcon(
                         Icons.Outlined.Share,
-                        contentDescription = "分享合集",
+                        contentDescription = stringResource(R.string.w10v_share_collection),
                         tint = AppContentColors.secondaryText(),
                         modifier = Modifier.size(20.dp)
                     )
@@ -278,7 +295,7 @@ fun CollectionSheet(
                         }
                         Icon(
                             sortIcon,
-                            contentDescription = "排序：${mode.label}",
+                            contentDescription = stringResource(R.string.w10v_sort_mode_cd_fmt, mode.localizedLabel()),
                             tint = AppContentColors.secondaryText(),
                             modifier = Modifier.size(20.dp)
                         )
@@ -287,7 +304,7 @@ fun CollectionSheet(
                 AppIconButton(onClick = requestDismiss) {
                     AppIcon(
                         clearIcon,
-                        contentDescription = "关闭",
+                        contentDescription = stringResource(R.string.w10v_close),
                         tint = AppContentColors.secondaryText()
                     )
                 }
@@ -315,9 +332,9 @@ fun CollectionSheet(
                         // 首行：简介标签与正文基线对齐
                         Row {
                             AppText(
-                                text = "简介",
+                                text = stringResource(R.string.w10v_intro),
                                 tapToCopyEnabled = false,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                                 fontWeight = FontWeight.Bold,
                                 color = AppContentColors.primaryText(),
                                 modifier = Modifier.alignByBaseline()
@@ -338,9 +355,9 @@ fun CollectionSheet(
                         }
                         // 次行：N 集 · 总播放
                         AppText(
-                            text = "${ugcSeason.ep_count} 集 · 总播放 ${FormatUtils.formatStat(totalPlays)}",
+                            text = stringResource(R.string.w10v_collection_ep_plays_fmt, ugcSeason.ep_count, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, totalPlays)),
                             tapToCopyEnabled = false,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                             fontWeight = FontWeight.Bold,
                             color = AppContentColors.primaryText()
                         )
@@ -355,7 +372,7 @@ fun CollectionSheet(
                             } else {
                                 Icons.Outlined.KeyboardArrowDown
                             },
-                            contentDescription = if (introExpanded) "收起简介" else "展开简介",
+                            contentDescription = stringResource(if (introExpanded) R.string.w10v_collapse_intro else R.string.w10v_expand_intro),
                             tint = AppContentColors.secondaryText(),
                             modifier = Modifier.size(16.dp)
                         )
@@ -368,9 +385,10 @@ fun CollectionSheet(
             // （胶囊指示器/拖拽选档/按压折射），关闭时回落主题原生样式
             if (sections.size > 1) {
                 val glassTabsEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
-                val sectionOptions = remember(sections) {
+                val lfmtSheetCtx = LocalContext.current
+                val sectionOptions = remember(sections, lfmtSheetCtx) {
                     sections.mapIndexed { index, section ->
-                        AppSegmentOption(index, section.title.ifBlank { "第${index + 1}季" })
+                        AppSegmentOption(index, section.title.ifBlank { lfmtSheetCtx.getString(R.string.w10v_season_num_fmt, index + 1) })
                     }
                 }
                 AppThemeAdaptiveTabRow(
@@ -393,12 +411,15 @@ fun CollectionSheet(
             }
 
             // ── 视频列表 ──
+            StatusBarScrollableContent(listState, overlay = true)
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .then(sortListTransitionModifier),
+                    .clipToBounds()
+                    .then(sortListTransitionModifier)
+                    .then(listReboundState.modifier),
                 contentPadding = PaddingValues(top = 7.dp, bottom = 16.dp)
             ) {
                 itemsIndexed(
@@ -450,6 +471,7 @@ internal fun CollectionEpisodeRow(
     knownDetail: com.android.purebilibili.data.model.response.ViewInfo? = null,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val arc = episode.arc
     val publishTimeText = remember(episode.arc?.pubdate, episode.arc?.ctime) {
         resolveCollectionEpisodeAbsoluteTimeText(episode)
@@ -478,11 +500,16 @@ internal fun CollectionEpisodeRow(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 arc?.pic?.takeIf { it.isNotBlank() }?.let { pic ->
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
+                    val coverContext = LocalContext.current
+                    val coverRequest = remember(coverContext, pic) {
+                        ImageRequest.Builder(coverContext)
                             .data(FormatUtils.resolveVideoCoverUrl(pic, useLowQuality = false))
+                            .size(480, 300)
                             .crossfade(true)
-                            .build(),
+                            .build()
+                    }
+                    PageAwareAsyncImage(
+                        model = coverRequest,
                         contentDescription = episode.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -529,8 +556,8 @@ internal fun CollectionEpisodeRow(
                     Spacer(modifier = Modifier.height(4.dp))
                     // 复用全局统计原子（图标/字号/间距与其他卡片一致）
                     HorizontalVideoStatRow(
-                        playText = FormatUtils.formatStat(stat.view.toLong()),
-                        danmakuText = FormatUtils.formatStat(stat.danmaku.toLong())
+                        playText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.view.toLong()),
+                        danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.danmaku.toLong())
                     )
                 }
             }

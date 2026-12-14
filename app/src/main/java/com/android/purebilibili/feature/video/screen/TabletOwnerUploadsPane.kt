@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -23,8 +24,10 @@ import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.feature.space.SpaceUiState
 import com.android.purebilibili.feature.space.SpaceViewModel
+import com.android.purebilibili.R
 
 @Composable
 internal fun TabletOwnerUploadsPane(
@@ -32,6 +35,7 @@ internal fun TabletOwnerUploadsPane(
     onVideoClick: (String, android.os.Bundle?) -> Unit,
     spaceViewModel: SpaceViewModel = viewModel(key = "tablet_owner_uploads_$mid")
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val state by spaceViewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(mid) {
         if (mid > 0L) spaceViewModel.loadSpaceInfo(mid)
@@ -59,14 +63,15 @@ internal fun TabletOwnerUploadsPane(
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    coil3.compose.AsyncImage(
+                    val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                    PageAwareAsyncImage(
                         colorFilter = rememberContentImageDimFilter(),
-                        model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(video.pic),
+                        model = FormatUtils.fixImageUrl(video.pic),
                         contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
                         modifier = Modifier
                             .width(112.dp)
-                            .aspectRatio(16f / 9f)
+                            .aspectRatio(coverAspectRatio)
                             .clip(AppShapes.container(ContainerLevel.Chip))
                     )
                     Spacer(Modifier.width(10.dp))
@@ -78,7 +83,12 @@ internal fun TabletOwnerUploadsPane(
                         )
                         Spacer(Modifier.height(4.dp))
                         AppText(
-                            text = "${com.android.purebilibili.core.util.FormatUtils.formatStat(video.play.toLong())}播放 · ${video.comment}评论",
+                            text = buildString {
+                                append(lfmtContext.getString(R.string.w10v_views_stat_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.play.toLong())))
+                                video.danmaku?.let { count ->
+                                    append(lfmtContext.getString(R.string.w10v_danmaku_stat_dot_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, count.toLong())))
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = AppContentColors.secondaryText()
                         )

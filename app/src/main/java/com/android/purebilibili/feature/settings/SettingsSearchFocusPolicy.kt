@@ -49,7 +49,7 @@ data class SettingsSceneDetailFocus(
 )
 
 internal fun resolveSettingsItemScrollKey(settingId: String?): String? =
-    settingId?.let { id -> settingsItemDirectory.firstOrNull { it.settingId == id }?.sectionKey }
+    settingId?.let { id -> settingsItemById(id)?.sectionKey }
 
 internal const val HOME_LIST_CARD_ITEMS = "home_list_card_items"
 internal const val HOME_LIST_REFRESH_ITEMS = "home_list_refresh_items"
@@ -91,8 +91,10 @@ internal fun resolveSettingsSectionFocusIndex(
             "appearance.home_up_avatars_visible",
             "appearance.home_up_badges_visible" -> HOME_LIST_CARD_ITEMS
             ContentDisplaySetting.KEEP_RECOMMEND,
+            ContentDisplaySetting.HOME_BACKGROUND_AUTO_REFRESH,
             "appearance.home_refresh_count",
             "appearance.home_refresh_tip_visible",
+            "appearance.refresh_locator_button_visible",
             "appearance.refresh_locator_duration",
             "appearance.home_refresh_undo_visible",
             "appearance.show_online_count" -> HOME_LIST_REFRESH_ITEMS
@@ -191,15 +193,15 @@ internal fun resolveHomeSettingsScrollIndex(focusId: String): Int? = when (focus
 
 /** Ordered section keys shared by search positioning and the merged playback page. */
 internal val playbackSettingsSectionKeys = listOf(
-    SettingsSearchFocusIds.PLAYBACK_DECODER,
-    SettingsSearchFocusIds.PLAYBACK_SPEED,
-    SettingsSearchFocusIds.PLAYBACK_MINI_PLAYER,
-    SettingsSearchFocusIds.PLAYBACK_DEBUG,
     SettingsSearchFocusIds.PLAYBACK_NETWORK,
     SettingsSearchFocusIds.PLAYBACK_DATA_SAVER,
+    SettingsSearchFocusIds.PLAYBACK_SPEED,
     SettingsSearchFocusIds.PLAYBACK_INTERACTION,
-    SettingsSearchFocusIds.PLAYBACK_COMMENTS,
+    SettingsSearchFocusIds.PLAYBACK_MINI_PLAYER,
     SettingsSearchFocusIds.PLAYBACK_FULLSCREEN,
+    SettingsSearchFocusIds.PLAYBACK_COMMENTS,
+    SettingsSearchFocusIds.PLAYBACK_DECODER,
+    SettingsSearchFocusIds.PLAYBACK_DEBUG,
 )
 
 internal fun resolvePlaybackSettingsItemScrollIndex(

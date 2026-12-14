@@ -40,6 +40,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.outlined.TextFormat
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import androidx.compose.ui.platform.LocalContext
 
 internal data class DanmakuSendSelectionState(
     val color: Int,
@@ -146,9 +149,10 @@ internal fun DanmakuSendDialogContent(
     topReservedSpace: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
-    val colorOptions = remember { danmakuSendColorOptions() }
-    val modeOptions = remember { danmakuSendModeOptions() }
-    val fontSizeOptions = remember { danmakuSendFontSizeOptions() }
+    val lfmtSendCtx = LocalContext.current
+    val colorOptions = remember(lfmtSendCtx) { danmakuSendColorOptions(lfmtSendCtx) }
+    val modeOptions = remember(lfmtSendCtx) { danmakuSendModeOptions(lfmtSendCtx) }
+    val fontSizeOptions = remember(lfmtSendCtx) { danmakuSendFontSizeOptions(lfmtSendCtx) }
     var text by rememberSaveable { mutableStateOf(initialText) }
     var selectedColor by rememberSaveable { mutableIntStateOf(initialColor) }
     var selectedMode by rememberSaveable { mutableIntStateOf(initialMode) }
@@ -239,7 +243,7 @@ internal fun DanmakuSendDialogContent(
             ) {
                 AppIcon(
                     Icons.Outlined.TextFormat,
-                    contentDescription = "弹幕样式",
+                    contentDescription = stringResource(R.string.w9v_danmaku_style),
                     tint = if (showSettings) AppContentColors.accent() else AppContentColors.secondaryText(),
                 )
             }
@@ -278,7 +282,7 @@ internal fun DanmakuSendDialogContent(
                     decorationBox = { field ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (text.isEmpty()) AppText(
-                                "输入弹幕内容",
+                                stringResource(R.string.w9v_enter_danmaku_content),
                                 color = AppContentColors.secondaryText(),
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
@@ -291,7 +295,7 @@ internal fun DanmakuSendDialogContent(
             if (text.isNotEmpty() && !isSending) AppIconButton(
                 onClick = { text = ""; onDraftChange("", attentionCommandChecked) },
                 modifier = Modifier.size(36.dp),
-            ) { AppIcon(Icons.Outlined.Close, contentDescription = "清空") }
+            ) { AppIcon(Icons.Outlined.Close, contentDescription = stringResource(R.string.w9v_clear)) }
             AppIconButton(
                 onClick = sendMessage,
                 enabled = visible && text.isNotBlank() && !isSending,
@@ -300,7 +304,7 @@ internal fun DanmakuSendDialogContent(
                 if (isSending) AppCircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 else AppIcon(
                     Icons.Outlined.Send,
-                    contentDescription = "发送弹幕",
+                    contentDescription = stringResource(R.string.w9v_send_danmaku),
                     tint = if (text.isNotBlank()) AppContentColors.accent() else AppContentColors.secondaryText(),
                 )
             }
@@ -316,20 +320,20 @@ internal fun DanmakuSendDialogContent(
                     .testTag("danmaku_compact_style_panel"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DanmakuCompactOptionRow("弹幕字号") {
+                DanmakuCompactOptionRow(stringResource(R.string.w9v_danmaku_font_size)) {
                     fontSizeOptions.forEach { option ->
                         DanmakuCompactOption(option.label, selectedFontSize == option.value,
                             onClick = { selectedFontSize = option.value })
                     }
                 }
-                DanmakuCompactOptionRow("弹幕样式") {
+                DanmakuCompactOptionRow(stringResource(R.string.w9v_danmaku_style)) {
                     modeOptions.forEach { option ->
                         DanmakuCompactOption(option.label, selectedMode == option.value,
                             onClick = { selectedMode = option.value })
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    AppText("弹幕颜色", style = MaterialTheme.typography.bodyMedium,
+                    AppText(stringResource(R.string.w9v_danmaku_color), style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = 10.dp))
                     DanmakuCompactColorGrid(
                         selectedColor = selectedColor,
@@ -341,7 +345,7 @@ internal fun DanmakuSendDialogContent(
                 }
                 if (attentionCommandAvailable) {
                     AppTextButton(onClick = { showAdvancedOptions = !showAdvancedOptions }) {
-                        AppText(if (showAdvancedOptions) "收起发送选项" else "更多发送选项")
+                        AppText(stringResource(if (showAdvancedOptions) R.string.w9v_collapse_send_options else R.string.w9v_more_send_options))
                     }
                     if (showAdvancedOptions) Row(verticalAlignment = Alignment.CenterVertically) {
                         AppCheckbox(
@@ -351,7 +355,7 @@ internal fun DanmakuSendDialogContent(
                                 onDraftChange(text, it)
                             },
                         )
-                        AppText("内嵌关注按钮")
+                        AppText(stringResource(R.string.w9v_danmaku_follow_button))
                     }
                 }
             }
@@ -394,7 +398,7 @@ private fun RowScope.DanmakuCompactOption(label: String, selected: Boolean, onCl
 }
 
 /**
- * 自定义弹幕颜色：Miuix HSV 取色器 / Material 原生滑杆，确认时保存 RGB。
+ * 自定义弹幕颜色：Miuix HSV 取色器 / Material 原生滑杆 + #RRGGBB 输入，确认时保存 RGB。
  */
 @Composable
 internal fun DanmakuCustomColorPickerDialog(
@@ -402,34 +406,63 @@ internal fun DanmakuCustomColorPickerDialog(
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pendingColor by remember(initialColor) { mutableStateOf(Color(initialColor or 0xFF000000.toInt())) }
+    val initialOpaque = initialColor or 0xFF000000.toInt()
+    var pendingColor by remember(initialOpaque) { mutableStateOf(Color(initialOpaque)) }
+    var hexInput by remember(initialOpaque) { mutableStateOf("#%06X".format(initialOpaque and 0xFFFFFF)) }
+    val parsedColorArgb = com.android.purebilibili.core.store.AudioLyricsSettingsStore.parseHexColorArgb(hexInput)
     val pickerRgb = pendingColor.toArgb() and 0xFFFFFF
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("自定义弹幕颜色") },
+        title = { AppText(stringResource(R.string.w9v_custom_danmaku_color_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 AppColorPicker(
                     color = pendingColor,
-                    onColorChanged = { pendingColor = it },
+                    onColorChanged = { picked ->
+                        pendingColor = picked
+                        hexInput = "#%06X".format(picked.toArgb() and 0xFFFFFF)
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                AppText(
-                    text = "#%06X".format(pickerRgb),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText()
+                com.android.purebilibili.core.ui.components.AppTextField(
+                    value = hexInput,
+                    onValueChange = { raw ->
+                        hexInput = raw
+                        com.android.purebilibili.core.store.AudioLyricsSettingsStore
+                            .parseHexColorArgb(raw)
+                            ?.let { pendingColor = Color(it.toInt()) }
+                    },
+                    label = stringResource(R.string.w9v_hex_color_label),
+                    placeholder = "#FFFFFF",
+                    singleLine = true,
+                    isError = parsedColorArgb == null,
+                    supportingText = if (parsedColorArgb == null) {
+                        { AppText(stringResource(R.string.w9v_hex_color_error), color = MaterialTheme.colorScheme.error) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            AppTextButton(onClick = { onConfirm(pickerRgb) }) {
-                AppText("确定")
+            AppTextButton(
+                enabled = parsedColorArgb != null,
+                onClick = {
+                    val confirmedRgb = (parsedColorArgb?.toInt() ?: pickerRgb) and 0xFFFFFF
+                    onConfirm(confirmedRgb)
+                }
+            ) {
+                AppText(stringResource(R.string.w9v_confirm))
             }
         },
         dismissButton = {
             AppTextButton(onClick = onDismiss) {
-                AppText("取消")
+                AppText(stringResource(R.string.w9v_cancel))
             }
         }
     )

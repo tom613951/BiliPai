@@ -87,6 +87,7 @@ internal fun BottomBarFloatingSegmentedControl(
     geometryMode: FloatingBottomBarGeometryMode = FloatingBottomBarGeometryMode.Segmented,
     adaptIndicatorToLabel: Boolean = true,
     liquidGlassAlignShellStart: Boolean = false,
+    liquidGlassAllowHorizontalOverflow: Boolean = true,
     liquidGlassLabelHorizontalPadding: Dp? = null,
     liquidGlassMeasurementLabels: List<String>? = null,
     liquidGlassAnimateLabelWidthChanges: Boolean = false,
@@ -175,13 +176,8 @@ internal fun BottomBarFloatingSegmentedControl(
         indicatorHeight
     }
     val effectiveItemWidth = itemWidth?.coerceAtLeast(0.dp)
-    // This wrapper can also render without glass. Content-width capsules and shell trimming
-    // belong exclusively to glass; disabled renderers retain their established slot geometry.
-    // 文字标签统一由全局开关控制；自定义图标内容仍由入口声明是否有文字测量依据。
-    // 原生材质不读取此策略，继续使用原来的槽位几何。
-    val dynamicLengthEnabled = com.android.purebilibili.core.ui.animation.LocalLiquidIndicatorDynamicLengthEnabled.current
-    val contentAdaptiveIndicatorEnabled = liquidGlassEnabled && dynamicLengthEnabled &&
-        (itemContent == null || adaptIndicatorToLabel)
+    // 动态长度功能已取消：液态玻璃与原生路径统一覆盖完整槽位，保持稳定一致的几何。
+    val contentAdaptiveIndicatorEnabled = false
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val resolvedLabelFontSize = if (itemContent == null) {
@@ -303,6 +299,28 @@ internal fun BottomBarFloatingSegmentedControl(
             )
         }
         val dockTranslationProvider = remember { mutableStateOf<() -> Float>({ 0f }) }
+        val shellLeadingInsetPx: () -> Float = {
+            if (!contentAdaptiveIndicatorEnabled) 0f else {
+                indicatorContentWidths?.firstOrNull()?.let { width ->
+                    resolveFloatingDockScrollableShellInsetPx(
+                        slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() },
+                        capsuleWidthPx = with(density) { width.toPx() },
+                        distanceFromContentEdgePx = scrollState?.value?.toFloat() ?: 0f,
+                    ).roundToInt().toFloat()
+                } ?: 0f
+            }
+        }
+        val shellTrailingInsetPx: () -> Float = {
+            if (!contentAdaptiveIndicatorEnabled) 0f else {
+                indicatorContentWidths?.lastOrNull()?.let { width ->
+                    resolveFloatingDockScrollableShellInsetPx(
+                        slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() },
+                        capsuleWidthPx = with(density) { width.toPx() },
+                        distanceFromContentEdgePx = scrollState?.let { (it.maxValue - it.value).toFloat() } ?: 0f,
+                    ).roundToInt().toFloat()
+                } ?: 0f
+            }
+        }
         if (scrollState != null) {
             BottomBarMatchedLiquidDock(
                 backdrop = effectiveBackdrop,
@@ -318,13 +336,8 @@ internal fun BottomBarFloatingSegmentedControl(
                     .height(effectiveHeight)
                     .layout { measurable, constraints ->
                         // 可滚动外壳与内容自适应胶囊共用首尾边界，原生路径不裁减槽位。
-                        val slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() }
-                        fun inset(width: Dp?, distancePx: Int): Int = if (!contentAdaptiveIndicatorEnabled || width == null) 0 else
-                            resolveFloatingDockScrollableShellInsetPx(
-                                slotWidthPx, with(density) { width.toPx() }, distancePx.toFloat(),
-                            ).roundToInt()
-                        val leading = inset(indicatorContentWidths?.firstOrNull(), scrollState.value)
-                        val trailing = inset(indicatorContentWidths?.lastOrNull(), scrollState.maxValue - scrollState.value)
+                        val leading = shellLeadingInsetPx().roundToInt()
+                        val trailing = shellTrailingInsetPx().roundToInt()
                         val shellWidth = (constraints.maxWidth - leading - trailing).coerceAtLeast(0)
                         val placeable = measurable.measure(constraints.copy(minWidth = shellWidth, maxWidth = shellWidth))
                         layout(constraints.maxWidth, placeable.height) {
@@ -338,29 +351,29 @@ internal fun BottomBarFloatingSegmentedControl(
                 isScrollInProgressProvider = isScrollInProgressProvider,
             ) {}
         }
+        val scrollHorizontalBloomPx = if (scrollState != null && liquidGlassAllowHorizontalOverflow) {
+            with(density) { captureInsets.horizontalDp.dp.toPx() }
+        } else 0f
         val floatingModifier = if (scrollState != null && contentWidth != null) {
             Modifier
                 .then(
                     if (liquidGlassEnabled) Modifier.clipLiquidDockScrollContent(
-                        leadingInsetPx = {
-                            if (!contentAdaptiveIndicatorEnabled) 0f else indicatorContentWidths?.firstOrNull()?.let {
-                                resolveFloatingDockScrollableShellInsetPx(
-                                    with(density) { fittedSegmentedIndicatorWidth.toPx() },
-                                    with(density) { it.toPx() }, scrollState.value.toFloat(),
-                                ).roundToInt().toFloat()
-                            } ?: 0f
-                        },
-                        trailingInsetPx = {
-                            if (!contentAdaptiveIndicatorEnabled) 0f else indicatorContentWidths?.lastOrNull()?.let {
-                                resolveFloatingDockScrollableShellInsetPx(
-                                    with(density) { fittedSegmentedIndicatorWidth.toPx() },
-                                    with(density) { it.toPx() },
-                                    (scrollState.maxValue - scrollState.value).toFloat(),
-                                ).roundToInt().toFloat()
-                            } ?: 0f
-                        },
+                        leadingInsetPx = shellLeadingInsetPx,
+                        trailingInsetPx = shellTrailingInsetPx,
                         translationYPx = { dockTranslationProvider.value() },
                         verticalOverflowPx = with(density) { captureInsets.verticalDp.dp.toPx() },
+                        leadingBloomOverflowPx = {
+                            resolveFloatingDockScrollEndBloomOverflowPx(
+                                distanceFromContentEdgePx = scrollState.value.toFloat(),
+                                maxBloomOverflowPx = scrollHorizontalBloomPx,
+                            )
+                        },
+                        trailingBloomOverflowPx = {
+                            resolveFloatingDockScrollEndBloomOverflowPx(
+                                distanceFromContentEdgePx = (scrollState.maxValue - scrollState.value).toFloat(),
+                                maxBloomOverflowPx = scrollHorizontalBloomPx,
+                            )
+                        },
                     ) else Modifier
                 )
                 // 左右按外壳收口，上下与采样层共享形变余量，避免放大指示器被静态行高截断。
@@ -380,6 +393,16 @@ internal fun BottomBarFloatingSegmentedControl(
             Modifier
                 .fillMaxWidth()
                 .height(effectiveHeight)
+                .then(
+                    if (liquidGlassEnabled && !liquidGlassAllowHorizontalOverflow) {
+                        Modifier.clipLiquidDockScrollContent(
+                            leadingInsetPx = shellLeadingInsetPx,
+                            trailingInsetPx = shellTrailingInsetPx,
+                            translationYPx = { dockTranslationProvider.value() },
+                            verticalOverflowPx = with(density) { captureInsets.verticalDp.dp.toPx() },
+                        )
+                    } else Modifier,
+                )
         }
         FloatingBottomBar(
             enabled = enabled,
@@ -431,11 +454,16 @@ internal fun BottomBarFloatingSegmentedControl(
             isPagerNavigatingProvider = isPagerNavigatingProvider,
             liquidGlassTuning = liquidGlassTuning,
             drawShell = scrollState == null,
-            onDockTranslationProviderChanged = if (scrollState != null) {
+            onDockTranslationProviderChanged = if (
+                scrollState != null || (liquidGlassEnabled && !liquidGlassAllowHorizontalOverflow)
+            ) {
                 { dockTranslationProvider.value = it }
             } else null,
             dragScrollState = scrollState,
             dragScrollViewportWidthPx = { constraints.maxWidth.toFloat() },
+            dragScrollShellLeadingInsetPx = shellLeadingInsetPx,
+            dragScrollShellTrailingInsetPx = shellTrailingInsetPx,
+            dragScrollHorizontalBloomPx = scrollHorizontalBloomPx,
         ) {
             items.forEachIndexed { index, label ->
                 val selected = index == safeSelectedIndex

@@ -246,6 +246,14 @@ class VideoDetailLayoutModePolicyTest {
                 orientation = Configuration.ORIENTATION_LANDSCAPE
             )
         )
+        assertFalse(
+            shouldRotateToPortraitOnSplitBack(
+                useTabletLayout = true,
+                isCompactDevice = true,
+                orientation = Configuration.ORIENTATION_LANDSCAPE,
+                horizontalAdaptationEnabled = true,
+            )
+        )
     }
 
     @Test
@@ -311,6 +319,14 @@ class VideoDetailLayoutModePolicyTest {
                 currentHeight = 2400,
                 maximumWidth = 1080,
                 maximumHeight = 2400
+            )
+        )
+        assertFalse(
+            isWindowBoundsSmallerThanMaximum(
+                currentWidth = 1600,
+                currentHeight = 2480,
+                maximumWidth = 1600,
+                maximumHeight = 2560
             )
         )
     }
@@ -1350,47 +1366,6 @@ class VideoDetailLayoutModePolicyTest {
     }
 
     @Test
-    fun fullscreenTogglePolicy_entersPortraitFullscreen_whenTargetIsPortraitAndExperienceEnabled() {
-        assertTrue(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                portraitExperienceEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_doesNotEnterPortraitFullscreen_whenExperienceDisabled() {
-        assertFalse(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                portraitExperienceEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_keepsTheCurrentVideo_whenPortraitFeedEntryIsDisabled() {
-        assertFalse(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                portraitExperienceEnabled = true,
-                fullscreenButtonOpensPortraitFeed = false,
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_doesNotEnterPortraitFullscreen_whenTargetIsLandscape() {
-        assertFalse(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-                portraitExperienceEnabled = true
-            )
-        )
-    }
-
-    @Test
     fun autoPortraitRoutePolicy_enters_whenAllConditionsMatch() {
         assertTrue(
             shouldAutoEnterPortraitFullscreenFromRoute(
@@ -1581,6 +1556,59 @@ class VideoDetailLayoutModePolicyTest {
                 startAudioFromRoute = false,
                 initialVerticalFromRoute = false,
                 directPortraitEntryFromRoute = false,
+            )
+        )
+    }
+
+    @Test
+    fun appOrientationPolicy_followSystemAndLockLandscape_overridePortraitLock() {
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = true,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM,
+            ),
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = false,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
+            ),
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = false,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                currentRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
+            ),
+        )
+        assertFalse(
+            shouldRotateToPortraitOnSplitBack(
+                useTabletLayout = true,
+                isCompactDevice = true,
+                orientation = Configuration.ORIENTATION_LANDSCAPE,
+                horizontalAdaptationEnabled = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
             )
         )
     }

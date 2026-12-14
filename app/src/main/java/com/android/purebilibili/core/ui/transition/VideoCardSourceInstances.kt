@@ -4,7 +4,6 @@ import android.graphics.Rect as AndroidRect
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -36,6 +35,7 @@ internal class VideoCardSourceInstance(
     val layoutDirection: LayoutDirection,
     val sharedSource: com.android.purebilibili.navigation3.NavigationSharedContainerSource? = null,
     val returnHandledByOwner: Boolean = false,
+    val sourceLayout: VideoCardSourceLayout? = null,
 ) {
     var coordinates: LayoutCoordinates? = null
     val returnLanding = if (returnHandledByOwner) null else sharedSource?.origin?.returnLanding ?: NavigationReturnLanding()
@@ -142,14 +142,35 @@ private fun resolveClosestVideoCardSourceCandidate(
 internal class VideoCardSourceAnchor(source: VideoCardSourceInstance) {
     private val reference = WeakReference(source)
 
-    fun requestReturnLanding() {
-        reference.get()?.takeIf { VideoCardSourceInstances.isAttached(it) }?.returnLanding?.request()
+    fun requestReturnLanding(triggerImmediately: Boolean = false) {
+        val source = reference.get() ?: return
+        // 系统结束回调可能晚于窗口切换，不能留到来源窗口下次恢复时播放。
+        if (!VideoCardSourceInstances.isAttached(source) || !source.view.hasWindowFocus() ||
+            !source.coordinates.isVisibleReturnLanding()
+        ) return
+        source.returnLanding?.request(
+            NavigationReturnLandingImpulse(triggerImmediately = triggerImmediately),
+        )
     }
 
     fun prepareSharedFallback(target: com.android.purebilibili.navigation3.BiliPaiNavKey): Boolean {
         val source = reference.get()?.takeIf { VideoCardSourceInstances.isAttached(it) } ?: return false
         val shared = source.sharedSource ?: return false
         if (!shared.activate(target)) return false
+        val matchesClickedVideo = com.android.purebilibili.core.util.CardPositionManager.lastClickedVideoSourceKey == source.bvid
+        val resolvedLayout = if (matchesClickedVideo) {
+            com.android.purebilibili.core.util.CardPositionManager.lastClickedVideoSourceLayout
+        } else {
+            source.sourceLayout
+        }
+        shared.origin.videoCardSourceLayout = resolvedLayout
+        shared.origin.coverFractionInSource = if (matchesClickedVideo) {
+            com.android.purebilibili.feature.settings.resolveNormalizedCoverFractionInCard(
+                cardBounds = com.android.purebilibili.core.util.CardPositionManager.lastClickedCardBounds,
+                coverBounds = com.android.purebilibili.core.util.CardPositionManager.lastClickedCoverBounds,
+                sourceLayout = resolvedLayout,
+            )
+        } else null
         com.android.purebilibili.navigation3.SystemWindowControlNeighbors.linkShared(this, shared.origin)
         return true
     }
@@ -242,6 +263,8 @@ internal object VideoCardSourceInstances {
     fun isAttached(source: VideoCardSourceInstance): Boolean = source in sources
 }
 
+internal data class VideoCardSharedIdentity(val bvid: String, val instanceId: Long)
+
 /** 只登记卡片实例和实测位置；像素复用既有卡片录制层，不重复捕获。 */
 @Composable
 internal fun Modifier.videoCardSourceAnchor(
@@ -256,18 +279,20 @@ internal fun Modifier.videoCardSourceAnchor(
     landingStyle: NavigationReturnLandingStyle = NavigationReturnLandingStyle.CONTROL,
     // 卡片自身布局：系统接口落位按它取与引擎一致的压缩行程。
     sourceLayout: VideoCardSourceLayout? = null,
+    sourceInstanceId: Long? = null,
     onPositioned: ((LayoutCoordinates) -> Unit)? = null,
 ): Modifier {
     if (!enabled || bvid.isBlank()) return if (onPositioned == null) this else onPlaced(onPositioned)
     val view = LocalView.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val fallback = sharedSource ?: com.android.purebilibili.navigation3.rememberNavigationSharedContainerSource(bvid)
-    val source = remember(bvid, view, shape, density, direction, fallback, returnHandledByOwner) {
-        VideoCardSourceInstance(bvid, view, shape, density, direction, fallback, returnHandledByOwner)
-    }
-    if (fallback != null) {
-        SideEffect { fallback.origin.returnLandingHandledByOwner = returnHandledByOwner }
+    val fallback = sharedSource ?: com.android.purebilibili.navigation3.rememberNavigationSharedContainerSource(
+        if (sourceInstanceId == null) bvid else remember(bvid, sourceInstanceId) {
+            VideoCardSharedIdentity(bvid, sourceInstanceId)
+        },
+    )
+    val source = remember(bvid, view, shape, density, direction, fallback, returnHandledByOwner, sourceLayout) {
+        VideoCardSourceInstance(bvid, view, shape, density, direction, fallback, returnHandledByOwner, sourceLayout)
     }
     DisposableEffect(source) {
         VideoCardSourceInstances.attach(source)

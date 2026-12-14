@@ -67,9 +67,9 @@ class OfflineVideoPlaybackPolicyTest {
     }
 
     @Test
-    fun tabletOrUnfoldedInner_entersAndExitsOfflineFullscreenWithoutRotation() {
+    fun tabletOrUnfoldedInner_requestsLandscapeEnterAndUnspecifiedExitOutsideMultiWindow() {
         assertEquals(
-            OfflineRequestedOrientationMode.Unspecified,
+            OfflineRequestedOrientationMode.SensorLandscape,
             resolveOfflineRequestedOrientationMode(
                 isFullscreen = true,
                 usesInWindowFullscreen = false,
@@ -82,6 +82,15 @@ class OfflineVideoPlaybackPolicyTest {
                 isFullscreen = false,
                 usesInWindowFullscreen = false,
                 isPhonePlayerOrientation = false,
+            )
+        )
+        assertEquals(
+            OfflineRequestedOrientationMode.Unspecified,
+            resolveOfflineRequestedOrientationMode(
+                isFullscreen = true,
+                usesInWindowFullscreen = false,
+                isPhonePlayerOrientation = false,
+                isInMultiWindowMode = true,
             )
         )
     }
@@ -119,6 +128,9 @@ class OfflineVideoPlaybackPolicyTest {
 
     @Test
     fun offlineDanmakuLayerFollowsUserToggle() {
+        assertFalse(shouldShowOfflineDanmakuLayer(2, false, true, inPip = true, hideInPip = true))
+        assertTrue(shouldShowOfflineDanmakuLayer(2, false, true, inPip = true, hideInPip = false))
+        assertTrue(shouldShowOfflineDanmakuLayer(2, false, true, inPip = false, hideInPip = true))
         assertTrue(
             shouldShowOfflineDanmakuLayer(
                 localSegmentCount = 2,

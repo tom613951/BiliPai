@@ -32,6 +32,16 @@ internal fun shouldUseVideoDetailSharedElementMorph(
 ): Boolean = foldPosture != AdaptiveFoldPosture.Book &&
     foldPosture != AdaptiveFoldPosture.Tabletop
 
+/**
+ * 半折（Book/Tabletop）态下禁用共享元素；一旦当前视频会话经历过半折态，
+ * 展开回全平（Flat）后不得重新挂载 sharedElement/sharedBounds，
+ * 避免与后台首页卡片重新匹配并闪现封面一帧。
+ */
+internal fun shouldAttachVideoDetailSharedElementAfterPosture(
+    foldPosture: AdaptiveFoldPosture,
+    hasEnteredFoldedPosture: Boolean,
+): Boolean = !hasEnteredFoldedPosture && shouldUseVideoDetailSharedElementMorph(foldPosture)
+
 internal fun shouldPreserveFullscreenPlaybackPosition(
     playbackState: Int,
     playWhenReady: Boolean,
@@ -97,11 +107,12 @@ internal fun resolveVideoDetailSystemBarsVisibilityPolicy(
     isInPipMode: Boolean,
     isScreenActive: Boolean,
     isPortraitFullscreen: Boolean = false,
-    forceShowSystemBarsInPortrait: Boolean = false
+    forceShowSystemBarsInPortrait: Boolean = false,
+    hideGlobalStatusBar: Boolean = false,
 ): VideoDetailSystemBarsVisibilityPolicy {
     if (!isScreenActive || isInPipMode) {
         return VideoDetailSystemBarsVisibilityPolicy(
-            hideStatusBars = false,
+            hideStatusBars = hideGlobalStatusBar && !isInPipMode,
             hideNavigationBars = false
         )
     }
@@ -110,7 +121,7 @@ internal fun resolveVideoDetailSystemBarsVisibilityPolicy(
     if (isPortraitFullscreen) {
         if (forceShowSystemBarsInPortrait) {
             return VideoDetailSystemBarsVisibilityPolicy(
-                hideStatusBars = false,
+                hideStatusBars = hideGlobalStatusBar,
                 hideNavigationBars = false
             )
         }
@@ -128,7 +139,7 @@ internal fun resolveVideoDetailSystemBarsVisibilityPolicy(
     // This preference used to hide the status bar. It now controls the Compose Haze backdrop
     // above the inline player, so the system icons remain visible and readable.
     return VideoDetailSystemBarsVisibilityPolicy(
-        hideStatusBars = false,
+        hideStatusBars = hideGlobalStatusBar,
         hideNavigationBars = false
     )
 }
@@ -141,7 +152,8 @@ internal fun resolveVideoDetailSystemBarsApplySpec(
     backgroundColor: Int,
     transparentColor: Int,
     blackColor: Int,
-    transientBarsBehavior: Int
+    transientBarsBehavior: Int,
+    useTabletPlayerStatusBarBackdrop: Boolean = false,
 ): VideoDetailSystemBarsApplySpec {
     if (visibilityPolicy.hideNavigationBars) {
         return VideoDetailSystemBarsApplySpec(
@@ -163,9 +175,9 @@ internal fun resolveVideoDetailSystemBarsApplySpec(
         VideoDetailSystemBarsApplySpec(
             hiddenBars = hiddenBars,
             systemBarsBehavior = transientBarsBehavior,
-            statusBarColor = backgroundColor,
+            statusBarColor = if (useTabletPlayerStatusBarBackdrop) transparentColor else backgroundColor,
             navigationBarColor = backgroundColor,
-            lightStatusBars = isLightBackground,
+            lightStatusBars = isLightBackground && !useTabletPlayerStatusBarBackdrop,
             lightNavigationBars = isLightBackground
         )
     } else {
@@ -198,22 +210,10 @@ internal fun resolveVideoDetailStableStatusBarHeightDp(
     }
 }
 
-/**
- * 竖屏详情播放器顶部沉浸带高度。
- *
- * 详情页内联播放器始终沉浸：视频内容延伸到系统状态栏后方，状态栏区域由背景条
- * （「播放页沉浸状态栏」开关：实时模糊 或 纯黑）填充。因此只要状态栏可见即返回
- * 状态栏高度；[immersiveStatusBarBackdropEnabled] 仅保留为兼容参数。
- *
- * [isSharedCardTransition] 保留参数兼容；共享转场与落位后的几何保持一致，
- * 避免动画结束时播放器高度突然跳变。
- */
-@Suppress("UNUSED_PARAMETER")
+/** 状态栏隐藏后视频画布贴顶，顶部交互控件单独避让屏幕开孔。 */
 internal fun resolveVideoDetailPortraitPlayerTopInsetDp(
     stableStatusBarHeightDp: Float,
     hideStatusBars: Boolean,
-    immersiveStatusBarBackdropEnabled: Boolean = false,
-    isSharedCardTransition: Boolean = false,
 ): Float {
     if (hideStatusBars) return 0f
     return stableStatusBarHeightDp
@@ -226,7 +226,7 @@ internal fun resolveVideoDetailPortraitPlayerTopInsetDp(
  * 播放器顶部控件是否应避让系统状态栏。
  *
  * - 状态栏可见（普通详情和「播放页沉浸状态栏」）→ 必须 padding，防重叠
- * - 状态栏已隐藏（横屏全屏 / 竖屏全屏）→ 不 padding，保持贴顶沉浸
+ * - 状态栏已隐藏时，开孔避让由控件的安全区布局处理
  */
 internal fun shouldApplyStatusBarPaddingToVideoPlayerChrome(
     statusBarVisible: Boolean,
@@ -309,8 +309,12 @@ internal fun isWindowBoundsSmallerThanMaximum(
     if (currentWidth <= 0 || currentHeight <= 0 || maximumWidth <= 0 || maximumHeight <= 0) {
         return false
     }
-    return currentWidth + tolerancePx < maximumWidth ||
-        currentHeight + tolerancePx < maximumHeight
+    // 仅桌面任务栏/状态栏/显示区兼容内缩（<= 6%）不视为自由小窗，防止平板被误判而放弃横屏全屏。
+    val widthSignificantlySmaller =
+        currentWidth + tolerancePx < maximumWidth && currentWidth * 100L < maximumWidth * 94L
+    val heightSignificantlySmaller =
+        currentHeight + tolerancePx < maximumHeight && currentHeight * 100L < maximumHeight * 94L
+    return widthSignificantlySmaller || heightSignificantlySmaller
 }
 
 internal fun shouldInferFloatingWindowFromBounds(
@@ -366,14 +370,19 @@ internal fun toggleVideoDetailFullscreen(
     fullscreenMode: com.android.purebilibili.core.store.FullscreenMode,
     isVerticalVideo: Boolean,
     preferPortraitForFlatFoldable: Boolean = false,
+    horizontalAdaptationEnabled: Boolean = false,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
     displayContext: AppDisplayContext? = null,
-    portraitExperienceEnabled: Boolean,
-    fullscreenButtonOpensPortraitFeed: Boolean,
-    onEnterPortraitFullscreen: () -> Unit,
     onFullscreenRequestChange: (VideoDetailFullscreenRequest) -> Unit,
     onManualPortraitHoldActiveChange: (Boolean) -> Unit
 ) {
     if (activity == null) return
+    val effectiveHorizontalAdaptation =
+        com.android.purebilibili.core.util.resolveEffectiveHorizontalAdaptationEnabled(
+            horizontalAdaptationEnabled = horizontalAdaptationEnabled,
+            appOrientationPolicy = appOrientationPolicy,
+        )
 
     val isInMultiWindowMode = isActivityInMultiWindowOrFloatingMode(
         activity = activity,
@@ -381,11 +390,19 @@ internal fun toggleVideoDetailFullscreen(
     )
     if (isOrientationDrivenFullscreen && isInMultiWindowMode && isFullscreenMode) {
         onFullscreenRequestChange(VideoDetailFullscreenRequest.None)
-        onManualPortraitHoldActiveChange(true)
-        activity.applyPlayerRequestedOrientation(
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-            displayContext = displayContext,
-        )
+        if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM) {
+            onManualPortraitHoldActiveChange(false)
+            activity.applyPlayerRequestedOrientation(
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                displayContext = displayContext,
+            )
+        } else {
+            onManualPortraitHoldActiveChange(true)
+            activity.applyPlayerRequestedOrientation(
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                displayContext = displayContext,
+            )
+        }
         return
     }
 
@@ -396,14 +413,31 @@ internal fun toggleVideoDetailFullscreen(
             else VideoDetailFullscreenRequest.None
         )
         if (!nextRequestedFullscreen) {
-            if (isCompactDevice && fullscreenMode == com.android.purebilibili.core.store.FullscreenMode.VERTICAL) {
+            if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE) {
+                activity.applyPlayerRequestedOrientation(
+                    requestedOrientation = resolveCurrentExactLandscapeOrientation(activity.requestedOrientation)
+                        ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                    displayContext = displayContext,
+                )
+            } else if (
+                appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.AUTO &&
+                isCompactDevice &&
+                fullscreenMode == com.android.purebilibili.core.store.FullscreenMode.VERTICAL
+            ) {
                 activity.applyPlayerRequestedOrientation(
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
                     displayContext = displayContext,
                 )
-            } else if (isLandscapeRequestedOrientation(activity.requestedOrientation)) {
+            } else if (
+                isLandscapeRequestedOrientation(activity.requestedOrientation) ||
+                fullscreenMode == com.android.purebilibili.core.store.FullscreenMode.VERTICAL
+            ) {
                 activity.applyPlayerRequestedOrientation(
-                    requestedOrientation = if (isCompactDevice) {
+                    requestedOrientation = if (
+                        appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.AUTO &&
+                        isCompactDevice &&
+                        !effectiveHorizontalAdaptation
+                    ) {
                         ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     } else {
                         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -417,6 +451,14 @@ internal fun toggleVideoDetailFullscreen(
 
     if (isFullscreenMode) {
         onFullscreenRequestChange(VideoDetailFullscreenRequest.None)
+        if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM) {
+            onManualPortraitHoldActiveChange(false)
+            activity.applyPlayerRequestedOrientation(
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                displayContext = displayContext,
+            )
+            return
+        }
         // 无条件置位竖屏保持：此前仅 isLandscape 时置位——退出瞬间配置已短暂
         // 回竖屏时 hold=false，传感器在手机仍横持时会立刻把界面抢回横屏。
         // hold 由「传感器读到稳定竖屏姿态」释放，退出后自然交还自动旋转。
@@ -433,18 +475,6 @@ internal fun toggleVideoDetailFullscreen(
         isVerticalVideo = isVerticalVideo,
         preferPortraitForFlatFoldable = preferPortraitForFlatFoldable
     ) ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-
-    if (shouldEnterPortraitFullscreenOnFullscreenToggle(
-            targetOrientation = targetOrientation,
-            portraitExperienceEnabled = portraitExperienceEnabled,
-            fullscreenButtonOpensPortraitFeed = fullscreenButtonOpensPortraitFeed,
-        )
-    ) {
-        onFullscreenRequestChange(VideoDetailFullscreenRequest.None)
-        onManualPortraitHoldActiveChange(false)
-        onEnterPortraitFullscreen()
-        return
-    }
 
     onFullscreenRequestChange(
         if (targetOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
@@ -482,7 +512,7 @@ internal fun resolveIsPlayerCollapsed(
     videoHeightPx: Float,
     collapseTolerancePx: Float = 10f
 ): Boolean {
-    if (!swipeHidePlayerEnabled) return false
+    if (!swipeHidePlayerEnabled || videoHeightPx <= collapseTolerancePx) return false
     return playerHeightOffsetPx <= (-videoHeightPx + collapseTolerancePx)
 }
 
@@ -511,9 +541,18 @@ internal fun shouldUseOrientationDrivenFullscreen(
 internal fun shouldRotateToPortraitOnSplitBack(
     useTabletLayout: Boolean,
     isCompactDevice: Boolean,
-    orientation: Int
+    orientation: Int,
+    horizontalAdaptationEnabled: Boolean = false,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): Boolean {
-    return useTabletLayout && isCompactDevice && orientation == Configuration.ORIENTATION_LANDSCAPE
+    if (appOrientationPolicy != com.android.purebilibili.core.store.AppOrientationPolicy.AUTO) {
+        return false
+    }
+    return !horizontalAdaptationEnabled &&
+        useTabletLayout &&
+        isCompactDevice &&
+        orientation == Configuration.ORIENTATION_LANDSCAPE
 }
 
 internal fun shouldShowDetachedVideoCommentThreadHost(
@@ -639,6 +678,8 @@ internal fun resolvePhoneVideoRequestedOrientation(
     preserveExactLandscapeSide: Boolean = true,
     isCurrentlyLandscape: Boolean = false,
     systemAutoRotateEnabled: Boolean = autoRotateEnabled,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): Int? {
     // A size class alone can classify a tablet or a large phone as a foldable. Keep this
     // preference out of compact layouts even if an upstream caller misclassifies the device.
@@ -657,12 +698,21 @@ internal fun resolvePhoneVideoRequestedOrientation(
     if (isPortraitFullscreen) {
         return null
     }
+    if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE) {
+        if (isInMultiWindowMode) return null
+        return resolveCurrentExactLandscapeOrientation(currentRequestedOrientation)
+            ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
     // Freeform bounds can still report landscape from the previous window. A normal
     // phone detail entry stays portrait until the user explicitly enters fullscreen.
     if (isInMultiWindowMode && isCompactDevice &&
         !isFullscreenMode && !manualFullscreenRequested
     ) {
-        return ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        return if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     }
     if (!shouldApplyPhoneAutoRotatePolicy(isCompactDevice)) {
         return when {
@@ -678,7 +728,8 @@ internal fun resolvePhoneVideoRequestedOrientation(
                     autoRotateEnabled = autoRotateEnabled || systemAutoRotateEnabled
                 )
             }
-            autoRotateEnabled -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.AUTO &&
+                autoRotateEnabled -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -686,7 +737,28 @@ internal fun resolvePhoneVideoRequestedOrientation(
         return null
     }
     if (fullscreenMode == com.android.purebilibili.core.store.FullscreenMode.VERTICAL) {
-        return ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        return if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+    if (appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM) {
+        return if (manualFullscreenRequested) {
+            val fullscreenOrientation = resolvePhoneFullscreenEnterOrientation(
+                fullscreenMode = fullscreenMode,
+                isVerticalVideo = isVerticalVideo,
+                preferPortraitForFlatFoldable = preferPortraitForFoldableInnerScreen
+            ) ?: ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            preserveCurrentExactLandscapeSideWhileFullscreen(
+                requestedOrientation = fullscreenOrientation,
+                currentRequestedOrientation = currentRequestedOrientation,
+                isFullscreenMode = isFullscreenMode || manualFullscreenRequested,
+                preserveExactLandscapeSide = preserveExactLandscapeSide,
+            )
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
     if (!isOrientationDrivenFullscreen) {
         return null
@@ -967,15 +1039,6 @@ internal fun resolveVideoDetailEntryOrientationSnapshot(
     } else {
         current
     }
-}
-
-internal fun shouldEnterPortraitFullscreenOnFullscreenToggle(
-    targetOrientation: Int,
-    portraitExperienceEnabled: Boolean,
-    fullscreenButtonOpensPortraitFeed: Boolean = true,
-): Boolean {
-    return portraitExperienceEnabled && fullscreenButtonOpensPortraitFeed &&
-        targetOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
 
 internal fun resolveEffectivePhoneAutoRotateEnabled(

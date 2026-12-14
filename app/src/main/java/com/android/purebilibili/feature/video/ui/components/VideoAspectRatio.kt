@@ -24,6 +24,8 @@ import com.android.purebilibili.feature.anime4k.gl.Anime4KDisplayScaleMode
 import kotlin.math.roundToInt
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 //  已改用 AppContentColors.accent()
 
 /**
@@ -35,10 +37,11 @@ enum class VideoAspectRatio(
     val displayName: String,
     val resizeMode: Int,
     val targetAspectRatio: Float? = null,
-    val playerResizeMode: Int = resizeMode
+    val playerResizeMode: Int = resizeMode,
+    @androidx.annotation.StringRes val displayNameRes: Int? = null,
 ) {
-    FIT("自动", AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    FILL("裁剪", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+    FIT("自动", AspectRatioFrameLayout.RESIZE_MODE_FIT, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_auto),
+    FILL("裁剪", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_fill),
     /**
      * Fixed 16:9 frame: outer viewport is letterboxed to 16:9, content [FIT]s inside.
      * (Using ZOOM would crop non-16:9 sources and look like accidental FILL.)
@@ -58,11 +61,11 @@ enum class VideoAspectRatio(
         targetAspectRatio = 4f / 3f,
         playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     ),
-    STRETCH("拉伸", AspectRatioFrameLayout.RESIZE_MODE_FILL),
-    FIT_WIDTH("等宽", 100, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    FIT_HEIGHT("等高", 101, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    ORIGINAL("原始", 102, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    SCALE_DOWN("限制", 103, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT);
+    STRETCH("拉伸", AspectRatioFrameLayout.RESIZE_MODE_FILL, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_stretch),
+    FIT_WIDTH("等宽", 100, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_fit_width),
+    FIT_HEIGHT("等高", 101, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_fit_height),
+    ORIGINAL("原始", 102, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_original),
+    SCALE_DOWN("限制", 103, playerResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT, displayNameRes = com.android.purebilibili.R.string.w10v_aspect_scale_down);
 
     companion object {
         fun fromResizeMode(mode: Int): VideoAspectRatio {
@@ -70,6 +73,10 @@ enum class VideoAspectRatio(
         }
     }
 }
+
+@Composable
+fun VideoAspectRatio.localizedDisplayName(): String =
+    displayNameRes?.let { stringResource(it) } ?: displayName
 
 internal fun VideoAspectRatio.toDanmakuMaskScaleMode(): com.android.purebilibili.danmaku.engine.DanmakuMaskScaleMode =
     when (this) {
@@ -178,6 +185,16 @@ internal fun shouldRunComposeSurfaceSyncWorkaround(
 ): Boolean = sdkInt >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE && isSurfaceView
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun syncTextureViewViewportIfNeeded(playerView: androidx.media3.ui.PlayerView) {
+    val textureView = playerView.videoSurfaceView as? android.view.TextureView ?: return
+    val width = textureView.width
+    val height = textureView.height
+    if (textureView.isAvailable && width > 0 && height > 0) {
+        textureView.surfaceTexture?.setDefaultBufferSize(width, height)
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun invalidatePlayerSurfaceHierarchy(playerView: androidx.media3.ui.PlayerView) {
     val contentFrame = playerView.findViewById<android.view.View>(
         androidx.media3.ui.R.id.exo_content_frame,
@@ -186,6 +203,11 @@ private fun invalidatePlayerSurfaceHierarchy(playerView: androidx.media3.ui.Play
     contentFrame?.invalidate()
     playerView.invalidate()
     (playerView.parent as? android.view.View)?.invalidate()
+    // SurfaceView sets WILL_NOT_DRAW by default; invalidating rootView guarantees ViewRootImpl
+    // runs a draw traversal that flushes SurfaceView's RenderNode PositionUpdateListener.
+    if (playerView.isAttachedToWindow) {
+        playerView.rootView?.invalidate()
+    }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -209,7 +231,7 @@ private class ComposeSurfaceSyncCoordinator(
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@Runnable
             val rootSurfaceControl = currentSurface.rootSurfaceControl ?: return@Runnable
             val syncGroup = android.window.SurfaceSyncGroup("bilipai-compose-surface-sync")
-            if (syncGroup.add(rootSurfaceControl, Runnable {})) {
+            if (syncGroup.add(rootSurfaceControl) { invalidatePlayerSurfaceHierarchy(playerView) }) {
                 rootSurfaceControl.applyTransactionOnDraw(android.view.SurfaceControl.Transaction())
                 syncGroup.markSyncReady()
             }
@@ -273,6 +295,18 @@ internal fun applyPlayerViewResizeMode(
             playerView.left, playerView.top,
             playerView.left + viewportWidth, playerView.top + viewportHeight,
         )
+        syncTextureViewViewportIfNeeded(playerView)
+        val surfaceView = playerView.videoSurfaceView as? android.view.SurfaceView
+        if (surfaceView != null) {
+            val frame = surfaceView.holder.surfaceFrame
+            if (frame.width() > 0 && frame.height() > 0 &&
+                (frame.width() != surfaceView.width || frame.height() != surfaceView.height)
+            ) {
+                (playerView.parent as? android.view.View)?.requestLayout()
+                surfaceView.requestLayout()
+            }
+        }
+        invalidatePlayerSurfaceHierarchy(playerView)
         obtainComposeSurfaceSyncCoordinator(playerView).requestSync()
     } else {
         invalidatePlayerSurfaceHierarchy(playerView)
@@ -299,31 +333,29 @@ internal fun shouldRefreshMeasuredPlayerViewport(
 }
 
 /**
- * 优先使用与当前 Compose 视口布局一致的实测像素；若实测值仍停留在切换前的
- * 横屏/竖屏尺寸（或尚未重新测量），改用当前 layout 尺寸，避免把旧全屏尺寸写回小屏 PlayerView。
+ * Even when PlayerView has already been laid out to the expected fullscreen dimensions,
+ * a SurfaceView's hardware surfaceFrame can lag at the previous split-pane size on Android 14+.
  */
-internal fun resolveExpectedPlayerViewportSize(
-    measuredWidth: Int,
-    measuredHeight: Int,
-    layoutWidth: Int,
-    layoutHeight: Int,
-): VideoViewportLayout {
-    val hasMeasured = measuredWidth > 0 && measuredHeight > 0
-    val hasLayout = layoutWidth > 0 && layoutHeight > 0
-    if (hasMeasured && hasLayout) {
-        val matchesLayout = kotlin.math.abs(measuredWidth - layoutWidth) <= 2 &&
-            kotlin.math.abs(measuredHeight - layoutHeight) <= 2
-        return if (matchesLayout) {
-            VideoViewportLayout(measuredWidth, measuredHeight)
-        } else {
-            VideoViewportLayout(layoutWidth, layoutHeight)
-        }
+internal fun shouldRetrySurfaceViewportSync(
+    expectedWidth: Int,
+    expectedHeight: Int,
+    playerViewWidth: Int,
+    playerViewHeight: Int,
+    surfaceViewWidth: Int,
+    surfaceViewHeight: Int,
+    surfaceFrameWidth: Int,
+    surfaceFrameHeight: Int,
+): Boolean {
+    if (shouldRefreshMeasuredPlayerViewport(expectedWidth, expectedHeight, playerViewWidth, playerViewHeight)) {
+        return true
     }
-    return if (hasLayout) {
-        VideoViewportLayout(layoutWidth, layoutHeight)
-    } else {
-        VideoViewportLayout(measuredWidth, measuredHeight)
+    if (surfaceViewWidth > 0 && surfaceViewHeight > 0 &&
+        surfaceFrameWidth > 0 && surfaceFrameHeight > 0 &&
+        (surfaceFrameWidth != surfaceViewWidth || surfaceFrameHeight != surfaceViewHeight)
+    ) {
+        return true
     }
+    return false
 }
 
 /** Coalesce viewport recovery on the View, without retaining disposed players globally. */
@@ -407,9 +439,7 @@ private class PlayerViewportRefreshController(
         // Pager callers may omit expected dimensions: do not cache those as a known
         // completed viewport, since their next request can represent a new View size.
         if (!force && completed == request && playerView.resizeMode == mode && !playerView.isLayoutRequested &&
-            width > 0 && height > 0 && !shouldRefreshMeasuredPlayerViewport(
-                width, height, playerView.width, playerView.height,
-            )
+            width > 0 && height > 0 && !needsViewportSyncRetry(width, height)
         ) return
         cancelPending()
         if (force) {
@@ -425,12 +455,14 @@ private class PlayerViewportRefreshController(
         val callback = Runnable {
             pending = null
             if (requested != request || !playerView.isAttachedToWindow) return@Runnable
-            applyPlayerViewResizeMode(
-                playerView, request.resizeMode, forceRelayout = true,
-                expectedWidth = request.width, expectedHeight = request.height,
-            )
-            // postOnAnimation 早于本帧布局；保留一次绘制前校正，避免随后原生
-            // 父布局只改外框，内部画面继续保留分栏尺寸。此回调不逐帧循环。
+            if (request.width > 0 && request.height > 0) {
+                applyPlayerViewResizeMode(
+                    playerView, request.resizeMode, forceRelayout = true,
+                    expectedWidth = request.width, expectedHeight = request.height,
+                )
+            }
+            // 尺寸由原生宿主决定时等本帧布局完成，再按落定的外框重测 Media3 子树。
+            // 显式尺寸也在绘制前校正一次，避免原生父布局只调整外框。
             pendingPreDraw = androidx.core.view.OneShotPreDrawListener.add(playerView) {
                 pendingPreDraw = null
                 if (requested == request && playerView.isAttachedToWindow) {
@@ -440,11 +472,9 @@ private class PlayerViewportRefreshController(
                     )
                 }
             }
-            // At most one follow-up, and only when there is a known size mismatch.
+            // At most one follow-up, and only when there is a known size or surfaceFrame mismatch.
             if (!retry && request.width > 0 && request.height > 0 &&
-                shouldRefreshMeasuredPlayerViewport(
-                    request.width, request.height, playerView.width, playerView.height,
-                )
+                needsViewportSyncRetry(request.width, request.height)
             ) {
                 enqueue(request, retry = true)
             } else {
@@ -453,6 +483,21 @@ private class PlayerViewportRefreshController(
         }
         pending = callback
         playerView.postOnAnimation(callback)
+    }
+
+    private fun needsViewportSyncRetry(expectedWidth: Int, expectedHeight: Int): Boolean {
+        val surfaceView = playerView.videoSurfaceView as? android.view.SurfaceView
+        val surfaceFrame = surfaceView?.holder?.surfaceFrame
+        return shouldRetrySurfaceViewportSync(
+            expectedWidth = expectedWidth,
+            expectedHeight = expectedHeight,
+            playerViewWidth = playerView.width,
+            playerViewHeight = playerView.height,
+            surfaceViewWidth = surfaceView?.width ?: 0,
+            surfaceViewHeight = surfaceView?.height ?: 0,
+            surfaceFrameWidth = surfaceFrame?.width() ?: 0,
+            surfaceFrameHeight = surfaceFrame?.height() ?: 0,
+        )
     }
 
     private fun cancelPending() {
@@ -475,8 +520,11 @@ private class PlayerViewportRefreshController(
         oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
     ) {
         attachSurfaceObserverIfNeeded()
-        if (right - left == oldRight - oldLeft && bottom - top == oldBottom - oldTop) return
+        val sizeChanged = right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop
+        val positionChanged = left != oldLeft || top != oldTop
+        if (!sizeChanged && !positionChanged) return
         surfaceSyncCoordinator.requestSync()
+        if (!sizeChanged) return
         val request = requested ?: return
         completed = null
         // 原生布局回调只触发恢复，不能覆盖 Compose 已提交的目标视口。
@@ -556,7 +604,7 @@ fun AspectRatioMenu(
     anchorBounds: IntRect? = null,
 ) {
     PlayerSelectionPopup(
-        title = "画面比例",
+        title = stringResource(R.string.w10v_aspect_ratio),
         showTitle = false,
         onDismissRequest = onDismiss,
         modifier = modifier,
@@ -571,7 +619,7 @@ fun AspectRatioMenu(
             val selected = ratio == currentRatio
             PlayerSelectionItem(
                 modifier = Modifier.playerPopupSelectedOption(selected),
-                text = ratio.displayName,
+                text = ratio.localizedDisplayName(),
                 index = index, optionCount = options.size,
                 selected = selected,
                 enabled = !selected,
@@ -605,13 +653,13 @@ fun AspectRatioButton(
         ) {
             AppIcon(
                 Icons.Outlined.Star,
-                contentDescription = "画面比例",
+                contentDescription = stringResource(R.string.w10v_aspect_ratio),
                 tint = Color.White,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             AppText(
-                text = currentRatio.displayName,
+                text = currentRatio.localizedDisplayName(),
                 color = Color.White,
                 style = MaterialTheme.typography.bodySmall
             )

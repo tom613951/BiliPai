@@ -84,14 +84,15 @@ internal fun shouldShowExternalPlaylistQueueBarOnContentTab(
 }
 
 internal fun resolveExternalPlaylistQueueTitle(
-    externalPlaylistSource: ExternalPlaylistSource
+    externalPlaylistSource: ExternalPlaylistSource,
+    context: android.content.Context? = null,
 ): String {
     return when (externalPlaylistSource) {
-        ExternalPlaylistSource.WATCH_LATER -> "稍后再看"
-        ExternalPlaylistSource.FAVORITE -> "收藏夹"
-        ExternalPlaylistSource.SPACE -> "UP主视频"
+        ExternalPlaylistSource.WATCH_LATER -> context?.getString(com.android.purebilibili.R.string.w10v_ext_watch_later) ?: "稍后再看"
+        ExternalPlaylistSource.FAVORITE -> context?.getString(com.android.purebilibili.R.string.w10v_ext_favorite) ?: "收藏夹"
+        ExternalPlaylistSource.SPACE -> context?.getString(com.android.purebilibili.R.string.w10v_ext_space) ?: "UP主视频"
         ExternalPlaylistSource.NONE,
-        ExternalPlaylistSource.UNKNOWN -> "播放队列"
+        ExternalPlaylistSource.UNKNOWN -> context?.getString(com.android.purebilibili.R.string.w10v_ext_queue) ?: "播放队列"
     }
 }
 
@@ -185,10 +186,12 @@ internal fun shouldApplyPipParamsUpdate(
     modeChanged: Boolean,
     boundsChanged: Boolean,
     elapsedSinceLastUpdateMs: Long,
-    minUpdateIntervalMs: Long = 400L
+    minUpdateIntervalMs: Long = 400L,
+    playbackStateChanged: Boolean = false,
+    initialBoundsAcquired: Boolean = false,
 ): Boolean {
     if (!pipModeEnabled) return false
-    if (modeChanged) return true
+    if (modeChanged || playbackStateChanged || initialBoundsAcquired) return true
     if (!boundsChanged) return false
     return elapsedSinceLastUpdateMs >= minUpdateIntervalMs
 }
@@ -328,7 +331,8 @@ internal fun resolveAutoPlayOverrideForInternalBvidSync(
 internal fun shouldSwitchCollectionVideoInsideCurrentDetailPage(
     targetBvid: String,
     currentBvid: String,
-    ugcSeason: UgcSeason?
+    ugcSeason: UgcSeason?,
+    fromRecommendation: Boolean = false,
 ): Boolean {
     val normalizedTargetBvid = targetBvid.trim()
     if (normalizedTargetBvid.isBlank()) {
@@ -336,6 +340,7 @@ internal fun shouldSwitchCollectionVideoInsideCurrentDetailPage(
     }
     // 合集内同一稿件的不同分 P 共用 BVID，也必须留在当前详情处理。
     if (normalizedTargetBvid == currentBvid.trim()) return true
+    if (fromRecommendation) return false
     return ugcSeason
         ?.sections
         .orEmpty()

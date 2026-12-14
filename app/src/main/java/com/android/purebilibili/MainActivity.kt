@@ -1,10 +1,13 @@
 // 文件路径: app/src/main/java/com/android/purebilibili/MainActivity.kt
 package com.android.purebilibili
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
 import com.android.purebilibili.core.util.toUserFriendlyMessage
 
 import com.android.purebilibili.feature.privacy.authenticatePrivacyAccess
 
+import com.android.purebilibili.core.ui.AppStatusPillHost
 import com.android.purebilibili.core.ui.components.AppSnackbarHost
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
@@ -15,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.app.PictureInPictureParams
+import android.app.SearchManager
 import android.app.HandoffActivityData
 import android.app.HandoffActivityDataRequestInfo
 import android.app.HandoffActivityParams
@@ -37,7 +41,6 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
@@ -46,6 +49,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
 import com.android.purebilibili.core.performance.bindPerformanceCapture
 import com.android.purebilibili.core.performance.PerformanceCapture
+import com.android.purebilibili.core.util.applyPlayerRequestedOrientation
+import com.android.purebilibili.core.util.resolveAppDisplayContext
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -90,7 +95,6 @@ import androidx.media3.ui.PlayerView
 import androidx.metrics.performance.JankStats
 import androidx.window.layout.WindowMetrics
 import androidx.window.layout.WindowMetricsCalculator
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.store.SettingsManager
 import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
@@ -122,6 +126,9 @@ import com.android.purebilibili.core.util.BilibiliNavigationTarget
 import com.android.purebilibili.core.util.BilibiliNavigationTargetParser
 import com.android.purebilibili.core.util.WindowWidthSizeClass
 import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.feature.home.components.cards.LocalVideoStatTextMeasurer
+import com.android.purebilibili.feature.plugin.LocalSponsorFeedBadgeGate
+import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeGate
 import com.android.purebilibili.feature.plugin.EyeProtectionOverlay
 import com.android.purebilibili.feature.plugin.PluginEffectHintHost
 import com.android.purebilibili.app.StartupRecovery
@@ -134,7 +141,7 @@ import com.android.purebilibili.feature.settings.AppUpdateDownloadState
 import com.android.purebilibili.feature.settings.AppUpdateDownloadStatus
 import com.android.purebilibili.feature.settings.AppUpdateInstallAction
 import com.android.purebilibili.feature.settings.AppLanguage
-import com.android.purebilibili.feature.settings.applyAppLanguage
+import com.android.purebilibili.feature.settings.applyStoredAppLanguageOnStartup
 import com.android.purebilibili.core.theme.resolveEffectiveDynamicColorEnabled
 import com.android.purebilibili.core.theme.buildDisplayMetricsSnapshot
 import com.android.purebilibili.core.theme.withDensityScale
@@ -149,6 +156,7 @@ import com.android.purebilibili.core.ui.components.AppCardShape
 import com.android.purebilibili.core.ui.components.LocalAppSingleChoicePresentation
 import com.android.purebilibili.core.ui.blur.BlurIntensity
 import com.android.purebilibili.core.ui.blur.ProvideUnifiedBlurIntensity
+import com.android.purebilibili.core.ui.foldable.FoldableUnfoldEffectHost
 import com.android.purebilibili.core.ui.performance.ProvideRuntimeVisualGuard
 import com.android.purebilibili.core.util.BilibiliUrlParser
 import com.android.purebilibili.core.util.LocalWindowSizeClass
@@ -160,6 +168,8 @@ import com.android.purebilibili.core.util.resolveSafeAndroidPipRational
 import com.android.purebilibili.data.repository.VideoRepository
 import com.android.purebilibili.feature.agreement.UserAgreementStore
 import com.android.purebilibili.feature.cast.LocalProxyServer
+import com.android.purebilibili.feature.home.HomeActivityFeedCheckpoint
+import com.android.purebilibili.feature.home.HomeActivityFeedSnapshot
 import com.android.purebilibili.feature.settings.completeAppUpdateDownload
 import com.android.purebilibili.feature.settings.downloadAppUpdateApk
 import com.android.purebilibili.feature.settings.failAppUpdateDownload
@@ -235,9 +245,11 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 private const val TAG = "MainActivity"
 private const val STATE_MAIN_ACTIVITY_INTENT = "main_activity_intent"
+private const val STATE_HOME_FEED_CHECKPOINT = "home_feed_checkpoint"
 internal const val EXTRA_PENDING_NAVIGATION_ROUTE = "pending_navigation_route"
 internal const val EXTRA_OPEN_ACTIVE_PLAYBACK = "open_active_playback"
 private val PLUGIN_INSTALL_HTTPS_HOSTS = setOf(
@@ -615,10 +627,12 @@ internal fun resolveSplashIconResIdForComponentClassName(className: String?): In
         else -> null
     }
     if (themePrefix != null) {
-        return biliPaiThemeIconResources[simpleName!!.removePrefix(themePrefix).removeSuffix("NoIcon").toInt()]
+        val index = simpleName!!.removePrefix(themePrefix).removeSuffix("NoIcon").toIntOrNull() ?: return 0
+        return biliPaiThemeIconResources.getOrElse(index) { 0 }
     }
     return when (className?.substringAfterLast('.')) {
         "MainActivityAliasBlueSnowMaid",
+        "MainActivityAliasBlueSnowMaidV2",
         "MainActivityAliasBlueSnowMaidNoIcon" -> R.mipmap.ic_launcher_blue_snow_maid
         "MainActivitySplashBlueSnowMaid" -> R.drawable.splash_icon_blue_snow_maid
         "MainActivityAliasBlueSnowMaidAnnouncement",
@@ -771,6 +785,7 @@ internal fun isExplicitNavigationEntry(
     hasSharedText: Boolean,
     hasDirectTarget: Boolean,
 ): Boolean = hasDirectTarget ||
+    action == Intent.ACTION_SEARCH ||
     (action == Intent.ACTION_VIEW && hasViewData) ||
     (action == Intent.ACTION_SEND && hasSharedText)
 
@@ -960,8 +975,42 @@ internal fun shouldRefreshMainActivitySystemThemeSnapshot(
     return previousSystemInDark != currentSystemInDark
 }
 
+@Composable
+private fun ProvideCommentDisplaySettings(
+    context: Context,
+    content: @Composable () -> Unit,
+) {
+    val commentDisplaySettings by remember(context) {
+        SettingsManager.getCommentDisplaySettings(context)
+    }.collectAsStateWithLifecycle(initialValue = SettingsManager.CommentDisplaySettings())
+    CompositionLocalProvider(
+        com.android.purebilibili.core.ui.LocalSubReplyPreviewLikesEnabled provides
+            commentDisplaySettings.subReplyPreviewLikesEnabled,
+        com.android.purebilibili.core.ui.LocalCommentIpLocationEnabled provides
+            commentDisplaySettings.commentIpLocationEnabled,
+        com.android.purebilibili.core.ui.LocalCommentSexEnabled provides
+            commentDisplaySettings.commentSexEnabled,
+        LocalDetailedCommentTimeEnabled provides
+            commentDisplaySettings.detailedCommentTimeEnabled,
+        com.android.purebilibili.core.ui.LocalCommentReplyPreviewVisible provides
+            commentDisplaySettings.commentReplyPreviewVisible,
+        com.android.purebilibili.core.ui.LocalCommentHideSearchKeywords provides
+            commentDisplaySettings.commentHideSearchKeywords,
+        content = content,
+    )
+}
+
 @OptIn(UnstableApi::class) // 解决 UnsafeOptInUsageError，因为 AppNavigation 内部使用了不稳定的 API
 class MainActivity : AppCompatActivity() {
+    private var savedHomeFeedId: String? = null
+    internal var restoredHomeFeed: HomeActivityFeedSnapshot? = null
+        private set
+
+    internal fun consumeRestoredHomeFeed() {
+        HomeActivityFeedCheckpoint.discard(restoredHomeFeed?.feed?.id)
+        restoredHomeFeed = null
+    }
+
     private var startupRecoveryRedirected = false
     
     //  PiP 状态
@@ -971,10 +1020,12 @@ class MainActivity : AppCompatActivity() {
     //  是否在视频页面 (用于决定是否进入 PiP)
     var isInVideoDetail by mutableStateOf(false)
     var isInAudioModeRoute by mutableStateOf(false)
+    var isInSurfaceViewPlaybackRoute by mutableStateOf(false)
     
     //  小窗管理器
     private lateinit var miniPlayerManager: MiniPlayerManager
     private var hasCompletedInitialResume = false
+    private var pausedSinceLaunch = false
     private var preferredDisplayModeIdSnapshot: Int? = null
     private var splashFlyoutEnabledAtCreate = false
     private var splashExitCallbackTriggered = false
@@ -1094,7 +1145,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         Logger.recordStartupStage("main_create")
-        applyAppLanguage(SettingsManager.getAppLanguageSync(this))
+        applyStoredAppLanguageOnStartup(SettingsManager.getAppLanguageSync(this))
         val launcherInfo = resolveForwardedLauncherActivityInfo(this, intent)
         resolveSplashThemeResIdForActivityClassName(launcherInfo?.targetActivity ?: launcherInfo?.name)
             .takeIf { it != 0 }
@@ -1140,6 +1191,10 @@ class MainActivity : AppCompatActivity() {
         }
         
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString(STATE_HOME_FEED_CHECKPOINT)?.let { checkpointId ->
+            restoredHomeFeed = HomeActivityFeedCheckpoint.take(checkpointId)
+            Logger.d(TAG, "Home feed checkpoint available=${restoredHomeFeed != null}")
+        }
         bindPerformanceCapture(kind = "main")
         lifecycleScope.launch {
             SettingsManager.getScreenDisplayModeId(this@MainActivity).collect { preferredModeId ->
@@ -1166,6 +1221,15 @@ class MainActivity : AppCompatActivity() {
         refreshSystemThemeSnapshot(reason = "create")
         
         refreshWindowMetrics()
+        if (
+            SettingsManager.getAppOrientationPolicySync(this) ==
+            com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE
+        ) {
+            applyPlayerRequestedOrientation(
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                displayContext = resolveAppDisplayContext(),
+            )
+        }
 
         if (splashFlyoutEnabled) {
             Logger.d(TAG, "🚀 Splash flyout exit listener registered")
@@ -1395,8 +1459,13 @@ class MainActivity : AppCompatActivity() {
             var startupUpdateCheckFinished by remember { mutableStateOf(false) }
             // Legacy state remains only for the retired in-place dialog path below.
             var startupUpdateDownloadState by remember { mutableStateOf(AppUpdateDownloadState()) }
-            var pendingCrashSnapshotPath by remember {
-                mutableStateOf(Logger.getPendingCrashSnapshotPath(context))
+            var pendingCrashSnapshotPath by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(context) {
+                pendingCrashSnapshotPath = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.android.purebilibili.core.performance.Android17Diagnostics
+                        .suppressAppUpdateCrashPrompt(context)
+                    Logger.getPendingCrashSnapshotPath(context)
+                }
             }
             var hasHandledCrashPrompt by remember { mutableStateOf(false) }
 
@@ -1467,19 +1536,10 @@ class MainActivity : AppCompatActivity() {
             val appThemeConfig by remember(context) {
                 SettingsManager.getAppThemeConfig(context)
             }.collectAsStateWithLifecycle(initialValue = SettingsManager.DEFAULT_INITIAL_APP_THEME_CONFIG)
-            val commentDisplaySettings by remember(context) {
-                SettingsManager.getCommentDisplaySettings(context)
-            }.collectAsStateWithLifecycle(initialValue = SettingsManager.CommentDisplaySettings())
             val replyPreviewReactions: com.android.purebilibili.feature.video.viewmodel.ReplyPreviewReactionViewModel =
                 androidx.lifecycle.viewmodel.compose.viewModel()
             val replyTranslations: com.android.purebilibili.feature.video.viewmodel.ReplyTranslationViewModel =
                 androidx.lifecycle.viewmodel.compose.viewModel()
-            val subReplyPreviewLikesEnabled = commentDisplaySettings.subReplyPreviewLikesEnabled
-            val commentIpLocationEnabled = commentDisplaySettings.commentIpLocationEnabled
-            val commentSexEnabled = commentDisplaySettings.commentSexEnabled
-            val detailedCommentTimeEnabled = commentDisplaySettings.detailedCommentTimeEnabled
-            val commentReplyPreviewVisible = commentDisplaySettings.commentReplyPreviewVisible
-            val commentHideSearchKeywords = commentDisplaySettings.commentHideSearchKeywords
             val liquidGlassEnabled = appThemeConfig.liquidGlassEnabled
             val uiEntranceAnimationEnabled = appThemeConfig.uiEntranceAnimationEnabled
             
@@ -1531,10 +1591,18 @@ class MainActivity : AppCompatActivity() {
                     android.graphics.Color.TRANSPARENT
                 )
             }
-            LaunchedEffect(useDarkTheme) {
+            val hideGlobalStatusBar by SettingsManager.getHideGlobalStatusBar(this@MainActivity)
+                .collectAsState(initial = remember { SettingsManager.getHideGlobalStatusBarSync(this@MainActivity) })
+            val appOrientationPolicy by SettingsManager.getAppOrientationPolicy(this@MainActivity)
+                .collectAsState(initial = remember { SettingsManager.getAppOrientationPolicySync(this@MainActivity) })
+            LaunchedEffect(useDarkTheme, hideGlobalStatusBar) {
                 enableEdgeToEdge(
                     statusBarStyle = edgeToEdgeSystemBarStyle,
                     navigationBarStyle = edgeToEdgeSystemBarStyle
+                )
+                com.android.purebilibili.core.ui.applyGlobalStatusBarPolicy(
+                    insetsController = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView),
+                    hideGlobalStatusBar = hideGlobalStatusBar,
                 )
             }
 
@@ -1631,21 +1699,21 @@ class MainActivity : AppCompatActivity() {
                         com.android.purebilibili.core.ui.blur.LocalProgressiveBlurRenderer provides
                             com.android.purebilibili.core.ui.blur.rememberWindowProgressiveBlurRenderer(),
                         com.android.purebilibili.feature.settings.LocalSettingsThemeConfiguration provides appThemeSettings,
+                        com.android.purebilibili.core.ui.LocalAppPhosphorDrawableResolver provides
+                            com.android.purebilibili.core.ui.resolveGlobalPhosphorDrawableResolver(appThemeSettings.settingsIconGlyphs),
                         com.android.purebilibili.core.ui.LocalAdaptiveScaffoldHazeFactory provides
                             { userEnabled -> com.android.purebilibili.core.ui.blur.rememberAppScaffoldHazeHandle(userEnabled) },
+                        com.android.purebilibili.core.ui.LocalHideGlobalStatusBar provides hideGlobalStatusBar,
+                        com.android.purebilibili.core.util.LocalAppOrientationPolicy provides appOrientationPolicy,
                         com.android.purebilibili.feature.video.ui.overlay.LocalPlayerControlsTimeoutSeconds provides playerControlsTimeout,
                         com.android.purebilibili.core.ui.components.LocalContentImageDarkTheme provides useDarkTheme,
                         com.android.purebilibili.core.ui.components.LocalContentImageSettings provides contentImages,
                         com.android.purebilibili.core.ui.components.LocalScrollFeedbackPreset provides scrollFeedbackPreset,
                         LocalDensity provides effectiveDensity,
+                        LocalSponsorFeedBadgeGate provides rememberSponsorFeedBadgeGate(),
+                        LocalVideoStatTextMeasurer provides androidx.compose.ui.text.rememberTextMeasurer(),
                         com.android.purebilibili.feature.video.viewmodel.LocalReplyPreviewReactions provides replyPreviewReactions,
                         com.android.purebilibili.feature.video.viewmodel.LocalReplyTranslation provides replyTranslations,
-                        com.android.purebilibili.core.ui.LocalSubReplyPreviewLikesEnabled provides subReplyPreviewLikesEnabled,
-                        com.android.purebilibili.core.ui.LocalCommentIpLocationEnabled provides commentIpLocationEnabled,
-                        com.android.purebilibili.core.ui.LocalCommentSexEnabled provides commentSexEnabled,
-                        LocalDetailedCommentTimeEnabled provides detailedCommentTimeEnabled,
-                        com.android.purebilibili.core.ui.LocalCommentReplyPreviewVisible provides commentReplyPreviewVisible,
-                        com.android.purebilibili.core.ui.LocalCommentHideSearchKeywords provides commentHideSearchKeywords,
                         LocalWindowSizeClass provides windowSizeClass,
                         LocalAppWindowAdaptiveInfo provides appWindowAdaptiveInfo,
                         com.android.purebilibili.core.ui.adaptive.LocalExternalDragShareEnabled provides externalDragShareEnabled,
@@ -1658,6 +1726,7 @@ class MainActivity : AppCompatActivity() {
                         LocalAppSingleChoicePresentation provides
                             appThemeSettings.singleChoicePresentation,
                     ) {
+                    ProvideCommentDisplaySettings(context = context) {
                     com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityNoticeHost()
                     com.android.purebilibili.feature.comment.visibility.PostedCommentVisibilityHost()
                     val isPipRenderingActive =
@@ -1727,29 +1796,42 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     var brandFeedbackBottomInset by remember { mutableStateOf(0.dp) }
-                    val appScreenshotSnackbarHostState = remember { SnackbarHostState() }
+                    val appBulletinController = com.android.purebilibili.core.ui.components.rememberAppBulletinController()
                     val isLandscapeAppScreenshot =
                         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                     val showAppScreenshotSaveFeedback: suspend (AppScreenshotResult, Uri?) -> Unit = { result, uri ->
-                        val message = when (result) {
-                            AppScreenshotResult.Success -> "截图已保存到相册（PNG）"
-                            AppScreenshotResult.Blocked -> "当前状态暂不支持截图"
+                        val message = context.getString(when (result) {
+                            AppScreenshotResult.Success -> R.string.w8s_screenshot_saved_png
+                            AppScreenshotResult.Blocked -> R.string.w8s_screenshot_unsupported
                             AppScreenshotResult.CaptureFailed,
-                            AppScreenshotResult.SaveFailed -> "截图失败，请稍后重试"
+                            AppScreenshotResult.SaveFailed -> R.string.w8s_screenshot_failed
+                        })
+                        val tone = when (result) {
+                            AppScreenshotResult.Success -> com.android.purebilibili.core.ui.components.AppBulletinTone.Success
+                            AppScreenshotResult.Blocked -> com.android.purebilibili.core.ui.components.AppBulletinTone.Neutral
+                            AppScreenshotResult.CaptureFailed,
+                            AppScreenshotResult.SaveFailed -> com.android.purebilibili.core.ui.components.AppBulletinTone.Warning
                         }
-                        if (shouldOfferAppScreenshotShare(isLandscapeAppScreenshot, result, uri != null)) {
-                            val snackbarResult = appScreenshotSnackbarHostState.showSnackbar(
+                        if (shouldOfferAppScreenshotShare(isLandscapeAppScreenshot, result, uri != null) && uri != null) {
+                            appBulletinController.show(
                                 message = message,
-                                actionLabel = "分享",
-                                duration = SnackbarDuration.Short
+                                tone = tone,
+                                actionLabel = context.getString(R.string.w8s_action_share),
+                                onAction = { shareAppScreenshot(context, uri) },
                             )
-                            if (snackbarResult == SnackbarResult.ActionPerformed && uri != null) {
-                                shareAppScreenshot(context, uri)
-                            }
                         } else {
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            appBulletinController.show(
+                                message = message,
+                                tone = tone,
+                            )
                         }
                     }
+                    FoldableUnfoldEffectHost(
+                        adaptiveInfo = appWindowAdaptiveInfo,
+                        isPipMode = isPipRenderingActive,
+                        isDarkTheme = useDarkTheme,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                    ) { foldableRootEffectModifier ->
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1775,7 +1857,10 @@ class MainActivity : AppCompatActivity() {
                                                         null
                                                     }
                                                     if (bitmap == null) {
-                                                        Toast.makeText(context, "截图失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                                        appBulletinController.show(
+                                                            message = context.getString(R.string.w8s_screenshot_failed),
+                                                            tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Warning,
+                                                        )
                                                     } else {
                                                         appScreenshotRegionBitmap?.recycle()
                                                         appScreenshotRegionBitmap = bitmap
@@ -1913,6 +1998,7 @@ class MainActivity : AppCompatActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .then(foldableRootEffectModifier)
                                         .dragAndDropTarget(
                                             shouldStartDragAndDrop = { event ->
                                                 event.mimeTypes().any { it.startsWith("text/") }
@@ -1938,6 +2024,7 @@ class MainActivity : AppCompatActivity() {
                                 ) {
                                 AppNavigation(
                                 miniPlayerManager = miniPlayerManager,
+                                bulletinController = appBulletinController,
                                 isInPipMode = isPipRenderingActive,
                                 entryDialogsBlocked = !startupUpdateCheckFinished || startupUpdateCheckResult != null ||
                                     (pendingCrashSnapshotPath != null && !hasHandledCrashPrompt),
@@ -1992,6 +2079,9 @@ class MainActivity : AppCompatActivity() {
                                     isInAudioModeRoute = false
                                     refreshAndroid17HandoffAvailability()
                                     Logger.d(TAG, "🎧 退出听视频页")
+                                },
+                                onSurfaceViewPlaybackRouteChanged = { active ->
+                                    isInSurfaceViewPlaybackRoute = active
                                 },
                                 onPrivacyAuthenticationRequired = this@MainActivity::authenticatePrivacyAccess,
                                 mainHazeState = mainHazeState, //  传递全局 Haze 状态
@@ -2265,7 +2355,7 @@ class MainActivity : AppCompatActivity() {
                         ) {
                             when (splashWallpaperLayout) {
                                 SplashWallpaperLayout.FULL_CROP -> {
-                                    AsyncImage(
+                                    PageAwareAsyncImage(
                                         model = splashUri,
                                         contentDescription = "Splash Wallpaper",
                                         alignment = BiasAlignment(0f, splashAlignmentBias),
@@ -2275,7 +2365,7 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 SplashWallpaperLayout.POSTER_CARD_BLUR_BG -> {
-                                    AsyncImage(
+                                    PageAwareAsyncImage(
                                         model = splashUri,
                                         contentDescription = null,
                                         alignment = BiasAlignment(0f, splashAlignmentBias),
@@ -2311,7 +2401,7 @@ class MainActivity : AppCompatActivity() {
                                                 shape = RoundedCornerShape(posterCardCornerRadius),
                                             )
                                     ) {
-                                        AsyncImage(
+                                        PageAwareAsyncImage(
                                             model = splashUri,
                                             contentDescription = "Splash Wallpaper Poster",
                                             alignment = BiasAlignment(0f, splashAlignmentBias),
@@ -2337,6 +2427,11 @@ class MainActivity : AppCompatActivity() {
                         extraBottomClearance = if (showAudioNowPlaying) 64.dp else 0.dp,
                         enabled = systemSplashExited && !customSplashVisible &&
                             !isPipRenderingActive && !isFullscreenPlayerLocked && appScreenshotRegionBitmap == null
+                    )
+
+                    AppStatusPillHost(
+                        enabled = systemSplashExited && !customSplashVisible &&
+                            !isPipRenderingActive && appScreenshotRegionBitmap == null,
                     )
 
                     appScreenshotRegionBitmap?.let { bitmap ->
@@ -2420,7 +2515,10 @@ class MainActivity : AppCompatActivity() {
                                         globalScreenshotPromptContext = null
                                         shareAppScreenshot(context, shareUri)
                                     } else {
-                                        Toast.makeText(context, "生成水印截图失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                        appBulletinController.show(
+                                            message = context.getString(R.string.w8s_watermark_failed),
+                                            tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Warning,
+                                        )
                                     }
                                 } finally {
                                     isGlobalScreenshotPromptBusy = false
@@ -2450,9 +2548,17 @@ class MainActivity : AppCompatActivity() {
                                         globalScreenshotPromptBitmap?.recycle()
                                         globalScreenshotPromptBitmap = null
                                         globalScreenshotPromptContext = null
-                                        Toast.makeText(context, "已保存带 BiliPai 水印的截图", Toast.LENGTH_SHORT).show()
+                                        appBulletinController.show(
+                                            message = context.getString(R.string.w8s_watermark_saved),
+                                            tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Success,
+                                            actionLabel = context.getString(R.string.w8s_action_share),
+                                            onAction = { shareAppScreenshot(context, savedUri) },
+                                        )
                                     } else {
-                                        Toast.makeText(context, "保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                        appBulletinController.show(
+                                            message = context.getString(R.string.w8s_save_failed_retry),
+                                            tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Warning,
+                                        )
                                     }
                                 } finally {
                                     isGlobalScreenshotPromptBusy = false
@@ -2466,14 +2572,6 @@ class MainActivity : AppCompatActivity() {
                                 globalScreenshotPromptContext = null
                             }
                         },
-                    )
-
-                    AppSnackbarHost(
-                        hostState = appScreenshotSnackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(WindowInsets.safeDrawing.asPaddingValues())
-                            .padding(16.dp)
                     )
 
                     startupUpdateCheckResult?.let { info ->
@@ -2492,7 +2590,7 @@ class MainActivity : AppCompatActivity() {
                             selectPreferredAppUpdateAsset(info.assets)
                         }
                         val releaseCommit = remember(info.buildMetadata?.gitCommitSha) {
-                            resolveBuildSourceValue(info.buildMetadata?.gitCommitSha, fallback = "未知")
+                            resolveBuildSourceValue(info.buildMetadata?.gitCommitSha, fallback = context.getString(R.string.w8s_unknown))
                         }
                         val releaseWorkflowSubtitle = remember(info.buildMetadata?.workflowRunId, info.buildMetadata?.releaseTag) {
                             resolveBuildSourceSubtitle(
@@ -2504,7 +2602,7 @@ class MainActivity : AppCompatActivity() {
                             if (info.verificationMetadata?.attestationUrl?.isNotBlank() == true) {
                                 "GitHub Attestation"
                             } else {
-                                "未提供"
+                                context.getString(R.string.w8s_not_provided)
                             }
                         }
                         val isDialogDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -2518,38 +2616,38 @@ class MainActivity : AppCompatActivity() {
                             onDismissRequest = { startupUpdateCheckResult = null },
                             title = {
                                 AppText(
-                                    text = "发现新版本 v${info.latestVersion}",
+                                    text = stringResource(R.string.w8s_update_new_version_format, info.latestVersion),
                                     color = dialogTextColors.titleColor
                                 )
                             },
                             text = {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     AppText(
-                                        text = "当前版本 v${info.currentVersion}",
+                                        text = stringResource(R.string.w8s_update_current_version_format, info.currentVersion),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = dialogTextColors.currentVersionColor
                                     )
                                     preferredAsset?.let { asset ->
                                         Spacer(modifier = Modifier.height(6.dp))
                                         AppText(
-                                            text = "安装包：${asset.name}",
+                                            text = stringResource(R.string.w8s_update_package_format, asset.name),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = dialogTextColors.currentVersionColor
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     AppText(
-                                        text = "Release 锁定：${if (info.releaseIsImmutable) "Immutable" else "可变"}",
+                                        text = stringResource(R.string.w8s_update_release_lock_format, if (info.releaseIsImmutable) "Immutable" else stringResource(R.string.w8s_update_release_mutable)),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = dialogTextColors.currentVersionColor
                                     )
                                     AppText(
-                                        text = "源码提交：$releaseCommit",
+                                        text = stringResource(R.string.w8s_update_commit_format, releaseCommit),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = dialogTextColors.currentVersionColor
                                     )
                                     AppText(
-                                        text = "构建来源：$releaseWorkflowSubtitle",
+                                        text = stringResource(R.string.w8s_update_build_source_format, releaseWorkflowSubtitle),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = dialogTextColors.currentVersionColor
                                     )
@@ -2562,12 +2660,12 @@ class MainActivity : AppCompatActivity() {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         AppText(
                                             text = when (startupUpdateDownloadState.status) {
-                                                AppUpdateDownloadStatus.QUEUED -> "等待网络后开始下载"
+                                                AppUpdateDownloadStatus.QUEUED -> stringResource(R.string.w8s_update_queued)
                                                 AppUpdateDownloadStatus.DOWNLOADING ->
-                                                    "下载中 ${(startupUpdateDownloadState.progress * 100).toInt()}%"
-                                                AppUpdateDownloadStatus.COMPLETED -> "下载完成，正在准备安装"
+                                                    stringResource(R.string.w8s_update_downloading_percent, (startupUpdateDownloadState.progress * 100).toInt())
+                                                AppUpdateDownloadStatus.COMPLETED -> stringResource(R.string.w8s_update_download_complete_install)
                                                 AppUpdateDownloadStatus.FAILED ->
-                                                    startupUpdateDownloadState.errorMessage ?: "下载失败"
+                                                    startupUpdateDownloadState.errorMessage ?: stringResource(R.string.w8s_update_download_failed)
                                                 AppUpdateDownloadStatus.IDLE -> ""
                                             },
                                             style = MaterialTheme.typography.bodySmall,
@@ -2621,24 +2719,30 @@ class MainActivity : AppCompatActivity() {
                                             )
                                             val installAction = installDownloadedAppUpdate(context, file)
                                             if (installAction == AppUpdateInstallAction.OPEN_UNKNOWN_SOURCES_SETTINGS) {
-                                                Toast.makeText(context, "请先允许安装未知来源应用", Toast.LENGTH_SHORT).show()
+                                                appBulletinController.show(
+                                                    message = context.getString(R.string.w8s_update_install_unknown_sources),
+                                                    tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Warning,
+                                                )
                                             }
                                         }.onFailure { error ->
                                             startupUpdateDownloadState = failAppUpdateDownload(
                                                 current = startupUpdateDownloadState,
-                                                errorMessage = error.message ?: "更新下载失败"
+                                                errorMessage = error.message ?: context.getString(R.string.w8s_update_download_failed_msg)
                                             )
-                                            Toast.makeText(context, error.toUserFriendlyMessage("更新下载失败"), Toast.LENGTH_SHORT).show()
+                                            appBulletinController.show(
+                                                message = error.toUserFriendlyMessage(context.getString(R.string.w8s_update_download_failed_msg)),
+                                                tone = com.android.purebilibili.core.ui.components.AppBulletinTone.Warning,
+                                            )
                                         }
                                     }
                                 }) {
                                     AppText(
                                         when {
-                                            preferredAsset == null -> "前往下载"
+                                            preferredAsset == null -> stringResource(R.string.w8s_update_go_download)
                                             startupUpdateDownloadState.status == AppUpdateDownloadStatus.DOWNLOADING ->
-                                                "下载中 ${(startupUpdateDownloadState.progress * 100).toInt()}%"
-                                            startupUpdateDownloadState.status == AppUpdateDownloadStatus.COMPLETED -> "安装更新"
-                                            else -> "立即更新"
+                                                stringResource(R.string.w8s_update_downloading_percent, (startupUpdateDownloadState.progress * 100).toInt())
+                                            startupUpdateDownloadState.status == AppUpdateDownloadStatus.COMPLETED -> stringResource(R.string.w8s_update_install)
+                                            else -> stringResource(R.string.w8s_update_now)
                                         }
                                     )
                                 }
@@ -2647,7 +2751,7 @@ class MainActivity : AppCompatActivity() {
                                 AppDialogAction(onClick = {
                                     startupUpdateCheckResult = null
                                     startupUpdateDownloadState = AppUpdateDownloadState()
-                                }) { AppText("稍后") }
+                                }) { AppText(stringResource(R.string.w8s_update_later)) }
                             }
                         )
                     }
@@ -2668,11 +2772,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             },
                             title = {
-                                AppText(text = "检测到上次闪退日志")
+                                AppText(text = stringResource(R.string.w8s_crash_dialog_title))
                             },
                             text = {
                                 AppText(
-                                    text = "应用已在私有目录保存一份脱敏后的崩溃快照，不会自动上传或写入公共下载目录。现在可以主动分享给开发者排查，也可以关闭提示。"
+                                    text = stringResource(R.string.w8s_crash_dialog_body)
                                 )
                             },
                             confirmButton = {
@@ -2683,7 +2787,7 @@ class MainActivity : AppCompatActivity() {
                                         Logger.clearPendingCrashSnapshot(context)
                                         pendingCrashSnapshotPath = null
                                     }
-                                }) { AppText("分享") }
+                                }) { AppText(stringResource(R.string.w8s_action_share)) }
                             },
                             dismissButton = {
                                 AppDialogAction(onClick = {
@@ -2692,11 +2796,13 @@ class MainActivity : AppCompatActivity() {
                                         Logger.clearPendingCrashSnapshot(context)
                                         pendingCrashSnapshotPath = null
                                     }
-                                }) { AppText("关闭") }
+                                }) { AppText(stringResource(R.string.w8s_action_close)) }
                             }
                         )
                     }
 
+                    }
+                    }
                     }
                 }
                 }
@@ -2843,7 +2949,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pausedSinceLaunch) {
+            pausedSinceLaunch = false
+            com.android.purebilibili.core.performance.Android17Diagnostics.discardAppUpdateInstallMarker(this)
+        }
         if (startupRecoveryRedirected) return
+        HomeActivityFeedCheckpoint.discard(savedHomeFeedId)
+        savedHomeFeedId = null
         preferredDisplayModeIdSnapshot?.let(::applyPreferredDisplayMode)
         refreshAndroid17HandoffAvailability()
         refreshSystemThemeSnapshot(reason = "resume")
@@ -2878,6 +2990,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        pausedSinceLaunch = true
         com.android.purebilibili.core.input.gamepad.GamepadControlEngine.detachActivity(this)
         if (!startupRecoveryRedirected) {
             StartupRecovery.onMainPaused(this)
@@ -2932,13 +3045,17 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) return
         if (!miniPlayerManager.shouldEnterPip() || miniPlayerManager.player?.isPlaying != true) return
         try {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(
-                    resolveSafeAndroidPipRational(
-                        videoWidth = miniPlayerManager.videoWidth,
-                        videoHeight = miniPlayerManager.videoHeight
-                    )
+            val audioModeAutoPipEnabled = SettingsManager.getAudioModeAutoPipEnabledSync(this)
+            val pipAspectRatio = if (isInAudioModeRoute) {
+                android.util.Rational(1, 1)
+            } else {
+                resolveSafeAndroidPipRational(
+                    videoWidth = miniPlayerManager.videoWidth,
+                    videoHeight = miniPlayerManager.videoHeight
                 )
+            }
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(pipAspectRatio)
                 .setActions(
                     buildPipPlaybackRemoteActions(
                         context = this,
@@ -2946,12 +3063,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 .apply {
-                    if (miniPlayerManager.isMiniMode) {
-                        miniPlayerManager.miniPlayerSourceBoundsPx?.let { setSourceRectHint(it) }
-                    }
+                    miniPlayerManager.resolvePipSourceBoundsPx()?.let(::setSourceRectHint)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         setAutoEnterEnabled(
-                            !isInAudioModeRoute && miniPlayerManager.player?.isPlaying == true
+                            (!isInAudioModeRoute || audioModeAutoPipEnabled) && miniPlayerManager.player?.isPlaying == true
                         )
                         setSeamlessResizeEnabled(true)
                     }
@@ -2979,7 +3094,18 @@ class MainActivity : AppCompatActivity() {
     }
     
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putParcelable(STATE_MAIN_ACTIVITY_INTENT, intent)
+        val currentIntent = intent
+        // 导航已经保存当前页面，旧的首页入口在重建时不能再重置返回栈。
+        val savedIntent = if (currentIntent != null && pendingNavigationRoute == null &&
+            currentIntent.getStringExtra(EXTRA_PENDING_NAVIGATION_ROUTE) == ScreenRoutes.Home.route
+        ) {
+            Intent(currentIntent).apply { removeExtra(EXTRA_PENDING_NAVIGATION_ROUTE) }
+        } else currentIntent
+        outState.putParcelable(STATE_MAIN_ACTIVITY_INTENT, savedIntent)
+        if (!startupRecoveryRedirected) {
+            savedHomeFeedId = HomeActivityFeedCheckpoint.save(this, restoredHomeFeed)
+            savedHomeFeedId?.let { outState.putString(STATE_HOME_FEED_CHECKPOINT, it) }
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -3015,6 +3141,10 @@ class MainActivity : AppCompatActivity() {
     private var intentLinkRequestId = 0L
     private var resolvingIntentLink by mutableStateOf(false)
 
+    internal fun requestHomeFromPlayback() {
+        pendingNavigationRoute = ScreenRoutes.Home.route
+    }
+
     private fun cancelIntentLinkResolution() {
         intentLinkRequestId++
         intentLinkJob?.cancel()
@@ -3028,6 +3158,10 @@ class MainActivity : AppCompatActivity() {
      */
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_SEARCH) {
+            openExternalSearch(intent.getStringExtra(SearchManager.QUERY))
+            return
+        }
         if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) {
             cancelIntentLinkResolution()
         }
@@ -3106,7 +3240,11 @@ class MainActivity : AppCompatActivity() {
                     
                     // 🚀 App Shortcuts: bilipai:// scheme
                     if (scheme == "bilipai") {
-                        pendingRoute = host  // e.g., "search", "dynamic", "favorite", "history"
+                        if (host == "search") {
+                            openExternalSearch(uri.getQueryParameter("keyword"))
+                            return
+                        }
+                        pendingRoute = host  // e.g., "dynamic", "favorite", "history"
                         Logger.d(TAG, "🚀 App Shortcut detected: $host")
                     } else {
                         resolveIntentLinkAndNavigate(uri.toString())
@@ -3137,6 +3275,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun openExternalSearch(keyword: String?) {
+        cancelIntentLinkResolution()
+        pendingSearchKeyword = keyword?.trim()?.takeIf { it.isNotEmpty() }
+        pendingNavigationRoute = ScreenRoutes.Search.route
+    }
     
     private fun resolveIntentLinkAndNavigate(rawInput: String) {
         cancelIntentLinkResolution()
@@ -3158,9 +3302,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 ensureActive()
                 if (target != null && resolvedTarget == null) {
-                    android.widget.Toast.makeText(
-                        this@MainActivity, R.string.video_link_part_unavailable, android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                    AppStatusPillBus.showOrToast(
+                        this@MainActivity,
+                        R.string.video_link_part_unavailable,
+                    )
                     return@launch
                 }
                 val navigation = resolvedTarget?.let(::resolveMainActivityLinkNavigation)
@@ -3173,9 +3318,10 @@ class MainActivity : AppCompatActivity() {
                     pendingNavigationRoute = fallbackRoute
                 } else {
                     Logger.w(TAG, "无法解析入口链接: $rawInput")
-                    android.widget.Toast.makeText(
-                        this@MainActivity, R.string.external_link_unavailable, android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                    AppStatusPillBus.showOrToast(
+                        this@MainActivity,
+                        R.string.external_link_unavailable,
+                    )
                 }
             } finally {
                 if (requestId == intentLinkRequestId) resolvingIntentLink = false
@@ -3204,6 +3350,8 @@ class MainActivity : AppCompatActivity() {
             super.onDestroy()
             return
         }
+        if (isFinishing) HomeActivityFeedCheckpoint.discard(savedHomeFeedId)
+        Logger.d(TAG, "onDestroy: finishing=$isFinishing changingConfigurations=$isChangingConfigurations")
         PlaybackHandoffRegistry.setAvailabilityListener(null)
         if (Build.VERSION.SDK_INT >= 37 && android17HandoffEnabled) {
             setHandoffEnabled(false, null)

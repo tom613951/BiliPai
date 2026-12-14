@@ -1,7 +1,7 @@
 package com.android.purebilibili.feature.home.components
 
 import com.android.purebilibili.core.ui.AppContentColors
-import com.android.purebilibili.core.ui.components.liquidDockViewport
+import com.android.purebilibili.core.ui.components.liquidDockScrollViewport
 
 
 import androidx.compose.foundation.layout.Box
@@ -19,6 +19,7 @@ import com.android.purebilibili.core.ui.components.AppMaterial3Toolbar
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.size
@@ -92,6 +93,51 @@ internal fun resolveHomeTopTabSelectedContentColor(
     backgroundColor = shellColor,
 )
 
+internal data class HomeTopTabHingeSafeSlot(
+    val maxWidthDp: Float,
+    val alignment: Alignment,
+)
+
+/**
+ * 竖向分离折痕（Book 姿态）下把顶部标签胶囊收束到单侧半屏，避免被中线折痕劈成两半；
+ * 启用左右侧悬浮竖栏时与竖栏同侧落位，否则靠起始侧（与底栏 Book 姿态一致）。
+ */
+internal fun resolveHomeTopTabHingeSafeSlot(
+    containerWidthDp: Float,
+    maxDockWidthDp: Float,
+    shouldAvoidHinge: Boolean,
+    hingeOrientation: com.android.purebilibili.core.util.AppHingeOrientation,
+    hingeLeftDp: Float? = null,
+    hingeRightDp: Float? = null,
+    verticalDockPlacement: com.android.purebilibili.core.store.navigation.PhoneDockPlacement? = null,
+    hingeClearanceDp: Float = 12f,
+): HomeTopTabHingeSafeSlot {
+    val baseMax = minOf(containerWidthDp, maxDockWidthDp).coerceAtLeast(0f)
+    if (!shouldAvoidHinge ||
+        hingeOrientation != com.android.purebilibili.core.util.AppHingeOrientation.Vertical ||
+        containerWidthDp <= 0f
+    ) {
+        return HomeTopTabHingeSafeSlot(maxWidthDp = baseMax, alignment = Alignment.Center)
+    }
+    val alignEnd = verticalDockPlacement == com.android.purebilibili.core.store.navigation.PhoneDockPlacement.Right
+    val halfWidthDp = if (hingeLeftDp != null && hingeRightDp != null && hingeRightDp >= hingeLeftDp) {
+        if (alignEnd) {
+            (containerWidthDp - hingeRightDp - hingeClearanceDp).coerceAtLeast(0f)
+        } else {
+            (hingeLeftDp - hingeClearanceDp).coerceAtLeast(0f)
+        }
+    } else {
+        (containerWidthDp * 0.5f - hingeClearanceDp).coerceAtLeast(0f)
+    }
+    if (halfWidthDp < 160f) {
+        return HomeTopTabHingeSafeSlot(maxWidthDp = baseMax, alignment = Alignment.Center)
+    }
+    return HomeTopTabHingeSafeSlot(
+        maxWidthDp = minOf(baseMax, halfWidthDp),
+        alignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart,
+    )
+}
+
 /** Uses shared dock width policy with the top shell's own corner geometry. */
 internal fun resolveHomeTopTabFloatingDockWidth(
     containerWidth: Dp,
@@ -154,8 +200,11 @@ internal fun HomeTopTabFloatingDock(
 ) {
     if (categories.isEmpty()) return
     if (shouldUseOfficialMiuixHomeTopTabs(LocalAppUiStyle.current, liquidGlassEffectsEnabled) && showText && !showIcon) {
+        val categoryOptions = remember(categories) {
+            categories.mapIndexed { index, label -> com.android.purebilibili.core.ui.components.AppSegmentOption(index, label) }
+        }
         com.android.purebilibili.core.ui.components.AppNativeTabRow(
-            options = categories.mapIndexed { index, label -> com.android.purebilibili.core.ui.components.AppSegmentOption(index, label) },
+            options = categoryOptions,
             selectedValue = selectedIndex,
             onSelectionChange = { index -> if (index == selectedIndex) onReselected() else onSelected(index) },
             modifier = modifier,
@@ -288,8 +337,10 @@ internal fun HomeTopTabFloatingDock(
             indicatorWidthDp = (itemWidth ?: dockHeight).value,
             geometryMode = geometryMode,
         )
-        Modifier.liquidDockViewport(
+        Modifier.liquidDockScrollViewport(
+            scrollState = scrollState,
             verticalOverflow = captureInsets.verticalDp.dp,
+            horizontalBloomOverflow = captureInsets.horizontalDp.dp,
         )
     } else Modifier
     BottomBarFloatingSegmentedControl(

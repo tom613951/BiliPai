@@ -22,20 +22,26 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.VideoCardMorphScale
+import com.android.purebilibili.core.ui.transition.VideoCardMorphSpringSet
+import com.android.purebilibili.core.ui.transition.VideoCardMorphSprings
 import com.android.purebilibili.core.ui.transition.resolveVideoCardMorphScale
-import com.android.purebilibili.core.ui.transition.resolveVideoCardMorphCornerPx
+import com.android.purebilibili.core.ui.transition.resolveVideoCardMorphCornerRadii
 import com.android.purebilibili.core.ui.transition.resolveVideoCardSourceClipRadiusPx
+import com.android.purebilibili.navigation3.WindowCornerRadii
 import com.android.purebilibili.core.ui.transition.VideoHeroMotionSpec
 import com.android.purebilibili.core.ui.transition.VideoHeroMotionTokens
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionSettleState
 import com.android.purebilibili.core.ui.transition.resolveVideoCardNativeBodyPresence
 import com.android.purebilibili.core.ui.transition.resolveVideoHeroMotionSpec
 import com.android.purebilibili.core.ui.transition.resolveVideoHeroLandingScale
+import kotlin.math.PI
+import kotlin.math.sin
 import top.yukonga.miuix.kmp.nav.transition.NavMotion
 import top.yukonga.miuix.kmp.nav.transition.NavRole
 import top.yukonga.miuix.kmp.nav.transition.NavSettle
 import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
 import top.yukonga.miuix.kmp.nav.transition.NavTransition
+import com.android.purebilibili.navigation3.landingVelocity
 import top.yukonga.miuix.kmp.nav.transition.NavTransitionScope
 import top.yukonga.miuix.kmp.nav.transition.NavSettlePhase
 
@@ -116,6 +122,24 @@ internal fun resolveMiuixVideoCardBackingColor(sourceRoute: String?, surface: Co
     if (sourceRoute?.substringBefore('?')?.startsWith("video/") == true) Color.Black else surface
 
 internal const val MIUIX_VIDEO_CARD_FLOATING_CORNER_DP = 28f
+
+/**
+ * 飞行中段的轻量硬件投影（两端归零），改善浅色模式下“白卡飞过白底”的层级分离感。
+ */
+internal fun resolveMiuixVideoCardShadowElevationPx(
+    morphProgress: Float,
+    density: Float,
+    sourceLayout: VideoCardSourceLayout = VideoCardSourceLayout.COVER_ONLY,
+    sourceCornerDp: Int = 16,
+    reducedMotion: Boolean = false,
+): Float {
+    if (reducedMotion || !morphProgress.isFinite() || !density.isFinite() || density <= 0f) return 0f
+    val morph = morphProgress.coerceIn(0f, 1f)
+    if (morph <= 0.005f || morph >= 0.995f) return 0f
+    val envelope = sin(PI.toFloat() * morph)
+    val maxDp = if (sourceLayout == VideoCardSourceLayout.SIDE_BY_SIDE && sourceCornerDp == 0) 8f else 14f
+    return maxDp * density * envelope
+}
 
 internal fun resolveMiuixVideoCardGestureCornerPx(
     sourceCornerPx: Float,
@@ -250,10 +274,67 @@ internal class MiuixVideoCardClipShape(
     var radiusX: Float = 0f,
     var radiusY: Float = 0f,
 ) : Shape {
+    var topLeftRadiusX: Float = Float.NaN
+    var topLeftRadiusY: Float = Float.NaN
+    var topRightRadiusX: Float = Float.NaN
+    var topRightRadiusY: Float = Float.NaN
+    var bottomRightRadiusX: Float = Float.NaN
+    var bottomRightRadiusY: Float = Float.NaN
+    var bottomLeftRadiusX: Float = Float.NaN
+    var bottomLeftRadiusY: Float = Float.NaN
+
+    fun setPerCornerRadii(
+        topLeftX: Float,
+        topLeftY: Float,
+        topRightX: Float,
+        topRightY: Float,
+        bottomRightX: Float,
+        bottomRightY: Float,
+        bottomLeftX: Float,
+        bottomLeftY: Float,
+    ) {
+        topLeftRadiusX = topLeftX
+        topLeftRadiusY = topLeftY
+        topRightRadiusX = topRightX
+        topRightRadiusY = topRightY
+        bottomRightRadiusX = bottomRightX
+        bottomRightRadiusY = bottomRightY
+        bottomLeftRadiusX = bottomLeftX
+        bottomLeftRadiusY = bottomLeftY
+        radiusX = topLeftX
+        radiusY = topLeftY
+    }
+
+    fun matchesPerCornerRadii(
+        topLeftX: Float,
+        topLeftY: Float,
+        topRightX: Float,
+        topRightY: Float,
+        bottomRightX: Float,
+        bottomRightY: Float,
+        bottomLeftX: Float,
+        bottomLeftY: Float,
+        epsilon: Float = 0.05f,
+    ): Boolean = !topLeftRadiusX.isNaN() &&
+        kotlin.math.abs(topLeftRadiusX - topLeftX) <= epsilon &&
+        kotlin.math.abs(topLeftRadiusY - topLeftY) <= epsilon &&
+        kotlin.math.abs(topRightRadiusX - topRightX) <= epsilon &&
+        kotlin.math.abs(topRightRadiusY - topRightY) <= epsilon &&
+        kotlin.math.abs(bottomRightRadiusX - bottomRightX) <= epsilon &&
+        kotlin.math.abs(bottomRightRadiusY - bottomRightY) <= epsilon &&
+        kotlin.math.abs(bottomLeftRadiusX - bottomLeftX) <= epsilon &&
+        kotlin.math.abs(bottomLeftRadiusY - bottomLeftY) <= epsilon
+
     private var lastWidth = -1f
     private var lastHeight = -1f
-    private var lastRadiusX = -1f
-    private var lastRadiusY = -1f
+    private var lastTopLeftX = -1f
+    private var lastTopLeftY = -1f
+    private var lastTopRightX = -1f
+    private var lastTopRightY = -1f
+    private var lastBottomRightX = -1f
+    private var lastBottomRightY = -1f
+    private var lastBottomLeftX = -1f
+    private var lastBottomLeftY = -1f
     private var cachedOutline: Outline? = null
 
     override fun createOutline(
@@ -261,25 +342,46 @@ internal class MiuixVideoCardClipShape(
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val rx = radiusX.coerceIn(0f, size.width / 2f)
-        val ry = radiusY.coerceIn(0f, size.height / 2f)
+        val halfW = size.width / 2f
+        val halfH = size.height / 2f
+        val perCorner = !topLeftRadiusX.isNaN()
+        val tlX = (if (perCorner) topLeftRadiusX else radiusX).coerceIn(0f, halfW)
+        val tlY = (if (perCorner) topLeftRadiusY else radiusY).coerceIn(0f, halfH)
+        val trX = (if (perCorner) topRightRadiusX else radiusX).coerceIn(0f, halfW)
+        val trY = (if (perCorner) topRightRadiusY else radiusY).coerceIn(0f, halfH)
+        val brX = (if (perCorner) bottomRightRadiusX else radiusX).coerceIn(0f, halfW)
+        val brY = (if (perCorner) bottomRightRadiusY else radiusY).coerceIn(0f, halfH)
+        val blX = (if (perCorner) bottomLeftRadiusX else radiusX).coerceIn(0f, halfW)
+        val blY = (if (perCorner) bottomLeftRadiusY else radiusY).coerceIn(0f, halfH)
         val current = cachedOutline
         if (current != null && lastWidth == size.width && lastHeight == size.height &&
-            lastRadiusX == rx && lastRadiusY == ry
+            lastTopLeftX == tlX && lastTopLeftY == tlY &&
+            lastTopRightX == trX && lastTopRightY == trY &&
+            lastBottomRightX == brX && lastBottomRightY == brY &&
+            lastBottomLeftX == blX && lastBottomLeftY == blY
         ) {
             return current
         }
         lastWidth = size.width
         lastHeight = size.height
-        lastRadiusX = rx
-        lastRadiusY = ry
+        lastTopLeftX = tlX
+        lastTopLeftY = tlY
+        lastTopRightX = trX
+        lastTopRightY = trY
+        lastBottomRightX = brX
+        lastBottomRightY = brY
+        lastBottomLeftX = blX
+        lastBottomLeftY = blY
         val outline = Outline.Rounded(
             RoundRect(
-                rect = Rect(0f, 0f, size.width, size.height),
-                cornerRadius = CornerRadius(
-                    x = rx,
-                    y = ry,
-                ),
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                topLeftCornerRadius = CornerRadius(tlX, tlY),
+                topRightCornerRadius = CornerRadius(trX, trY),
+                bottomRightCornerRadius = CornerRadius(brX, brY),
+                bottomLeftCornerRadius = CornerRadius(blX, blY),
             ),
         )
         cachedOutline = outline
@@ -289,12 +391,29 @@ internal class MiuixVideoCardClipShape(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is MiuixVideoCardClipShape) return false
-        return radiusX == other.radiusX && radiusY == other.radiusY
+        return radiusX == other.radiusX &&
+            radiusY == other.radiusY &&
+            topLeftRadiusX.toBits() == other.topLeftRadiusX.toBits() &&
+            topLeftRadiusY.toBits() == other.topLeftRadiusY.toBits() &&
+            topRightRadiusX.toBits() == other.topRightRadiusX.toBits() &&
+            topRightRadiusY.toBits() == other.topRightRadiusY.toBits() &&
+            bottomRightRadiusX.toBits() == other.bottomRightRadiusX.toBits() &&
+            bottomRightRadiusY.toBits() == other.bottomRightRadiusY.toBits() &&
+            bottomLeftRadiusX.toBits() == other.bottomLeftRadiusX.toBits() &&
+            bottomLeftRadiusY.toBits() == other.bottomLeftRadiusY.toBits()
     }
 
     override fun hashCode(): Int {
         var result = radiusX.hashCode()
         result = 31 * result + radiusY.hashCode()
+        result = 31 * result + topLeftRadiusX.toBits()
+        result = 31 * result + topLeftRadiusY.toBits()
+        result = 31 * result + topRightRadiusX.toBits()
+        result = 31 * result + topRightRadiusY.toBits()
+        result = 31 * result + bottomRightRadiusX.toBits()
+        result = 31 * result + bottomRightRadiusY.toBits()
+        result = 31 * result + bottomLeftRadiusX.toBits()
+        result = 31 * result + bottomLeftRadiusY.toBits()
         return result
     }
 }
@@ -323,6 +442,7 @@ internal fun resolveMiuixVideoCardContentCompensation(
 /** Deferred bridge to the top video entry's live Miuix driver. */
 internal class MiuixVideoCardTransitionProgress(
     private val durationScaleProvider: () -> Float = { 1f },
+    private val springSetProvider: () -> VideoCardMorphSpringSet = { VideoCardMorphSprings.default },
 ) {
     private var topScope: NavTransitionScope? by mutableStateOf(null)
     // These predicates are also called from composition and card draw modifiers. Only
@@ -339,7 +459,7 @@ internal class MiuixVideoCardTransitionProgress(
     private var spatialFrameSequence = Long.MIN_VALUE
     private var spatialScope: NavTransitionScope? = null
     private var spatialSettle: NavSettle? = null
-    private var spatialElapsed = Float.NaN
+    private var spatialElapsedNanos = Long.MIN_VALUE
     private var spatialDriver = Float.NaN
     private var spatialResult = com.android.purebilibili.core.ui.transition.VideoCardMorphFrame.at(0f)
 
@@ -349,13 +469,13 @@ internal class MiuixVideoCardTransitionProgress(
             return com.android.purebilibili.core.ui.transition.VideoCardMorphFrame.at(1f)
         }
         val settle = scope.settle
-        val elapsed = settle?.elapsedMillis ?: 0f
+        val elapsedNanos = settle?.elapsedNanos ?: 0L
         if (spatialFrameSequence == localFrameSequence && spatialScope === scope &&
-            spatialSettle === settle && spatialElapsed == elapsed && spatialDriver == driver) return spatialResult
+            spatialSettle === settle && spatialElapsedNanos == elapsedNanos && spatialDriver == driver) return spatialResult
         spatialFrameSequence = localFrameSequence
         spatialScope = scope
         spatialSettle = settle
-        spatialElapsed = elapsed
+        spatialElapsedNanos = elapsedNanos
         spatialDriver = driver
         val durationScale = durationScaleProvider()
         if (durationScale <= 0f) {
@@ -367,10 +487,12 @@ internal class MiuixVideoCardTransitionProgress(
             settlement = settle,
             targetDepth = if (settle?.phase == NavSettlePhase.Cancel) 1f
                 else if (scope.role == NavRole.Outgoing || settle?.phase == NavSettlePhase.Commit) 0f else 1f,
-            elapsedNanos = (elapsed / durationScale * 1_000_000).toLong(),
+            elapsedNanos = (elapsedNanos.toDouble() / durationScale.toDouble()).toLong(),
             gestureActive = scope.gesture != null && settle == null,
             frameNanos = System.nanoTime(),
             durationScale = durationScale,
+            springs = springSetProvider(),
+            releaseVelocity = settle?.releaseVelocity ?: Float.NaN,
         )
         return spatialResult
     }
@@ -513,6 +635,8 @@ internal class MiuixVideoCardTransitionProgress(
 
     fun depthOrNull(): Float? = topScope?.let { spatialFrame(it).size }
 
+    fun landingVelocity(): Float = topScope?.landingVelocity() ?: 0f
+
     fun releaseVelocity(): Float = topScope?.settle?.releaseVelocity ?: 0f
 
     fun settleStateOrNull(): VideoCardTransitionSettleState? = settleState
@@ -572,14 +696,24 @@ internal fun resolveVideoHeroNavMotion(
         cancel = NavSettleSpec.Tween(spec.cancelDurationMillis, spec.cancelSpatialSpec),
         programmatic = NavSettleSpec.Tween(spec.enterDurationMillis, spec.enterSpatialSpec),
     )
-    val springs = com.android.purebilibili.core.ui.transition.VideoCardMorphSprings
+    val springs = VideoCardMorphSprings.forHeroMotionSpec(spec)
     fun androidx.compose.animation.core.SpringSpec<Float>.nav() = NavSettleSpec.Spring(
         dampingRatio = dampingRatio, stiffness = stiffness, visibilityThreshold = .001f,
     )
+    val programmaticSpec = if (
+        if (returning) spec.usesExplicitReturnCurveTween else spec.usesExplicitEnterCurveTween
+    ) {
+        NavSettleSpec.Tween(
+            durationMillis = if (returning) spec.returnDurationMillis else spec.enterDurationMillis,
+            easing = if (returning) spec.returnSpatialSpec else spec.enterSpatialSpec,
+        )
+    } else {
+        (if (returning) springs.returnLifetime else springs.enterLifetime).nav()
+    }
     return NavMotion(
         commit = springs.returnLifetime.nav(),
         cancel = springs.enterLifetime.nav(),
-        programmatic = (if (returning) springs.returnLifetime else springs.enterLifetime).nav(),
+        programmatic = programmaticSpec,
     )
 }
 
@@ -602,6 +736,7 @@ internal fun miuixVideoCardNavTransition(
     deviceCornerDp: Dp = 32.dp,
     sourceLayout: VideoCardSourceLayout = VideoCardSourceLayout.COVER_ONLY,
     sourceCoverCornerDp: Float? = null,
+    windowCornerRadiiProvider: (() -> WindowCornerRadii?)? = null,
 ): NavTransition {
     val bounds = sourceBounds?.takeIf { it.width > 1f && it.height > 1f }
         ?: return fallback
@@ -663,30 +798,66 @@ internal fun miuixVideoCardNavTransition(
                         alpha = 1f
                         val needsClip = morph < 0.999f
                         clip = needsClip
-                        // 圆角终点是窗口圆角（引擎 leashCorner 同语义）：展开中保持系统圆角的
-                        // 丰润感，不收缩归零；落位帧整页铺满屏幕，硬件圆角接管，无跳变。
+                        // 圆角终点是窗口实际贴合的四角半径（分屏/侧栏贴边角归零，屏幕贴边角保留物理圆角）。
                         val sourceRadiusPx = resolveVideoCardSourceClipRadiusPx(
                             corner.dp.toPx(), sourceCoverCornerDp, density,
                         )
-                        val physicalRadius = resolveVideoCardMorphCornerPx(
-                            sourceRadiusPx, deviceCornerDp.toPx(), frame.corner,
-                            width * outerScaleX, height * outerScaleY,
+                        val fallbackWindowRadiusPx = deviceCornerDp.toPx()
+                        val resolvedWindowCorners = windowCornerRadiiProvider?.invoke()
+                        val physicalCorners = resolveVideoCardMorphCornerRadii(
+                            sourceRadius = sourceRadiusPx,
+                            targetTopLeft = resolvedWindowCorners?.topLeft ?: fallbackWindowRadiusPx,
+                            targetTopRight = resolvedWindowCorners?.topRight ?: fallbackWindowRadiusPx,
+                            targetBottomRight = resolvedWindowCorners?.bottomRight ?: fallbackWindowRadiusPx,
+                            targetBottomLeft = resolvedWindowCorners?.bottomLeft ?: fallbackWindowRadiusPx,
+                            progress = frame.corner,
+                            visibleWidth = width * outerScaleX,
+                            visibleHeight = height * outerScaleY,
                         )
-                        val radX = physicalRadius / outerScaleX.coerceAtLeast(0.01f)
-                        val radY = physicalRadius / outerScaleY.coerceAtLeast(0.01f)
+                        val invScaleX = 1f / outerScaleX.coerceAtLeast(0.01f)
+                        val invScaleY = 1f / outerScaleY.coerceAtLeast(0.01f)
+                        val tlX = physicalCorners.topLeft * invScaleX
+                        val tlY = physicalCorners.topLeft * invScaleY
+                        val trX = physicalCorners.topRight * invScaleX
+                        val trY = physicalCorners.topRight * invScaleY
+                        val brX = physicalCorners.bottomRight * invScaleX
+                        val brY = physicalCorners.bottomRight * invScaleY
+                        val blX = physicalCorners.bottomLeft * invScaleX
+                        val blY = physicalCorners.bottomLeft * invScaleY
                         val activeShape = if (useShapeA) clipShapeA else clipShapeB
                         if (!needsClip) {
-                            // 展开完成后同时清除圆角轮廓，避免旧系统保留进场遮罩直到尺寸改变。
+                            // 展开完成后同时清除圆角轮廓与飞行投影，避免旧系统保留进场遮罩直到尺寸改变。
                             shape = androidx.compose.ui.graphics.RectangleShape
-                        } else if (kotlin.math.abs(activeShape.radiusX - radX) > 0.05f || kotlin.math.abs(activeShape.radiusY - radY) > 0.05f) {
-                            useShapeA = !useShapeA
-                            val nextShape = if (useShapeA) clipShapeA else clipShapeB
-                            nextShape.radiusX = radX
-                            nextShape.radiusY = radY
-                            shape = nextShape
+                            shadowElevation = 0f
                         } else {
-                            shape = activeShape
+                            if (!activeShape.matchesPerCornerRadii(tlX, tlY, trX, trY, brX, brY, blX, blY)) {
+                                useShapeA = !useShapeA
+                                val nextShape = if (useShapeA) clipShapeA else clipShapeB
+                                nextShape.setPerCornerRadii(tlX, tlY, trX, trY, brX, brY, blX, blY)
+                                shape = nextShape
+                            } else {
+                                shape = activeShape
+                            }
+                            shadowElevation = resolveMiuixVideoCardShadowElevationPx(
+                                morphProgress = morph,
+                                density = density,
+                                sourceLayout = sourceLayout,
+                                sourceCornerDp = corner,
+                                reducedMotion = heroMotionSpec.reducedMotion,
+                            )
+                            ambientShadowColor = Color.Black.copy(alpha = 0.22f)
+                            spotShadowColor = Color.Black.copy(alpha = 0.28f)
                         }
+                    } else {
+                        // 详情页在未展开完时被新子页压入栈底（depth > 0f），必须复位变换避免卡在缩放态。
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationX = 0f
+                        translationY = 0f
+                        alpha = 1f
+                        clip = false
+                        shadowElevation = 0f
+                        shape = androidx.compose.ui.graphics.RectangleShape
                     }
                     // 联盟引擎不动被覆盖页：背景只有遮罩暗化与模糊，无缩放、无覆盖圆角。
                 }.graphicsLayer {
@@ -720,6 +891,10 @@ internal fun miuixVideoCardNavTransition(
                             MiuixVideoCardContentScale.FillWidthTop -> TransformOrigin(0.5f, 0f)
                             MiuixVideoCardContentScale.CropCenter -> TransformOrigin.Center
                         }
+                    } else {
+                        scaleX = 1f
+                        scaleY = 1f
+                        transformOrigin = TransformOrigin.Center
                     }
                 }.zIndex(1f)
         }

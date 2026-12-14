@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.download
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
@@ -51,6 +53,9 @@ import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchField
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.PinyinUtils
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -60,6 +65,7 @@ internal fun BatchDownloadDialog(
     qualityOptions: List<Pair<Int, String>>,
     currentQuality: Int,
     downloadedIds: Set<String>,
+    audioDownloadedIds: Set<String> = emptySet(),
     onConfirm: (Int, DownloadOptions, List<BatchDownloadCandidate>) -> Unit,
     onDismiss: () -> Unit,
     isLoadingCandidates: Boolean = false,
@@ -106,7 +112,16 @@ internal fun BatchDownloadDialog(
         }.toSet()
         if (previousIds != updatedIds) selectionHaptic(HapticType.LIGHT)
     }
-    val preferences = rememberDownloadPreferenceState(qualityOptions, currentQuality) ?: return
+    val audioQualityLabel = stringResource(R.string.w12_audio)
+    val selectableQualities = remember(qualityOptions, audioQualityLabel) {
+        appendBatchAudioDownloadOption(qualityOptions, audioQualityLabel)
+    }
+    val preferences = rememberDownloadPreferenceState(selectableQualities, currentQuality) ?: return
+    val activeDownloadedIds = if (isBatchAudioDownloadQuality(preferences.selectedQuality)) {
+        audioDownloadedIds
+    } else {
+        downloadedIds
+    }
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -124,7 +139,7 @@ internal fun BatchDownloadDialog(
             val dialogMaxHeight = resolveBatchDownloadDialogMaxHeight(screenHeightDp).dp
             val candidateListMaxHeight = resolveBatchDownloadCandidateListMaxHeight(
                 screenHeightDp = screenHeightDp,
-                qualityOptionCount = qualityOptions.size
+                qualityOptionCount = selectableQualities.size
             ).dp
 
             Column(
@@ -135,7 +150,7 @@ internal fun BatchDownloadDialog(
                     .padding(16.dp),
             ) {
                 AppText(
-                    text = "批量缓存",
+                    text = stringResource(R.string.w13_dl_batch_cache),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -150,14 +165,14 @@ internal fun BatchDownloadDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
                 if (isLoadingCandidates) {
-                    AppText("正在加载合集分 P…", style = MaterialTheme.typography.bodySmall)
+                    AppText(stringResource(R.string.w13_dl_loading_parts), style = MaterialTheme.typography.bodySmall)
                     Spacer(modifier = Modifier.height(8.dp))
                 } else if (failedExpansionCount > 0) {
                     AppText(
-                        "有 $failedExpansionCount 个稿件未能展开分 P，当前仅列出已知条目。",
+                        stringResource(R.string.w13_dl_failed_expand_parts_fmt, failedExpansionCount),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    AppOutlinedButton(onClick = onRetryExpansion) { AppText("重试加载分 P") }
+                    AppOutlinedButton(onClick = onRetryExpansion) { AppText(stringResource(R.string.w13_dl_retry_expand_parts)) }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
@@ -185,7 +200,7 @@ internal fun BatchDownloadDialog(
                         onClick = {
                             updateCandidates(selectAllBatchDownloadCandidates(visibleCandidates))
                         },
-                        label = { AppText(if (searchQuery.isBlank()) "全选" else "全选匹配") }
+                        label = { AppText(stringResource(if (searchQuery.isBlank()) R.string.w13_select_all else R.string.w13_dl_select_matching)) }
                     )
                     AppFilterChip(
                         enabled = !isLoadingCandidates,
@@ -193,7 +208,7 @@ internal fun BatchDownloadDialog(
                         onClick = {
                             updateCandidates(invertBatchDownloadCandidateSelection(visibleCandidates))
                         },
-                        label = { AppText("反选") }
+                        label = { AppText(stringResource(R.string.w13_dl_invert_selection)) }
                     )
                     AppFilterChip(
                         enabled = !isLoadingCandidates,
@@ -201,10 +216,10 @@ internal fun BatchDownloadDialog(
                         onClick = {
                             updateCandidates(selectOnlyUndownloadedBatchCandidates(
                                 candidates = visibleCandidates,
-                                downloadedIds = downloadedIds
+                                downloadedIds = activeDownloadedIds
                             ))
                         },
-                        label = { AppText("仅未下载") }
+                        label = { AppText(stringResource(R.string.w13_dl_only_undownloaded)) }
                     )
                 }
 
@@ -213,7 +228,7 @@ internal fun BatchDownloadDialog(
                     AppLiquidAwareSearchField(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        placeholder = "搜索分集、分 P 或合集分节",
+                        placeholder = stringResource(R.string.w13_dl_search_parts_hint),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -226,12 +241,12 @@ internal fun BatchDownloadDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     AppText(
-                        text = "选择条目",
+                        text = stringResource(R.string.w13_dl_select_items),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     val summaryText = buildString {
-                        append("已选 $selectedCount / ${workingCandidates.size}")
+                        append(localizedString(R.string.w13_dl_selected_progress_fmt, "已选 $selectedCount / ${workingCandidates.size}", selectedCount, workingCandidates.size))
                         if (selectedDurationSeconds > 0) {
                             append(" · ")
                             append(FormatUtils.formatDuration(selectedDurationSeconds))
@@ -245,7 +260,9 @@ internal fun BatchDownloadDialog(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
+                val defaultSectionLabel = stringResource(R.string.w13_dl_default_section)
                 LazyColumn(
+                    state = rememberStatusBarLazyListState(overlay = true),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = candidateListMaxHeight)
@@ -256,7 +273,7 @@ internal fun BatchDownloadDialog(
                         mapOf((0L to "") to visibleCandidates)
                     }
                     sectionBuckets.forEach { (section, sectionCandidates) ->
-                        val sectionLabel = section.second.ifBlank { "默认分节" }
+                        val sectionLabel = section.second.ifBlank { defaultSectionLabel }
                         val sectionKey = "${section.first}:${section.second}"
                         if (hasMultipleSections) {
                             item(key = "section:$sectionKey", contentType = "section") {
@@ -271,7 +288,7 @@ internal fun BatchDownloadDialog(
                                 ) {
                                     AppText(
                                         text = "$sectionLabel（$sectionSelectedCount/${sectionCandidates.size}）",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                                         fontWeight = FontWeight.SemiBold,
                                         color = AppContentColors.accent(),
                                         maxLines = 1,
@@ -285,7 +302,7 @@ internal fun BatchDownloadDialog(
                                             updateCandidates(sectionCandidates.map { it.copy(selected = nextSelected) })
                                         },
                                     ) {
-                                        AppText(if (allSectionSelected) "取消本节" else "全选本节")
+                                        AppText(stringResource(if (allSectionSelected) R.string.w13_dl_cancel_section else R.string.w13_dl_select_section))
                                     }
                                 }
                             }
@@ -311,7 +328,7 @@ internal fun BatchDownloadDialog(
                                             modifier = Modifier.weight(1f),
                                         ) {
                                             AppText(
-                                                "${if (collapsed) "展开" else "收起"} ${video.title} · ${group.size} P",
+                                                stringResource(R.string.w13_dl_collapse_video_parts_fmt, stringResource(if (collapsed) R.string.w13_expand else R.string.w13_collapse), video.title, group.size),
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -323,7 +340,7 @@ internal fun BatchDownloadDialog(
                                                 updateCandidates(group.map { it.copy(selected = nextSelected) })
                                             },
                                         ) {
-                                            AppText(if (allPartsSelected) "取消" else "全选")
+                                            AppText(stringResource(if (allPartsSelected) R.string.w13_cancel else R.string.w13_select_all))
                                         }
                                     }
                                 }
@@ -333,7 +350,7 @@ internal fun BatchDownloadDialog(
                                     CandidateRow(
                                         candidate = candidate,
                                         enabled = !isLoadingCandidates,
-                                        exists = candidate.id in downloadedIds,
+                                        exists = candidate.id in activeDownloadedIds,
                                         onCheckedChange = { checked ->
                                             updateCandidates(listOf(candidate.copy(selected = checked)))
                                         },
@@ -351,13 +368,13 @@ internal fun BatchDownloadDialog(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 AppText(
-                    text = "统一画质",
+                    text = stringResource(R.string.w13_dl_unified_quality),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
-                qualityOptions.forEach { (qualityId, qualityLabel) ->
+                selectableQualities.forEach { (qualityId, qualityLabel) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -386,7 +403,7 @@ internal fun BatchDownloadDialog(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
                     ) {
-                        AppText("取消")
+                        AppText(stringResource(R.string.w13_cancel))
                     }
                     AppButton(
                         onClick = {
@@ -399,10 +416,10 @@ internal fun BatchDownloadDialog(
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !preferences.saving && !isLoadingCandidates &&
-                            qualityOptions.any { it.first == preferences.selectedQuality } &&
+                            selectableQualities.any { it.first == preferences.selectedQuality } &&
                             canConfirmBatchDownload(workingCandidates)
                     ) {
-                        AppText(if (selectedCount > 0) "加入下载 ($selectedCount)" else "加入下载")
+                        AppText(if (selectedCount > 0) stringResource(R.string.w13_dl_add_to_queue_count_fmt, selectedCount) else stringResource(R.string.w13_dl_add_to_queue))
                     }
                 }
             }
@@ -447,7 +464,7 @@ private fun CandidateRow(
         }
         if (exists) {
             AppText(
-                "已存在",
+                stringResource(R.string.w13_dl_already_exists),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText(),
                 modifier = Modifier

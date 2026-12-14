@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.popup
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,6 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.Check as NativeCheck
 import com.android.purebilibili.core.store.home.GlassMotionStyle
 import com.android.purebilibili.core.store.home.LiquidGlassSettingsStore
 import androidx.compose.ui.platform.LocalContext
@@ -150,7 +156,7 @@ import top.yukonga.miuix.kmp.blur.drawBackdrop
 private val PopupScreenMargin = 16.dp
 
 /** 锚定菜单向上覆盖源控件的距离。 */
-private val PopupAnchorOverlap = 8.dp
+internal val PopupAnchorOverlap = 8.dp
 
 /** 玻璃弹窗的基础背景模糊，供同类浮层共用。 */
 internal val AppGlassPopupBackdropBlur = 12.dp
@@ -179,136 +185,6 @@ private val OptionVerticalPadding = 12.dp
 
 /** 菜单玻璃的折射占整块玻璃调制的比例（低于 dock 壳，避免文字背景过度扭曲）。 */
 private const val MenuLensScale = 0.5f
-
-/** 一次弹窗形变的实时状态：阶段、时钟与几何输入（窗口坐标系，像素）。 */
-@Stable
-internal class PopupMorphState {
-    val predictiveBack = AppGlassPopupBackState()
-    var opening by mutableStateOf(true)
-        private set
-    var seconds by mutableFloatStateOf(0f)
-        private set
-    var hasSourceControl by mutableStateOf(false)
-        private set
-    var elastic = PopupElasticMotion()
-        private set
-    var closeStartFrame: AppGlassPopupFrame? = null
-        private set
-    var openStartFrame: AppGlassPopupFrame? = null
-        private set
-    var previousFrame: AppGlassPopupFrame? = null
-        private set
-    var sampleSeconds = 1f / 120f
-        private set
-    var interruptedClose = false
-        private set
-    var motionStyle = GlassMotionStyle.STANDARD
-        private set
-    val openDuration: Float get() = if (motionStyle == GlassMotionStyle.ELASTIC) {
-        if (openStartFrame == null) ElasticPopupMotion.OpenSeconds else ElasticPopupMotion.RetargetSeconds
-    } else if (openStartFrame == null) AppGlassPopupMotion.OpenSeconds else 0.25f
-    val closeDuration: Float get() = if (motionStyle == GlassMotionStyle.ELASTIC && hasSourceControl) {
-        ElasticPopupMotion.CloseSeconds
-    } else AppGlassPopupMotion.closeDuration(hasSourceControl)
-    val interactionReadySeconds: Float get() = if (motionStyle == GlassMotionStyle.ELASTIC) 0.35f else openDuration
-    var closeStartSeconds = AppGlassPopupMotion.OpenSeconds
-        private set
-    var session by mutableIntStateOf(0)
-        private set
-    // 完整展示的身份独立于反向动画；关闭中重开保留测量与内容节点。
-    var presentation by mutableIntStateOf(0)
-        private set
-
-    /** 锚点值按钮的近似方形（行高为边长，贴行尾）。 */
-    var anchor by mutableStateOf(Rect.Zero)
-    var card by mutableStateOf(Rect.Zero)
-    var safeBounds by mutableStateOf(Rect.Zero)
-
-    private class FrameCache(
-        val session: Int,
-        val radius: Float,
-        val density: Float,
-        val result: State<AppGlassPopupFrame>,
-    )
-
-    private var frameCache: FrameCache? = null
-
-    /** 各绘制层共享当前结果；依赖仍在读取阶段观察，不从 draw 回写组合状态。 */
-    fun frame(radius: Float, density: Float): AppGlassPopupFrame {
-        val cached = frameCache
-        val current = if (cached != null && cached.session == session &&
-            cached.radius == radius && cached.density == density
-        ) cached else FrameCache(session, radius, density, derivedStateOf {
-            frameAt(seconds, radius, density)
-        }).also { frameCache = it }
-        return current.result.value
-    }
-
-    fun advanceTo(elapsedSeconds: Float, expectedSession: Int = session): Boolean {
-        // 等待下一帧期间可能已经关闭或反向；旧时钟不得推进新动画。
-        if (expectedSession != session) return false
-        seconds = elapsedSeconds.coerceAtLeast(0f)
-        return true
-    }
-
-    fun beginOpen(sourceControl: Boolean, style: GlassMotionStyle = GlassMotionStyle.STANDARD) {
-        predictiveBack.reset()
-        motionStyle = style
-        presentation++
-        hasSourceControl = sourceControl
-        elastic = PopupElasticMotion()
-        closeStartFrame = null
-        openStartFrame = null
-        previousFrame = null
-        interruptedClose = false
-        card = Rect.Zero
-        anchor = Rect.Zero
-        opening = true
-        seconds = 0f
-        session++
-    }
-
-    fun detachSource() { hasSourceControl = false }
-
-    fun closeWithParent(frame: AppGlassPopupFrame, previous: AppGlassPopupFrame) {
-        predictiveBack.reset()
-        hasSourceControl = false
-        closeStartFrame = frame
-        previousFrame = previous
-        sampleSeconds = seconds.coerceIn(0.0001f, 1f / 120f)
-        closeStartSeconds = seconds
-        interruptedClose = true
-        opening = false
-        seconds = 0f
-        session++
-    }
-
-    fun reopen(frame: AppGlassPopupFrame, previous: AppGlassPopupFrame) {
-        predictiveBack.reset()
-        openStartFrame = frame
-        previousFrame = previous
-        sampleSeconds = seconds.coerceIn(0.0001f, 1f / 120f)
-        elastic = PopupElasticMotion()
-        opening = true
-        seconds = 0f
-        session++
-    }
-
-    fun beginClose(frame: AppGlassPopupFrame, previous: AppGlassPopupFrame) {
-        if (opening) {
-            predictiveBack.reset()
-            closeStartFrame = frame
-            previousFrame = previous
-            sampleSeconds = seconds.coerceIn(0.0001f, 1f / 120f)
-            // 手势模糊不改变回收类型；落定后的关闭仍沿用锚点、连接颈和透镜时序。
-            interruptedClose = seconds < openDuration || openStartFrame != null
-            closeStartSeconds = seconds
-            opening = false
-            seconds = 0f
-            session++
-        }
-    }
-}
 
 /**
  * 页面与播放器的同窗玻璃菜单宿主。
@@ -723,6 +599,18 @@ internal class AppGlassChoicePopupController(
         lastElasticTarget = null
     }
 
+    fun requestBackNavigation() {
+        val active = request ?: return
+        if (!morph.opening) return
+        val menu = latestMenu ?: active.menu
+        if (menu?.canNavigateBack?.invoke() == true) {
+            morph.predictiveBack.reset()
+            menu.onNavigateBack()
+            return
+        }
+        requestUserDismiss()
+    }
+
     fun requestUserDismiss() {
         val active = request ?: return
         if (!morph.opening) return
@@ -786,6 +674,7 @@ internal class AppGlassChoicePopupController(
         onSelect = null
         request?.carriedPress?.attach(null)
         restoreSource()
+        morph.forceResetLifecycle()
         request = null
         menuOwner = null
         rows.clear()
@@ -806,27 +695,34 @@ private fun AppGlassChoicePopupOverlay(
 ) {
     val morph = controller.morph
     val menuFocus = remember(request) { FocusRequester() }
-    val inputModeManager = LocalInputModeManager.current
-    LaunchedEffect(request, inputModeManager.inputMode) {
-        if (inputModeManager.inputMode == InputMode.Keyboard) {
-            withFrameNanos { }
-            menuFocus.requestFocus()
-        }
-    }
-
-    // Menus share the host window; bind above the route's nested comment back stack.
-    com.android.purebilibili.core.ui.CommentWindowNavigation {
-        AppGlassPopupPredictiveBackHandler(
-            state = morph.predictiveBack,
-            gesturesEnabled = morph.opening,
-            onGestureStarted = controller::cancelPress,
-            onBackCompleted = controller::requestUserDismiss,
-        )
-    }
+    PopupFocusAndBackEffect(
+        request = request,
+        morph = morph,
+        menuFocus = menuFocus,
+        controller = controller,
+    )
     val reduceMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current ||
         !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
     val latestBackdropReady by rememberUpdatedState(backdropReady)
     val latestMotionReduced by rememberUpdatedState(reduceMotion)
+    LaunchedEffect(controller, request, morph.settledGeneration) {
+        val generation = morph.settledGeneration
+        if (generation <= 0 || !morph.opening) return@LaunchedEffect
+        if (latestMotionReduced) {
+            morph.completeSettledMorph()
+            return@LaunchedEffect
+        }
+        androidx.compose.animation.core.animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 220,
+                easing = com.android.purebilibili.core.ui.motion.AppMotionEasing.Continuity,
+            ),
+        ) { value, _ ->
+            morph.updateSettledProgress(value, generation)
+        }
+    }
     LaunchedEffect(controller, request, morph.session) {
         val session = morph.session
         snapshotFlow { latestBackdropReady }.first { it }
@@ -856,24 +752,12 @@ private fun AppGlassChoicePopupOverlay(
             .fillMaxSize()
             .padding(bottom = bottomInset)
             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
-            .focusRequester(menuFocus)
-            .focusProperties { onExit = { cancelFocusChange() } }
-            .focusGroup()
-            .onPreviewKeyEvent {
-                if (it.key == Key.Escape && it.type == KeyEventType.KeyUp) {
-                    controller.requestUserDismiss()
-                    true
-                } else false
-            }
-            .semantics { if (request.title.isNotBlank()) paneTitle = request.title; isTraversalGroup = true }
-            // 弹窗打开期间拦截页面手势：点按空白处关闭，拖拽不透传给列表滚动。
-            // 关闭动画期间立即放行底层页面手势，避免点选菜单项后列表短暂无法滑动。
-            .then(
-                if (morph.opening) {
-                    Modifier.pointerInput(Unit) { detectTapGestures { controller.requestUserDismiss() } }
-                } else {
-                    Modifier
-                }
+            .popupOverlayFocusAndDismiss(
+                menuFocus = menuFocus,
+                title = request.title,
+                opening = morph.opening,
+                onBackNavigation = controller::requestBackNavigation,
+                onUserDismiss = controller::requestUserDismiss,
             ),
     ) {
         val density = LocalDensity.current
@@ -1011,31 +895,6 @@ private fun AppGlassChoicePopupPlacement(
     }
 }
 
-private fun PopupMorphState.frameAt(time: Float, radius: Float, density: Float): AppGlassPopupFrame {
-    val start = openStartFrame?.takeUnless { it.rect.isEmpty }
-    val close = closeStartFrame?.takeUnless { it.rect.isEmpty }
-    val base = when {
-        motionStyle == GlassMotionStyle.ELASTIC && !card.isEmpty ->
-            ElasticPopupMotion.frame(this, time, radius, density)
-        opening && start != null -> AppGlassPopupMotion.retarget(time, openDuration, start,
-            previousFrame ?: start, sampleSeconds, AppGlassPopupFrame(card, radius, 1f, 1f, 0f))
-        opening -> AppGlassPopupMotion.opening(time, card, anchor, radius, hasSourceControl, density)
-        interruptedClose && close != null -> {
-            val duration = AppGlassPopupMotion.closeDuration(hasSourceControl)
-            val target = AppGlassPopupMotion.closing(duration, closeStartSeconds, card, anchor, radius,
-                hasSourceControl, density, close, returnToControl = hasSourceControl)
-            AppGlassPopupMotion.retarget(time, duration, close, previousFrame ?: close, sampleSeconds, target)
-        }
-        else -> AppGlassPopupMotion.closing(time, closeStartSeconds, card, anchor, radius,
-            hasSourceControl, density, close, returnToControl = hasSourceControl)
-    }
-    val valid = base.copy(radius = base.radius.coerceIn(0f, maxOf(0f, base.rect.minDimension / 2f)))
-    val frame = if (opening) fitPopupElasticFrame(
-        elastic.frame(valid, density, popupDragBlend(time, openDuration)), safeBounds,
-    ) else valid
-    return popupPredictiveBackFrame(frame, predictiveBack.progress, density, anchor, hasSourceControl)
-}
-
 /** 正文与玻璃共用按压和每轴拖拽缩放，光学层保留固定的窗口空间采样。 */
 private fun GraphicsLayerScope.applyPopupContentFrame(morph: PopupMorphState, radius: Float, density: Float) {
     val card = morph.card
@@ -1044,6 +903,15 @@ private fun GraphicsLayerScope.applyPopupContentFrame(morph: PopupMorphState, ra
         return
     }
     val frame = morph.frame(radius, density)
+    if (frame.isSettledMorph) {
+        scaleX = frame.contentStretchX
+        scaleY = frame.contentStretchY
+        translationX = 0f
+        translationY = 0f
+        transformOrigin = TransformOrigin.Center
+        alpha = frame.contentAlpha
+        return
+    }
     val scale = frame.contentScale
     scaleX = scale * frame.contentStretchX
     scaleY = scale * frame.contentStretchY
@@ -1053,10 +921,11 @@ private fun GraphicsLayerScope.applyPopupContentFrame(morph: PopupMorphState, ra
     alpha = frame.contentAlpha
 }
 
-private fun Modifier.popupSurfaceEnvelope(morph: PopupMorphState, density: Float): Modifier = layout { measurable, constraints ->
+internal fun Modifier.popupSurfaceEnvelope(morph: PopupMorphState, density: Float): Modifier = layout { measurable, constraints ->
     val card = morph.card
+    val envelope = morph.envelopeCard()
     val bounds = if (card.isEmpty) Rect(Offset.Zero, Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()))
-        else glassPopupSurfaceBounds(card, morph.anchor, density)
+        else glassPopupSurfaceBounds(envelope, morph.anchor, density)
     val child = measurable.measure(Constraints.fixed(
         kotlin.math.ceil(bounds.width).toInt().coerceAtLeast(1),
         kotlin.math.ceil(bounds.height).toInt().coerceAtLeast(1),
@@ -1067,7 +936,7 @@ private fun Modifier.popupSurfaceEnvelope(morph: PopupMorphState, density: Float
     }
 }
 
-private class PopupSurfaceShape(private val outline: Outline) : Shape {
+internal class PopupSurfaceShape(private val outline: Outline) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline = outline
 }
 
@@ -1129,8 +998,6 @@ private fun AppGlassChoicePopupCard(
     val density = LocalDensity.current
     val cornerRadiusPx = with(density) { PopupCornerRadius.toPx() }
     val densityScale = density.density
-    val outlineCache = remember { PopupSurfaceOutlineCache() }
-    val lensCache = remember { PopupSurfaceLensCache() }
     // 源控件与正文独立缓存；半径变化仍逐帧更新，不量化动画或更改采样边界。
     val sourceBlurCache = remember(request) { BlurRenderEffectCache() }
     val contentBlurCache = remember(request) { BlurRenderEffectCache() }
@@ -1175,6 +1042,7 @@ private fun AppGlassChoicePopupCard(
         }
     }
     val touchSlop = androidx.compose.ui.platform.LocalViewConfiguration.current.touchSlop
+    val longPressDragSelection = request.menu?.longPressDragSelection == true
     val dragEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.globalDragFeedbackEnabled
     SideEffect { controller.configure(densityScale, cornerRadiusPx, touchSlop, dragEnabled) }
     val scrollDrag = remember(request, controller, touchSlop) {
@@ -1211,19 +1079,12 @@ private fun AppGlassChoicePopupCard(
                 (request.menu?.sourceBounds?.invoke() ?: request.controlBoundsInWindow)?.isEmpty == false
         }
     }
-    val materialLayer: GraphicsLayerScope.() -> Unit = remember(morph, cornerRadiusPx, densityScale) {
-        { alpha = if (morph.card.isEmpty) 0f else morph.frame(cornerRadiusPx, densityScale).surfaceAlpha }
-    }
     val lowBlurBudget = isLowBlurBudgetForced()
     val popupPalette = rememberGlassPopupPalette()
     val themeFrosted = popupPalette == com.android.purebilibili.core.store.home.GlassPopupPalette.THEME_FROSTED
     val paletteColors = androidx.compose.material3.MaterialTheme.colorScheme
-
     val lensIntensity = if (lowBlurBudget) 0f else (tuning.contentDistortionScale * MenuLensScale).coerceIn(0f, 1.8f)
     val shouldDrawLens = lensIntensity > 0.001f
-    // 原有配色复用 Dock 底色；主题磨砂仅在玻璃弹窗内选择，原生组件不读取此选项。
-    // 滑动触发预算降级时仍保留 backdrop 磨砂，不将玻璃切换为不透明底板。
-    // 降级只减少采样半径并停用折射；配色与透明度在同一展示中保持一致。
     val blurRadiusPx = with(density) {
         (if (lowBlurBudget) 6.dp else if (interactivePanel && !themeFrosted) 24.dp else AppGlassPopupBackdropBlur).toPx()
     }
@@ -1239,52 +1100,11 @@ private fun AppGlassChoicePopupCard(
         tuning = tuning,
     )
     val materialBlur = com.android.purebilibili.feature.home.components.rememberMaterialBackdropBlur(tuning)
-    val effects = remember(materialBlur, blurRadiusPx, refractionHeightPx, refractionAmountPx,
-        shouldDrawLens, isDark, interactivePanel, themeFrosted, morph, cornerRadiusPx, densityScale, lensCache) {
-        val block: BackdropEffectScope.() -> Unit = {
-            val frame = morph.frame(cornerRadiusPx, densityScale)
-            val lensAmount = refractionAmountPx * (0.25f + 0.75f * (frame.lensProgress ?: frame.materialProgress))
-            // 联合轮廓的折射边距先于模糊确定，复用原先二次求值后的最终采样范围。
-            if (shouldDrawLens && !morph.card.isEmpty && !frame.rect.isEmpty &&
-                refractionHeightPx > 0f && lensAmount > 0f
-            ) {
-                padding = maxOf(padding, lensAmount)
-            }
-            val frost = blurRadiusPx * (0.21f + 0.79f * frame.materialProgress)
-            materialBlur(frost)
-            colorControls(brightness = 0f,
-                saturation = if (interactivePanel && !themeFrosted) 1f else if (isDark) 1.75f else 2f)
-            if (shouldDrawLens && !morph.card.isEmpty) popupSurfaceLens(
-                frame = frame,
-                origin = glassPopupSurfaceBounds(morph.card, morph.anchor, densityScale).topLeft,
-                height = refractionHeightPx,
-                amount = lensAmount,
-                cache = lensCache,
-            )
-        }
-        block
-    }
-    val onDrawSurface = remember(surfaceColor, morph, cornerRadiusPx, densityScale, sourceSnapshotAvailable) {
-        val block: DrawScope.() -> Unit = {
-            val ownership = popupMaterialOwnership(morph.frame(cornerRadiusPx, densityScale), sourceSnapshotAvailable())
-            drawRect(surfaceColor.copy(alpha = surfaceColor.alpha * ownership))
-        }
-        block
-    }
-    val onDrawRim = remember(morph, cornerRadiusPx, isDark, densityScale, sourceSnapshotAvailable) {
-        val block: DrawScope.() -> Unit = {
-            val frame = morph.frame(cornerRadiusPx, densityScale)
-            val origin = glassPopupSurfaceBounds(morph.card, morph.anchor, densityScale).topLeft
-            val outline = outlineCache.outline(frame, origin, densityScale)
-            val ownership = popupMaterialOwnership(frame, sourceSnapshotAvailable())
-            drawOutline(outline, (if (isDark) Color.White else Color.Black)
-                .copy(alpha = (if (isDark) 0.12f else 0.14f) * ownership), style = Stroke(0.7.dp.toPx()))
-
-        }
-        block
-    }
+    val settleReducedMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current ||
+        !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
 
     Box(
+        propagateMinConstraints = true,
         modifier = modifier
             .layout { measurable, constraints ->
                 // 仅在布局阶段读取行边界；视口与滚动范围一起收紧，不靠绘制裁掉半行。
@@ -1299,169 +1119,48 @@ private fun AppGlassChoicePopupCard(
             .onGloballyPositioned { coordinates ->
                 // 本层不挂动画矩阵，不能将缩放后的包围盒重新写回动画终点。
                 val origin = coordinates.positionInWindow()
-                morph.card = Rect(origin, Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+                morph.updateCardBounds(
+                    Rect(origin, Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat())),
+                    animateSettled = !settleReducedMotion,
+                )
             }
-            .then(
-                if (morph.opening) {
-                    Modifier
-                        .pointerInput(controller, touchSlop) {
-                            // 整面高光只在真实拖动越过手势阈值后出现，点按与静止按住均不点亮。
-                            // 独立旁观，不消费列表滚动或子控件的点击。
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                var dragging = false
-                                controller.updateLight(morph.card.topLeft + down.position, false)
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Final)
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed || event.changes.count { it.pressed } > 1) break
-                                        dragging = dragging || (change.position - down.position).getDistance() > touchSlop
-                                        controller.updateLight(morph.card.topLeft + change.position, dragging)
-                                    }
-                                } finally {
-                                    controller.updateLight(controller.lightPosition, false)
-                                }
-                            }
-                        }
-                        .nestedScroll(scrollDrag)
-                } else {
-                    Modifier
-                }
+            .popupDragHighlightObserver(
+                opening = morph.opening,
+                morph = morph,
+                controller = controller,
+                touchSlop = touchSlop,
+                scrollDrag = scrollDrag,
             )
-            .then(
-                if (morph.opening) {
-                    Modifier.pointerInput(controller, interactivePanel, scrollDrag) {
-                if (interactivePanel) {
-                    // 子列表与控件优先消费事件；仅通过嵌套滚动接收真正未消费的纵向位移。
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                        scrollDrag.begin(
-                            position = morph.card.topLeft + down.position,
-                            panelBounds = morph.card,
-                            interactive = true,
-                            feedbackStarted = false,
-                        )
-                        var released = false
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Final)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    released = true
-                                    break
-                                }
-                                if (event.changes.count { it.pressed } > 1) break
-                                scrollDrag.move(morph.card.topLeft + change.position)
-                            }
-                        } finally {
-                            scrollDrag.end(cancelled = !released)
-                            controller.cancelPress()
-                        }
-                    }
-                    return@pointerInput
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    // 滚动条独立接管右侧窄区域，避免拖动时触发菜单项或整块玻璃形变。
-                    if (scrollState.maxValue in 1 until Int.MAX_VALUE &&
-                        down.position.x >= size.width - 24.dp.toPx()
-                    ) return@awaitEachGesture
-                    down.consume()
-                    if (!controller.beginPress(
-                            morph.card.topLeft + down.position,
-                            allowGrowth = scrollState.maxValue <= 0,
-                        )) return@awaitEachGesture
-                    var released = false
-                    val scrollable = scrollState.maxValue > 0
-                    if (scrollable) {
-                        scrollDrag.begin(
-                            position = morph.card.topLeft + down.position,
-                            panelBounds = morph.card,
-                            interactive = false,
-                            feedbackStarted = true,
-                        )
-                    }
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                            if (change == null) break
-                            if (event.changes.any { it.id != down.id && it.pressed }) {
-                                event.changes.forEach { it.consume() }
-                                scrollDrag.end(cancelled = true)
-                                controller.cancelPress()
-                                continue
-                            }
-                            val position = morph.card.topLeft + change.position
-                            if (!change.pressed) {
-                                released = true
-                                change.consume()
-                                controller.releasePress(position)
-                                break
-                            }
-                            // 无需滚动的短菜单由宿主接管滑选，避免子条目接走移动后取消跨项反馈。
-                            if (scrollState.maxValue <= 0) change.consume()
-                            // 长菜单仍由列表优先滚动，滚动后本轮松手不提交选项。
-                            val finalEvent = awaitPointerEvent(PointerEventPass.Final)
-                            val finalChange = finalEvent.changes.firstOrNull { it.id == down.id }
-                            if (finalChange == null) break
-                            if (scrollable) {
-                                scrollDrag.move(morph.card.topLeft + finalChange.position)
-                            } else {
-                                controller.movePress(position)
-                            }
-                        }
-                    } finally {
-                        scrollDrag.end(cancelled = !released)
-                        controller.cancelPress()
-                    }
-                }
-            }
-                } else {
-                    Modifier
-                }
+            .popupMenuGestureArbiter(
+                opening = morph.opening,
+                morph = morph,
+                controller = controller,
+                interactivePanel = interactivePanel,
+                scrollState = scrollState,
+                scrollDrag = scrollDrag,
+                longPressDragSelection = longPressDragSelection,
+                touchSlop = touchSlop,
             ),
     ) {
-        // 光学范围固定覆盖卡片与源控件；只改变轮廓，采样不随卡片缩放。
-        // 阴影位于光学裁切之外，正文背景的捕获只包含下方材质层。
-        Box(Modifier.matchParentSize().popupSurfaceEnvelope(morph, densityScale)) {
-            Box(
-                Modifier.matchParentSize().graphicsLayer {
-                    val frame = morph.frame(cornerRadiusPx, densityScale)
-                    alpha = if (morph.card.isEmpty) 0f else frame.surfaceAlpha *
-                        popupMaterialOwnership(frame, sourceSnapshotAvailable())
-                    clip = false
-                    shape = PopupSurfaceShape(outlineCache.outline(frame,
-                        glassPopupSurfaceBounds(morph.card, morph.anchor, densityScale).topLeft, densityScale))
-                    shadowElevation = 12.dp.toPx()
-                    ambientShadowColor = Color.Black.copy(alpha = if (isDark) 0.28f else 0.14f)
-                    spotShadowColor = ambientShadowColor
-                },
-            )
-            Box(
-                Modifier.matchParentSize()
-                    .graphicsLayer {
-                        // 仅材质受联合轮廓裁切，避免磨砂、遮色和描边溢出到阴影区域。
-                        clip = true
-                        shape = PopupSurfaceShape(outlineCache.outline(
-                            morph.frame(cornerRadiusPx, densityScale),
-                            glassPopupSurfaceBounds(morph.card, morph.anchor, densityScale).topLeft,
-                            densityScale,
-                        ))
-                    }
-                    .then(panelSurfaceSource?.modifier ?: Modifier)
-                    .drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { PopupSurfaceShape(outlineCache.outline(morph.frame(cornerRadiusPx, densityScale),
-                            glassPopupSurfaceBounds(morph.card, morph.anchor, densityScale).topLeft, densityScale)) },
-                        effects = effects,
-                        onDrawFront = onDrawRim,
-                        layerBlock = materialLayer,
-                        onDrawSurface = onDrawSurface,
-                    ),
-            )
-        }
+        // 光学范围固定覆盖卡片与源控件；单遍 GPU SDF 融合同时完成裁切、折射、高光与透射软阴影。
+        MetaballGlassPopupSurface(
+            backdrop = backdrop,
+            morph = morph,
+            cornerRadiusPx = cornerRadiusPx,
+            densityScale = densityScale,
+            isDark = isDark,
+            interactivePanel = interactivePanel,
+            themeFrosted = themeFrosted,
+            surfaceColor = surfaceColor,
+            blurRadiusPx = blurRadiusPx,
+            refractionHeightPx = refractionHeightPx,
+            refractionAmountPx = refractionAmountPx,
+            shouldDrawLens = shouldDrawLens,
+            materialBlur = materialBlur,
+            sourceSnapshotAvailable = sourceSnapshotAvailable,
+            panelSurfaceSource = panelSurfaceSource,
+            modifier = Modifier.matchParentSize(),
+        )
         val sourceLayer = request.sourceLayer?.takeUnless { it.isReleased }
         val sourceBounds = request.menu?.sourceBounds?.invoke() ?: request.controlBoundsInWindow
         if (sourceLayer != null && sourceBounds != null && (!request.centered || interactivePanel)) {
@@ -1485,8 +1184,10 @@ private fun AppGlassChoicePopupCard(
                 },
             ) { if (!sourceLayer.isReleased && sourceSnapshotAvailable()) drawLayer(sourceLayer) }
         }
-        // 文字始终等比缩放，玻璃高度和圆角由独立轮廓驱动。
+        // 文字始终等比缩放，玻璃高度和圆角由独立轮廓驱动；
+        // 向下透传外层 minWidth，确保短文案菜单正文与右侧滚动提示线/滚动条贴齐玻璃卡片真实右缘。
         Box(
+            propagateMinConstraints = true,
             modifier = Modifier
                 .graphicsLayer { applyPopupContentFrame(morph, cornerRadiusPx, densityScale) }
                 .graphicsLayer {
@@ -1499,6 +1200,7 @@ private fun AppGlassChoicePopupCard(
                 },
         ) {
             Box(
+                propagateMinConstraints = true,
                 modifier = Modifier
                     .onGloballyPositioned {
                         if (fitWholeItems) wholeItemViewport.updateViewport(it, scrollState.value)
@@ -1518,13 +1220,22 @@ private fun AppGlassChoicePopupCard(
                 ) {
                 Column(
                     modifier = Modifier
-                        .then(if (request.menu?.interactiveContent == true) Modifier.fillMaxWidth() else Modifier.width(IntrinsicSize.Max))
+                        .then(
+                            if (interactivePanel || request.menu?.fillContentWidth == true) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier.width(IntrinsicSize.Max)
+                            }
+                        )
                         .selectableGroup()
                         .padding(PopupItemInset)
                         .then(if (!interactivePanel && request.menu?.showScrollbar == true) Modifier.padding(end = 12.dp) else Modifier),
                 ) {
                     request.menu?.let { menu ->
-                        Box(menu.modifier) { menu.content(contentMenuScope) }
+                        Box(
+                            modifier = menu.modifier.fillMaxWidth(),
+                            propagateMinConstraints = true,
+                        ) { menu.content(contentMenuScope) }
                     }
                     request.options.forEachIndexed { index, option ->
                         val selected = option.value == request.selectedValue
@@ -1581,8 +1292,11 @@ private fun AppGlassChoicePopupCard(
                             }
                             if (selected) {
                                 Spacer(modifier = Modifier.width(8.dp))
+                                val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
                                 Icon(
-                                    imageVector = Icons.Default.Check,
+                                    imageVector = phosphorCheck
+                                        ?: if (useMiuixIcons) MiuixIcons.Basic.NativeCheck else Icons.Default.Check,
                                     contentDescription = null,
                                     tint = AppContentColors.primaryText(),
                                     modifier = Modifier.size(20.dp),
@@ -1603,8 +1317,8 @@ private fun AppGlassChoicePopupCard(
                             modifier = Modifier.align(Alignment.CenterEnd),
                         )
                     }
-                } else {
-                    // 提示按卡片宽度定位；正文使用 intrinsic width 时会比卡片窄，不能挂在内层。
+                } else if (request.menu?.showScrollHint != false) {
+                    // 提示按正文宽度定位；正文使用 intrinsic width 时会比卡片窄，不能挂在内层。
                     Box(
                         Modifier.matchParentSize().popupScrollHint(
                             scrollState = scrollState,

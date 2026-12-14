@@ -4,6 +4,8 @@ import com.android.purebilibili.core.util.AppDisplayContext
 import com.android.purebilibili.core.util.shouldUsePhonePlayerOrientation
 import kotlin.math.roundToInt
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal const val LIVE_INPUT_HEIGHT_DP = 70
 internal const val LIVE_CHAT_INPUT_GAP_DP = 55
@@ -30,11 +32,28 @@ fun resolveLiveRequestedOrientationMode(
     displayContext: AppDisplayContext,
     isFullscreen: Boolean,
     isPortraitLive: Boolean = false,
+    isInMultiWindowMode: Boolean = displayContext.isInMultiWindowMode,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): LiveRequestedOrientationMode {
     return when {
-        // 手机系统小窗仍提交方向请求，由窗口管理器决定窗口形状；不因多窗口状态丢失全屏方向。
+        // 横屏自然外屏沿用窗口内全屏，由宿主窗口决定方向。
         displayContext.usesInWindowFullscreen -> LiveRequestedOrientationMode.Unspecified
-        !shouldUsePhonePlayerOrientation(displayContext) -> LiveRequestedOrientationMode.Unspecified
+        appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE -> when {
+            isInMultiWindowMode -> LiveRequestedOrientationMode.Unspecified
+            isFullscreen && isPortraitLive -> LiveRequestedOrientationMode.SensorPortrait
+            else -> LiveRequestedOrientationMode.SensorLandscape
+        }
+        appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM -> when {
+            isInMultiWindowMode || !isFullscreen -> LiveRequestedOrientationMode.Unspecified
+            isPortraitLive -> LiveRequestedOrientationMode.SensorPortrait
+            else -> LiveRequestedOrientationMode.SensorLandscape
+        }
+        !shouldUsePhonePlayerOrientation(displayContext) -> when {
+            isInMultiWindowMode || isPortraitLive -> LiveRequestedOrientationMode.Unspecified
+            isFullscreen -> LiveRequestedOrientationMode.SensorLandscape
+            else -> LiveRequestedOrientationMode.Unspecified
+        }
         isFullscreen && isPortraitLive -> LiveRequestedOrientationMode.SensorPortrait
         isFullscreen -> LiveRequestedOrientationMode.SensorLandscape
         else -> LiveRequestedOrientationMode.Portrait
@@ -48,16 +67,28 @@ internal fun LiveRequestedOrientationMode.toActivityOrientation(): Int = when (t
     LiveRequestedOrientationMode.Portrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
 
-/** 方向驱动的全屏先等待窗口到达目标方向，避免在旋转前先铺满竖屏；窗口内全屏直接呈现。 */
+/** 横屏全屏确认后，后续画面比例变化只更新视频尺寸。 */
+internal fun shouldPresentLiveAsPortrait(
+    isPortraitStream: Boolean,
+    fullscreenRequested: Boolean,
+    retainLandscapeFullscreen: Boolean,
+): Boolean = isPortraitStream && !(fullscreenRequested && retainLandscapeFullscreen)
+
+/** 方向驱动的全屏先等待窗口到达目标方向，避免在旋转前先铺满竖屏；平板/窗口内全屏直接呈现。 */
 internal fun shouldPresentLiveFullscreen(
     fullscreenRequested: Boolean,
     isLandscape: Boolean,
     orientationMode: LiveRequestedOrientationMode,
-): Boolean = fullscreenRequested && when (orientationMode) {
-    LiveRequestedOrientationMode.SensorLandscape -> isLandscape
-    LiveRequestedOrientationMode.SensorPortrait,
-    LiveRequestedOrientationMode.Portrait -> !isLandscape
-    LiveRequestedOrientationMode.Unspecified -> true
+    waitForOrientationMatch: Boolean = true,
+): Boolean = fullscreenRequested && if (!waitForOrientationMatch) {
+    true
+} else {
+    when (orientationMode) {
+        LiveRequestedOrientationMode.SensorLandscape -> isLandscape
+        LiveRequestedOrientationMode.SensorPortrait,
+        LiveRequestedOrientationMode.Portrait -> !isLandscape
+        LiveRequestedOrientationMode.Unspecified -> true
+    }
 }
 
 fun resolveLiveRequestedOrientationMode(
@@ -66,10 +97,15 @@ fun resolveLiveRequestedOrientationMode(
     isFoldableCoverWindow: Boolean = false,
     usesInWindowFullscreen: Boolean = false,
     isPortraitLive: Boolean = false,
+    isInMultiWindowMode: Boolean = false,
 ): LiveRequestedOrientationMode {
     return when {
         usesInWindowFullscreen -> LiveRequestedOrientationMode.Unspecified
-        isTabletDevice && !isFoldableCoverWindow -> LiveRequestedOrientationMode.Unspecified
+        isTabletDevice && !isFoldableCoverWindow -> when {
+            isInMultiWindowMode || isPortraitLive -> LiveRequestedOrientationMode.Unspecified
+            isFullscreen -> LiveRequestedOrientationMode.SensorLandscape
+            else -> LiveRequestedOrientationMode.Unspecified
+        }
         isFullscreen && isPortraitLive -> LiveRequestedOrientationMode.SensorPortrait
         isFullscreen -> LiveRequestedOrientationMode.SensorLandscape
         else -> LiveRequestedOrientationMode.Portrait
@@ -142,20 +178,23 @@ fun formatLiveDuration(
         return ""
     }
     val totalMinutes = ((nowMillis - liveStartTimeSeconds * 1000L) / 60_000L).coerceAtLeast(0L)
-    if (totalMinutes <= 0L) return "刚刚开播"
+    if (totalMinutes <= 0L) return localizedString(R.string.w12_live_just_started, "刚刚开播")
     val hours = totalMinutes / 60L
     val minutes = totalMinutes % 60L
     return buildString {
-        append("开播")
-        if (hours > 0L) append(hours).append("小时")
-        if (minutes > 0L || hours == 0L) append(minutes).append("分钟")
+        append(localizedString(R.string.w12_live_started_prefix, "开播"))
+        if (hours > 0L) append(hours).append(localizedString(R.string.w12_live_hours_unit, "小时"))
+        if (minutes > 0L || hours == 0L) append(minutes).append(localizedString(R.string.w12_live_minutes_unit, "分钟"))
     }
 }
 
-fun formatLiveViewerCount(count: Int): String {
+fun formatLiveViewerCount(
+    count: Int,
+    statFormatter: (Long) -> String = FormatUtils::formatStat,
+): String {
     // 0 表示人数未知/未开播，与真实零值区分，保留 "-" 占位。
     if (count <= 0) return "-"
-    return FormatUtils.formatStat(count.toLong())
+    return statFormatter(count.toLong())
 }
 
 /** 未就绪的尺寸不覆盖详情方向；像素宽高比参与实际画面方向判断。 */

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.space
 
+import android.content.Context
 import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
 import com.android.purebilibili.core.ui.LocalVisualWorkAllowed
 import com.android.purebilibili.navigation.tabIndicatorPosition
@@ -24,11 +25,12 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Toll
-import androidx.compose.material.icons.outlined.TrendingUp
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.ReportProblem
+import androidx.compose.runtime.rememberUpdatedState
 import com.android.purebilibili.feature.following.FanManagementState
 import com.android.purebilibili.feature.following.FanManagementViewModel
 import com.android.purebilibili.feature.following.RemoveFanConfirmDialog
@@ -43,7 +45,6 @@ import com.android.purebilibili.core.ui.components.AnimatedVideoListItem
 import coil3.request.crossfade
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
-import androidx.compose.animation.AnimatedVisibility
 import com.android.purebilibili.core.ui.common.contentTabPagerGestures
 import com.android.purebilibili.core.ui.common.rememberContentTabPager
 import com.android.purebilibili.core.ui.common.stationaryPagerHeader
@@ -52,17 +53,9 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.android.purebilibili.feature.home.rememberFeedGridColumnPreference
@@ -155,6 +148,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
+import com.android.purebilibili.navigation3.spaceBackButtonAnchor
+import com.android.purebilibili.navigation3.spaceIdentityAnchor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -206,6 +201,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage as AsyncImage
 import coil3.imageLoader
 import coil3.request.ImageRequest
@@ -279,13 +275,11 @@ import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.data.model.response.FavFolder
 import com.android.purebilibili.data.model.response.SeasonArchiveItem
 import com.android.purebilibili.data.model.response.SeriesArchiveItem
-import com.android.purebilibili.data.model.response.DynamicDesc
 import kotlin.math.roundToInt
 import com.android.purebilibili.data.model.response.FollowBangumiItem
 import com.android.purebilibili.data.model.response.SpaceAggregateArchiveItem
 import com.android.purebilibili.data.model.response.SpaceArticleItem
 import com.android.purebilibili.data.model.response.SpaceCheeseItem
-import com.android.purebilibili.data.model.response.displayImageUrls
 import com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock
 import com.android.purebilibili.core.ui.skeleton.rememberStaticSkeletonBlockColor
 import com.android.purebilibili.data.model.response.SpaceAudioItem
@@ -305,7 +299,6 @@ import com.android.purebilibili.feature.dynamic.components.DynamicCardActions
 import com.android.purebilibili.feature.dynamic.components.DynamicCardInteractionActions
 import com.android.purebilibili.feature.dynamic.components.DynamicCardNavigationActions
 import com.android.purebilibili.feature.dynamic.components.DynamicCardPresentation
-import com.android.purebilibili.feature.dynamic.components.RichTextContent
 import com.android.purebilibili.feature.dynamic.components.DynamicCommentOverlayHost
 import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewDialog
@@ -322,6 +315,8 @@ import com.android.purebilibili.feature.video.ui.feedback.followActionAnchor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
+import com.android.purebilibili.core.ui.AppStatusPillAction
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 // UP 空间多张头图自动轮播间隔
 private const val SPACE_BANNER_AUTO_ROTATE_INTERVAL_MS = 4_000L
@@ -377,6 +372,7 @@ fun SpaceScreen(
     var showReservations by remember(mid, fanIdentity) { mutableStateOf(false) }
     var refreshProfileOnResume by rememberSaveable(mid, fanIdentity) { mutableStateOf(false) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshSpaceWatchHistoryOnReturn()
         if (refreshProfileOnResume) {
             refreshProfileOnResume = false
             viewModel.refreshProfileHeader()
@@ -384,15 +380,20 @@ fun SpaceScreen(
     }
     LaunchedEffect(fanModel) { fanModel.load() }
     val spaceSnackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val spaceFeedbackScope = rememberCoroutineScope()
     val showSpaceFeedback: (String) -> Unit = { feedbackMessage ->
         if (feedbackMessage.isNotBlank()) {
-            spaceFeedbackScope.launch {
-                spaceSnackbarHostState.currentSnackbarData?.dismiss()
-                spaceSnackbarHostState.showSnackbar(
-                    message = feedbackMessage,
-                    duration = androidx.compose.material3.SnackbarDuration.Short,
-                )
+            if (bulletinController != null) {
+                bulletinController.show(message = feedbackMessage)
+            } else {
+                spaceFeedbackScope.launch {
+                    spaceSnackbarHostState.currentSnackbarData?.dismiss()
+                    spaceSnackbarHostState.showSnackbar(
+                        message = feedbackMessage,
+                        duration = androidx.compose.material3.SnackbarDuration.Short,
+                    )
+                }
             }
         }
     }
@@ -533,20 +534,8 @@ fun SpaceScreen(
         state.tabShellState.selectedTab == SpaceMainTab.CONTRIBUTION &&
             state.selectedSubTab.supportsContributionVideoLayout
     } == true
-    val playedVideoBvid = targetBvid?.trim().orEmpty()
     val playedVideoLocatePromptEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getSpacePlayedVideoLocatePromptEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = true)
-    // The prompt is deliberately scoped to this visit. Persisting the dismissal made a second
-    // visit to the same UP silently lose its locate entry.
-    var playedVideoLocatePromptHandled by remember(mid, playedVideoBvid) {
-        mutableStateOf(false)
-    }
-    val shouldPromptToLocatePlayedVideo = shouldPromptToLocatePlayedVideo(
-        targetBvid = playedVideoBvid,
-        hasLoadedSpace = currentSuccessState != null,
-        promptEnabled = playedVideoLocatePromptEnabled,
-        promptHandled = playedVideoLocatePromptHandled
-    )
     LaunchedEffect(viewModel) {
         viewModel.locateEvents.collect { message ->
             showSpaceFeedback(message)
@@ -623,7 +612,9 @@ fun SpaceScreen(
     AppScaffold(
         topBarIconBackdropSource = spaceChromeSource,
         snackbarHost = {
-            com.android.purebilibili.core.ui.components.AppSnackbarHost(hostState = spaceSnackbarHostState)
+            if (bulletinController == null) {
+                com.android.purebilibili.core.ui.components.AppSnackbarHost(hostState = spaceSnackbarHostState)
+            }
         },
         topBar = {
             BiliPaiImmersiveTopBar(
@@ -671,6 +662,7 @@ fun SpaceScreen(
                     navigationIcon = {
                         CompositionLocalProvider(LocalAppTopBarIconBackdrop provides spaceTopBarIconBackdrop) {
                             AppIconButton(
+                                modifier = Modifier.spaceBackButtonAnchor(mid),
                                 onClick = {
                                     if (isSearchMode) {
                                         viewModel.setSearchMode(false)
@@ -680,7 +672,7 @@ fun SpaceScreen(
                                 }
                             ) {
                                 AppIcon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    imageVector = com.android.purebilibili.core.ui.rememberAppBackIcon(),
                                     contentDescription = backLabel
                                 )
                             }
@@ -712,7 +704,7 @@ fun SpaceScreen(
                                     ) {
                                         AppIcon(
                                             imageVector = if (isSearchMode) Icons.Outlined.Close else Icons.Outlined.Search,
-                                            contentDescription = if (isSearchMode) "关闭搜索" else "搜索"
+                                            contentDescription = stringResource(if (isSearchMode) R.string.pm_spc_close_search else R.string.common_search)
                                         )
                                     }
                                 }
@@ -725,6 +717,7 @@ fun SpaceScreen(
                                             add(
                                                 listOf(
                                                     contributionLayoutToggleAction(
+                                                        context = context,
                                                         layoutMode = contributionVideoLayoutMode,
                                                         onToggle = {
                                                             contributionVideoLayoutMode =
@@ -732,12 +725,12 @@ fun SpaceScreen(
                                                         },
                                                     ),
                                                     AppWindowAction(
-                                                        label = "排序：${resolveSpaceVideoSortCompactLabel(currentSuccessState?.sortOrder ?: VideoSortOrder.PUBDATE)}",
+                                                        label = context.getString(R.string.pm_spc_sort_prefix, localizedSpaceSortCompactLabel(currentSuccessState.sortOrder, context)),
                                                         icon = Icons.AutoMirrored.Outlined.Sort,
                                                         children = VideoSortOrder.entries.map { order ->
                                                             AppWindowAction(
-                                                                label = order.displayName,
-                                                                selected = currentSuccessState?.sortOrder == order,
+                                                                label = localizedSpaceSortLabel(order, context),
+                                                                selected = currentSuccessState.sortOrder == order,
                                                                 onClick = { viewModel.selectSortOrder(order) },
                                                             )
                                                         },
@@ -748,6 +741,7 @@ fun SpaceScreen(
                                             add(
                                                 listOf(
                                                     contributionLayoutToggleAction(
+                                                        context = context,
                                                         layoutMode = contributionVideoLayoutMode,
                                                         onToggle = {
                                                             contributionVideoLayoutMode =
@@ -760,29 +754,29 @@ fun SpaceScreen(
                                         val profile = currentSuccessState
                                         if (!profile?.reservations.isNullOrEmpty()) {
                                             add(listOf(AppWindowAction(
-                                                label = "预约 (${profile?.reservations?.size})", icon = Icons.Outlined.NotificationsNone,
+                                                label = context.getString(R.string.pm_spc_reservations_count, profile.reservations.size), icon = Icons.Outlined.NotificationsNone,
                                                 onClick = { showReservations = true },
                                             )))
                                         }
                                         if (profile?.hasMedalWall == true) {
                                             add(listOf(AppWindowAction(
-                                                label = "粉丝勋章墙", icon = Icons.Outlined.WorkspacePremium,
+                                                label = context.getString(R.string.pm_spc_medal_wall), icon = Icons.Outlined.WorkspacePremium,
                                                 enabled = !profile.isProfileActionRunning, onClick = viewModel::loadMedalWall,
                                             )))
                                         }
                                         if (profile?.userInfo?.isFollowed == true && mid != fanIdentity.mid && fanIdentity.mid != null) {
                                             add(listOf(
-                                                AppWindowAction(label = if (profile.userInfo.relationStatus == -10) "移除特别关注" else "加入特别关注",
+                                                AppWindowAction(label = context.getString(if (profile.userInfo.relationStatus == -10) R.string.pm_spc_remove_special_follow else R.string.pm_spc_add_special_follow),
                                                     icon = Icons.Outlined.StarBorder, enabled = !profile.isProfileActionRunning, onClick = viewModel::toggleSpecialFollow),
-                                                AppWindowAction(label = "设置关注分组", icon = Icons.Outlined.FolderOpen,
+                                                AppWindowAction(label = context.getString(R.string.pm_spc_set_follow_group), icon = Icons.Outlined.FolderOpen,
                                                     onClick = { viewModel.showFollowGroupDialogForUser(mid) }),
                                                 AppWindowAction(
-                                                label = "关注时间", icon = Icons.Outlined.History,
+                                                label = context.getString(R.string.pm_spc_follow_time), icon = Icons.Outlined.History,
                                                 enabled = !profile.isProfileActionRunning, onClick = viewModel::showFollowTime,
                                             )))
                                         }
                                         add(listOf(
-                                            AppWindowAction(label = "网页投稿", icon = Icons.Outlined.OpenInBrowser,
+                                            AppWindowAction(label = context.getString(R.string.pm_spc_web_upload), icon = Icons.Outlined.OpenInBrowser,
                                                 enabled = profile != null,
                                                 onClick = {
                                                     val selected = profile?.let {
@@ -796,35 +790,35 @@ fun SpaceScreen(
                                                     }
                                                     onWebVideosClick(profile?.userInfo?.name.orEmpty(), type, id)
                                                 }),
-                                            AppWindowAction(label = "添加至桌面", icon = Icons.Outlined.AddToHomeScreen,
+                                            AppWindowAction(label = context.getString(R.string.pm_spc_add_to_home), icon = Icons.Outlined.AddToHomeScreen,
                                                 enabled = remember(context) {
                                                     context.getSystemService(android.content.pm.ShortcutManager::class.java)
                                                         .isRequestPinShortcutSupported
                                                 },
                                                 onClick = {
                                                     if (!pinSpaceShortcut(context, mid, profile?.userInfo?.name?.ifBlank { "UID $mid" } ?: "UID $mid")) {
-                                                        showSpaceFeedback("未能添加桌面快捷方式")
+                                                        showSpaceFeedback(context.getString(R.string.pm_spc_shortcut_failed))
                                                     }
                                                 }),
                                         ))
                                         if (fanIdentity.mid != null && mid == fanIdentity.mid) {
                                             add(buildList {
                                                 if ((profile?.userInfo?.vip?.status ?: 0) > 0) add(AppWindowAction(
-                                                    label = "领取大会员经验", icon = Icons.Outlined.Stars,
+                                                    label = context.getString(R.string.pm_spc_claim_vip_exp), icon = Icons.Outlined.Stars,
                                                     enabled = profile?.isProfileActionRunning != true, onClick = viewModel::claimVipExperience))
-                                                add(AppWindowAction(label = "登录设备与记录", icon = Icons.Outlined.Devices,
+                                                add(AppWindowAction(label = context.getString(R.string.pm_spc_login_devices), icon = Icons.Outlined.Devices,
                                                     onClick = { onAccountPageClick(SpaceAccountPage.LOGIN_ACTIVITY) }))
-                                                add(AppWindowAction(label = "硬币记录", icon = Icons.Outlined.Toll,
+                                                add(AppWindowAction(label = context.getString(R.string.pm_spc_coin_log), icon = Icons.Outlined.Toll,
                                                     onClick = { onAccountPageClick(SpaceAccountPage.COINS) }))
-                                                add(AppWindowAction(label = "经验记录", icon = Icons.Outlined.TrendingUp,
+                                                add(AppWindowAction(label = context.getString(R.string.pm_spc_exp_log), icon = Icons.AutoMirrored.Outlined.TrendingUp,
                                                     onClick = { onAccountPageClick(SpaceAccountPage.EXPERIENCE) }))
-                                                add(AppWindowAction(label = "空间设置", icon = Icons.Outlined.ManageAccounts,
+                                                add(AppWindowAction(label = context.getString(R.string.pm_spc_space_settings), icon = Icons.Outlined.ManageAccounts,
                                                     onClick = { onAccountPageClick(SpaceAccountPage.PRIVACY) }))
                                             })
                                         }
                                         if (queryAicu != null && mid > 0) {
                                             add(listOf(AppWindowAction(
-                                                label = "评论与弹幕查询",
+                                                label = context.getString(R.string.pm_spc_comment_danmaku_query),
                                                 icon = Icons.Outlined.Search,
                                                 onClick = { queryAicu(mid) },
                                             )))
@@ -832,36 +826,36 @@ fun SpaceScreen(
                                         add(
                                             listOf(
                                                 AppWindowAction(
-                                                    label = "复制空间链接",
+                                                    label = context.getString(R.string.pm_spc_copy_url),
                                                     icon = Icons.Outlined.ContentCopy,
                                                     onClick = {
                                                         copyToClipboard(
                                                             "https://space.bilibili.com/$mid",
-                                                            "空间链接",
+                                                            context.getString(R.string.pm_spc_url_label),
                                                         )
                                                     },
                                                 ),
                                                 AppWindowAction(
-                                                    label = "复制 UID",
+                                                    label = context.getString(R.string.pm_spc_copy_uid),
                                                     icon = Icons.Outlined.ContentCopy,
                                                     onClick = { copyToClipboard(mid.toString(), "UID") },
                                                 ),
                                                 AppWindowAction(
-                                                    label = "分享",
+                                                    label = context.getString(R.string.common_share),
                                                     icon = Icons.Outlined.Share,
                                                     onClick = {
                                                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                                             type = "text/plain"
                                                             putExtra(Intent.EXTRA_TEXT, "https://space.bilibili.com/$mid")
                                                         }
-                                                        context.startActivity(Intent.createChooser(shareIntent, "分享空间"))
+                                                        context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.pm_spc_share_space)))
                                                     },
                                                 ),
                                             )
                                         )
                                         if (fanState.isFan == true && mid != fanIdentity.mid) {
                                             add(listOf(AppWindowAction(
-                                                label = if (fanState.removing) "移除中…" else "移除粉丝",
+                                                label = context.getString(if (fanState.removing) R.string.pm_spc_removing else R.string.pm_spc_remove_fan),
                                                 icon = Icons.Outlined.PersonRemove,
                                                 enabled = !fanState.removing,
                                                 onClick = { showRemoveFanConfirm = true },
@@ -870,13 +864,13 @@ fun SpaceScreen(
                                         if (mid != fanIdentity.mid) add(
                                             listOf(
                                                 AppWindowAction(
-                                                    label = "举报",
+                                                    label = context.getString(R.string.pm_msg_report),
                                                     icon = Icons.Outlined.ReportProblem,
                                                     iconTint = AppContentColors.error(),
                                                     onClick = {
                                                         onWebClick(
                                                             "https://www.bilibili.com/appeal/?prefid=0&mid=$mid",
-                                                            "举报",
+                                                            context.getString(R.string.pm_msg_report),
                                                         )
                                                     },
                                                 ),
@@ -962,6 +956,10 @@ fun SpaceScreen(
                     }
 
                     is SpaceUiState.Success -> {
+                        val spaceState = remember(state, fanIdentity) {
+                            if (state.watchHistoryOwner == null || state.watchHistoryOwner == fanIdentity) state else
+                                state.copy(watchProgressByBvid = emptyMap(), lastWatchedVideo = null)
+                        }
                         val filteredDynamics = remember(
                             state.dynamics,
                             state.searchQuery,
@@ -994,7 +992,7 @@ fun SpaceScreen(
                                 .commentThreadNavigationBlur { spaceCommentBlurProgress },
                         ) {
                         SpaceContent(
-                            state = state,
+                            state = spaceState,
                             gridState = gridState,
                             pageGridStates = pageGridStates,
                             onVideoClick = onVideoClick,
@@ -1036,6 +1034,16 @@ fun SpaceScreen(
                             onSelectOpusFilter = viewModel::selectOpusFilter,
                             onSearchQueryChange = viewModel::updateSearchQuery,
                             onSearchEntryClick = { viewModel.setSearchMode(true) },
+                            watchLocateEntry = if (playedVideoLocatePromptEnabled &&
+                                state.contributionTabs.any { it.subTab == SpaceSubTab.VIDEO }
+                            ) {
+                                resolveSpaceWatchLocateEntry(
+                                    targetBvid,
+                                    spaceState.lastWatchedVideo,
+                                    spaceState.watchProgressByBvid,
+                                )
+                            } else null,
+                            onLocateWatchVideo = viewModel::locatePlayedVideoContribution,
                             onLocateTargetConsumed = viewModel::consumePendingLocateBvid,
                             onLocateTargetMissing = viewModel::reportPendingLocateBvidMissing,
                             onLocateTargetLoadFailed = viewModel::reportPendingLocateBvidLoadFailed,
@@ -1057,11 +1065,11 @@ fun SpaceScreen(
                             onFansClick = { onFansClick(state.userInfo.mid) },
                             onFollowedUsersClick = viewModel::openFollowedUsers,
                             onUpowerRankClick = onUpowerRankClick
-                                ?: { m, _, _ -> onWebClick("https://space.bilibili.com/$m/upower/rank", "充电排行") },
+                                ?: { m, _, _ -> onWebClick("https://space.bilibili.com/$m/upower/rank", context.getString(R.string.pm_spc_charge_rank)) },
                             onMemberGuardClick = onMemberGuardClick
-                                ?: { m, _, _ -> onWebClick("https://space.bilibili.com/$m", "大航海") },
+                                ?: { m, _, _ -> onWebClick("https://space.bilibili.com/$m", context.getString(R.string.pm_spc_guard_ship)) },
                             onTopPhotoClick = { rect, bannerUrl ->
-                                prepareImagePreviewSourceTransition(rect)
+                                prepareImagePreviewSourceTransition(rect, sourceKey = "space_banner_$mid")
                                 topPhotoSourceRect = rect
                                 topPhotoBannerUrl = bannerUrl
                                 showTopPhotoPreview = true
@@ -1110,22 +1118,6 @@ fun SpaceScreen(
                     }
                 }
 
-            SpacePlayedVideoLocatePrompt(
-                visible = shouldPromptToLocatePlayedVideo,
-                onDismiss = { playedVideoLocatePromptHandled = true },
-                onConfirm = {
-                    playedVideoLocatePromptHandled = true
-                    viewModel.locatePlayedVideoContribution(playedVideoBvid)
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 16.dp)
-            )
-
-            val animatedBackToTopBottomPadding by animateDpAsState(
-                targetValue = if (shouldPromptToLocatePlayedVideo) 76.dp else 24.dp,
-                label = "space_back_to_top_bottom_padding",
-            )
             // 听视频小横条悬浮时统一上浮避让（与首页/稍后再看一致）
             val spaceBackToTopAvoidance = if (com.android.purebilibili.core.ui.rememberNowPlayingBarOverlayVisible()) {
                 com.android.purebilibili.core.ui.NowPlayingBarOverlayAvoidancePadding
@@ -1137,16 +1129,18 @@ fun SpaceScreen(
                 visible = rememberBackToTopButtonEnabled() &&
                     uiState is SpaceUiState.Success &&
                     shouldShowBackToTop,
+                statusBarCanScroll = {
+                    uiState is SpaceUiState.Success && !showTopPhotoPreview && !showAvatarPreview &&
+                        !showBlockConfirmDialog && !followGroupDialogVisible && gridState.canScrollBackward
+                },
                 onClick = {
-                    coroutineScope.launch {
-                        gridState.animateScrollToTop()
-                    }
+                    coroutineScope.launch { gridState.animateScrollToTop() }
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = 24.dp,
-                        bottom = animatedBackToTopBottomPadding + spaceBackToTopAvoidance,
+                        bottom = 24.dp + spaceBackToTopAvoidance,
                     ),
                 backdrop = spaceChromeBackdrop,
             )
@@ -1179,11 +1173,13 @@ fun SpaceScreen(
     }
     val topPhotoPreviewIndex = topPhotoPreviewImages.indexOf(topPhotoBannerUrl).takeIf { it >= 0 } ?: 0
     val topPhotoPreviewEnabled = topPhotoPreviewImages.any { shouldEnableSpaceTopPhotoPreview(it) }
+    val topPhotoPreviewSourceKey = "space_banner_$mid"
     if (showTopPhotoPreview && topPhotoPreviewEnabled) {
         ImagePreviewDialog(
             images = topPhotoPreviewImages,
             initialIndex = topPhotoPreviewIndex,
             sourceRect = topPhotoSourceRect,
+            sourceKey = topPhotoPreviewSourceKey,
             // hero 封面全出血无圆角
             sourceCornerRadiusDp = 0f,
             onDismiss = { showTopPhotoPreview = false }
@@ -1236,17 +1232,17 @@ fun SpaceScreen(
     }
 
     if (showBlockConfirmDialog) {
-        val userName = currentSuccessState?.userInfo?.name ?: "该用户"
+        val userName = currentSuccessState?.userInfo?.name ?: stringResource(R.string.pm_spc_this_user)
         val userFace = currentSuccessState?.userInfo?.face.orEmpty()
         AppAlertDialog(
             onDismissRequest = { showBlockConfirmDialog = false },
-            title = { AppText(if (isBlocked) "解除屏蔽" else "屏蔽 UP 主") },
+            title = { AppText(stringResource(if (isBlocked) R.string.pm_spc_unblock_user else R.string.pm_spc_block_up)) },
             text = {
                 AppText(
                     if (isBlocked) {
-                        "确定要解除对 $userName 的屏蔽吗？"
+                        stringResource(R.string.pm_spc_unblock_confirm, userName)
                     } else {
-                        "屏蔽后，将不再推荐 $userName 的视频。\n确定要屏蔽吗？"
+                        stringResource(R.string.pm_spc_block_confirm, userName)
                     }
                 )
             },
@@ -1259,19 +1255,36 @@ fun SpaceScreen(
                                 showSpaceFeedback(result.message)
                             } else {
                                 val result = blockedUpRepository.blockUpWithBilibiliSync(mid, userName, userFace)
-                                showSpaceFeedback(result.message)
+                                AppStatusPillBus.showOrToast(
+                                    context = context,
+                                    message = result.message,
+                                    action = if (result.localChanged) {
+                                        AppStatusPillAction("撤销") {
+                                            coroutineScope.launch {
+                                                val undoResult = blockedUpRepository.unblockUpWithBilibiliSync(mid)
+                                                viewModel.refreshRelation()
+                                                AppStatusPillBus.showOrToast(
+                                                    context = context,
+                                                    message = undoResult.message,
+                                                    replaceKey = "block_up_$mid",
+                                                )
+                                            }
+                                        }
+                                    } else null,
+                                    replaceKey = "block_up_$mid",
+                                )
                             }
                             viewModel.refreshRelation()
                             showBlockConfirmDialog = false
                         }
                     }
                 ) {
-                    AppText(if (isBlocked) "解除屏蔽" else "屏蔽")
+                    AppText(stringResource(if (isBlocked) R.string.pm_spc_unblock_user else R.string.pm_spc_block_btn))
                 }
             },
             dismissButton = {
                 AppTextButton(onClick = { showBlockConfirmDialog = false }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -1284,7 +1297,7 @@ fun SpaceScreen(
                     viewModel.dismissFollowGroupDialog()
                 }
             },
-            title = { AppText("设置关注分组") },
+            title = { AppText(stringResource(R.string.pm_spc_set_follow_group)) },
             text = {
                 if (isFollowGroupsLoading) {
                     Box(
@@ -1304,7 +1317,7 @@ fun SpaceScreen(
                     ) {
                         if (followGroupTags.isEmpty()) {
                             AppText(
-                                text = "暂无可用分组（不勾选即为默认分组）",
+                                text = stringResource(R.string.pm_spc_no_groups),
                                 color = AppContentColors.secondaryText(),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -1330,7 +1343,7 @@ fun SpaceScreen(
                             }
                         }
                         AppText(
-                            text = "可多选，确定后覆盖原分组设置。",
+                            text = stringResource(R.string.pm_spc_groups_hint),
                             color = AppContentColors.secondaryText(),
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 8.dp)
@@ -1350,7 +1363,7 @@ fun SpaceScreen(
                             color = AppContentColors.onAccent()
                         )
                     } else {
-                        AppText("确定")
+                        AppText(stringResource(R.string.common_confirm))
                     }
                 }
             },
@@ -1359,64 +1372,165 @@ fun SpaceScreen(
                     onClick = { viewModel.dismissFollowGroupDialog() },
                     enabled = !isSavingFollowGroups
                 ) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             }
         )
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun SpacePlayedVideoLocatePrompt(
-    visible: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+private fun SpaceWatchHistoryRow(
+    entry: SpaceWatchLocateEntry?,
+    videoTitle: String?,
+    localPositionMs: Long,
+    isLocating: Boolean,
+    historyCount: Int,
+    onShowHistoryList: () -> Unit,
+    onLocateAction: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = fadeIn(animationSpec = tween(160)) + scaleIn(
-            initialScale = 0.92f,
-            animationSpec = tween(160)
-        ),
-        exit = fadeOut(animationSpec = tween(120)) + scaleOut(
-            targetScale = 0.92f,
-            animationSpec = tween(120)
-        )
+    val progressText = remember(entry?.history, localPositionMs) {
+        resolveSpaceWatchLocateProgressText(entry?.history, localPositionMs)
+    }
+    val label = when {
+        isLocating -> stringResource(R.string.pm_spc_locating)
+        entry == null -> stringResource(R.string.pm_spc_play_records_plain)
+        progressText != null -> "${entry.label} · $progressText"
+        else -> entry.label
+    }
+    AppSurface(
+        modifier = modifier.padding(horizontal = 16.dp),
+        shape = AppShapes.container(ContainerLevel.Card),
+        color = AppSurfaceTokens.cardContainer(),
     ) {
-        AppSurface(
-            shape = AppShapes.container(ContainerLevel.Card),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
-                modifier = Modifier
-                    .widthIn(max = 248.dp)
-                    .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 6.dp)
+                modifier = Modifier.weight(1f).padding(end = 4.dp),
             ) {
                 AppText(
-                    text = "刚刚看过",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                )
-                AppText(
-                    text = "是否定位到视频投稿",
-                    modifier = Modifier.padding(top = 2.dp),
+                    text = label,
                     style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText()
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    AppTextButton(onClick = onDismiss) {
-                        AppText("暂不")
+                videoTitle?.let { title ->
+                    AppText(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (historyCount > 0 && !isLocating) {
+                AppTextButton(onClick = onShowHistoryList) {
+                    AppText(
+                        if (entry == null) stringResource(R.string.pm_spc_view_count, historyCount)
+                        else stringResource(R.string.pm_spc_history_count, historyCount)
+                    )
+                }
+            }
+            if (entry != null) {
+                AppTextButton(onClick = { onLocateAction(entry.bvid) }) {
+                    AppText(stringResource(if (isLocating) R.string.common_cancel else R.string.pm_spc_locate))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SpaceWatchHistorySheet(
+    upName: String,
+    records: List<SpaceWatchProgress>,
+    onPlayRecord: (SpaceWatchProgress) -> Unit,
+    onLocateRecord: (SpaceWatchProgress) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
+    com.android.purebilibili.core.ui.AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppText(
+                    text = if (upName.isNotBlank()) stringResource(R.string.pm_spc_user_play_records, upName, records.size) else stringResource(R.string.pm_spc_play_records, records.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                AppTextButton(onClick = onDismiss) {
+                    AppText(stringResource(R.string.common_close))
+                }
+            }
+            AppHorizontalDivider()
+            com.android.purebilibili.core.ui.components.AppLazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+            ) {
+                items(
+                    items = records,
+                    key = { it.bvid },
+                    contentType = { "space_watch_history_item" },
+                ) { record ->
+                    val watchedFallback = stringResource(R.string.pm_spc_watched_before)
+                    val progressText = remember(record, watchedFallback) {
+                        resolveSpaceWatchLocateProgressText(record) ?: watchedFallback
                     }
-                    AppTextButton(onClick = onConfirm) {
-                        AppText("定位")
+                    val watchedAtText = remember(record.viewAt) {
+                        if (record.viewAt > 0L) com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, record.viewAt) else ""
                     }
+                    val subtitle = remember(progressText, watchedAtText) {
+                        listOf(progressText, watchedAtText).filter { it.isNotBlank() }.joinToString(" · ")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .appActionClickable { onPlayRecord(record) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        ) {
+                            AppText(
+                                text = record.title.ifBlank { record.bvid },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                AppText(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        AppTextButton(onClick = { onLocateRecord(record) }) {
+                            AppText(stringResource(R.string.pm_spc_locate))
+                        }
+                    }
+                    AppHorizontalDivider()
                 }
             }
         }
@@ -1468,6 +1582,8 @@ private fun SpaceContent(
     onSelectOpusFilter: (String) -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSearchEntryClick: () -> Unit,
+    watchLocateEntry: SpaceWatchLocateEntry?,
+    onLocateWatchVideo: (String) -> Unit,
     onLocateTargetConsumed: (String) -> Unit,
     onLocateTargetMissing: (String) -> Unit,
     onLocateTargetLoadFailed: (String) -> Unit,
@@ -1502,6 +1618,7 @@ private fun SpaceContent(
     spaceContentActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     val windowSizeClass = com.android.purebilibili.core.util.LocalWindowSizeClass.current
     val windowWidthDp = windowSizeClass.widthDp.value.roundToInt().coerceAtLeast(0)
@@ -1516,7 +1633,7 @@ private fun SpaceContent(
     )
     // 投稿网格跟随首页信息流设置（固定列数 / 卡宽预设 / 卡片风格），保证排版与首页 feed 一致。
     val homeSettings by remember(context) { com.android.purebilibili.core.store.SettingsManager.getHomeSettings(context) }
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { com.android.purebilibili.core.store.SettingsManager.getInitialHomeSettings() })
     val sharedTabsCoroutineScope = rememberCoroutineScope()
     // 外边距由卡片风格决定，不依赖各分页的网格列数；共享主栏与分页使用同一来源。
     val outerPaddingDp = maxOf(16, resolveHomeFeedCardLayout(
@@ -1562,6 +1679,7 @@ private fun SpaceContent(
             value = com.android.purebilibili.data.repository.SpaceShopRepository.load(state.userInfo.mid)
         }
     }
+    val shopPage = shopResult?.getOrNull()
     val hasCheeseContent = state.hasCheeseTab || state.cheeseItems.isNotEmpty()
     val displayedMainTabs = remember(state.mainTabs, showMemberShop, selectedMainTab, hasCheeseContent) {
         resolveSpaceDisplayedMainTabs(
@@ -1633,39 +1751,69 @@ private fun SpaceContent(
         selectedMainTab,
         selectedContributionTab,
         state.isLoadingMore,
-        state.hasMoreVideos
+        state.hasMoreVideos,
+        state.pendingLocateBvid,
     ) {
         derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
-            val totalItems = gridState.layoutInfo.totalItemsCount
-            selectedMainTab == SpaceMainTab.CONTRIBUTION &&
-                selectedContributionTab.subTab in setOf(SpaceSubTab.VIDEO, SpaceSubTab.CHARGING_VIDEO) &&
-                state.hasMoreVideos &&
-                !state.isLoadingMore &&
-                totalItems > 0 &&
-                lastVisible >= totalItems - 6
+            val subTab = selectedContributionTab.subTab
+            if (selectedMainTab != SpaceMainTab.CONTRIBUTION ||
+                (subTab != SpaceSubTab.VIDEO && subTab != SpaceSubTab.CHARGING_VIDEO) ||
+                !state.hasMoreVideos || state.isLoadingMore || state.pendingLocateBvid != null
+            ) return@derivedStateOf false
+            val layoutInfo = gridState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
+            totalItems > 0 && lastVisible >= totalItems - 6
         }
     }
-    val playVideoFromSpace: (String) -> Unit = play@{ bvid ->
+    fun launchSpaceVideo(
+        bvid: String,
+        queueVideos: List<SpaceVideoItem>?,
+        sortByPublishTime: Boolean = true,
+    ) {
         val playbackTarget = resolveSpacePlaybackTarget(
             syncedProgress = state.watchProgressByBvid[bvid],
             localPositionMs = videoProgressLookup(bvid)
         )
-        val playlist = state.videos
-            .takeIf { videos -> videos.any { it.bvid == bvid } }
-            ?.let { videos -> buildExternalPlaylistFromSpaceVideos(videos, clickedBvid = bvid) }
-            ?: return@play onVideoClick(bvid, playbackTarget.cid, playbackTarget.resumePositionMs)
-        com.android.purebilibili.feature.video.player.PlaylistManager.setExternalPlaylist(
-            playlist.playlistItems,
-            playlist.startIndex,
-            source = com.android.purebilibili.feature.video.player.ExternalPlaylistSource.SPACE
-        )
+        val playlist = queueVideos
+            ?.takeIf { videos -> videos.any { it.bvid == bvid } }
+            ?.let { videos ->
+                buildExternalPlaylistFromSpaceVideos(
+                    videos = videos,
+                    clickedBvid = bvid,
+                    sortByPublishTime = sortByPublishTime,
+                )
+            }
+        if (playlist != null) {
+            com.android.purebilibili.feature.video.player.PlaylistManager.setExternalPlaylist(
+                playlist.playlistItems,
+                playlist.startIndex,
+                source = com.android.purebilibili.feature.video.player.ExternalPlaylistSource.SPACE
+            )
+        } else if (queueVideos == null &&
+            com.android.purebilibili.feature.video.player.PlaylistManager.isExternalPlaylist.value
+        ) {
+            // 直接从合集选集进入时清掉旧的外部队列，由视频自身的分 P 和合集接管续播。
+            com.android.purebilibili.feature.video.player.PlaylistManager.clearPlaylist()
+        }
         onVideoClick(bvid, playbackTarget.cid, playbackTarget.resumePositionMs)
+    }
+    val playVideoFromSpace: (String) -> Unit = { bvid ->
+        launchSpaceVideo(bvid, state.videos)
     }
     val bangumiTabState = state.tabShellState.tabStates[SpaceMainTab.BANGUMI] ?: SpaceTabContentState()
     val cheeseTabState = state.tabShellState.tabStates[SpaceMainTab.CHEESE] ?: SpaceTabContentState()
-    var highlightedLocateBvid by remember { mutableStateOf<String?>(null) }
-    var isLocateHighlightVisible by remember { mutableStateOf(false) }
+    val watchHistoryRecords = remember(state.watchProgressByBvid) {
+        resolveSpaceWatchHistoryList(state.watchProgressByBvid)
+    }
+    var showWatchHistorySheet by remember(state.userInfo.mid) { mutableStateOf(false) }
+    var highlightedLocateBvid by remember(state.userInfo.mid) { mutableStateOf<String?>(null) }
+    LaunchedEffect(highlightedLocateBvid) {
+        if (highlightedLocateBvid != null) {
+            kotlinx.coroutines.delay(1_500L)
+            highlightedLocateBvid = null
+        }
+    }
 
     LaunchedEffect(selectedMainTab, state.hasLoadedDynamicsOnce, state.isLoadingDynamics, spaceContentActive) {
         if (
@@ -1696,28 +1844,6 @@ private fun SpaceContent(
             onLoadMoreVideos()
         }
     }
-
-    val contributionVideoItemStartIndex = remember(
-        selectedMainTab,
-        selectedContributionTab,
-        state.isSearchMode,
-        currentSearchScope,
-        pinContentTabs,
-        state.videos.isNotEmpty(),
-        state.totalVideos,
-    ) {
-        if (selectedMainTab != SpaceMainTab.CONTRIBUTION) {
-            0
-        } else if (pinContentTabs) {
-            2 + (if (state.isSearchMode) 1 else 0) +
-                (if (state.isSearchMode && (state.videos.isNotEmpty() || state.totalVideos > 0)) 1 else 0)
-        } else {
-            1 +
-                (if (shouldShowSpaceSearchEntry(currentSearchScope, state.isSearchMode)) 1 else 0) +
-                (if (state.isSearchMode && currentSearchScope == SpaceSearchScope.VIDEO) 1 else 0)
-        }
-    }
-
 
     // 遮挡铰链时整页内容落入最大安全区，软折痕允许跨越（与首页/动态/搜索一致）。
     com.android.purebilibili.core.ui.adaptive.AppHingeSafeContent(
@@ -1925,23 +2051,39 @@ private fun SpaceContent(
                 contributionVideoLayoutMode == SpaceContributionVideoLayoutMode.SINGLE_COLUMN &&
                 selectedContributionTab.subTab.supportsContributionVideoLayout
         val visibleColumns = if (showsSingleColumnContributionVideos) 1 else gridColumns
+        val isVideoContribution = selectedMainTab == SpaceMainTab.CONTRIBUTION &&
+            selectedContributionTab.subTab == SpaceSubTab.VIDEO
+        val showSearch = selectedMainTab == SpaceMainTab.DYNAMIC ||
+            (selectedMainTab == SpaceMainTab.CONTRIBUTION &&
+                (selectedContributionTab.subTab == SpaceSubTab.VIDEO ||
+                    selectedContributionTab.subTab == SpaceSubTab.CHARGING_VIDEO))
+        val canShowWatchHistory = !state.isSearchMode &&
+            (selectedMainTab == SpaceMainTab.HOME || selectedMainTab == SpaceMainTab.CONTRIBUTION)
+        val showWatchHistoryRow = canShowWatchHistory &&
+            (watchLocateEntry != null || watchHistoryRecords.isNotEmpty())
+        val showVideoSummary = (!pinContentTabs || state.isSearchMode) &&
+            (state.videos.isNotEmpty() || state.totalVideos > 0)
+        // 资料头、主标签，以及视频列表前实际插入的整行条目。
+        val contributionVideoItemStartIndex = 2 + (if (showSearch && state.isSearchMode) 1 else 0) +
+            (if (showWatchHistoryRow) 1 else 0) + (if (showVideoSummary) 1 else 0)
+        val canLocateOnPage = isPageActive && !isInitialLoading && isVideoContribution && pagerState.settledPage == page
+        val reduceMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
         LaunchedEffect(
             state.pendingLocateBvid,
-            selectedMainTab,
-            selectedContributionTab,
+            canLocateOnPage,
             contributionVideoItemStartIndex,
             state.videos,
+            state.isLoadingMore,
             state.hasMoreVideos,
+            state.lastVideoPageLoadFailed,
             state.videoPageLoadCompletionVersion,
             gridColumns,
             contributionVideoLayoutMode,
             homeSettings.showFullVideoCardContent,
+            reduceMotion,
         ) {
             val targetBvid = state.pendingLocateBvid ?: return@LaunchedEffect
-            if (
-                selectedMainTab == SpaceMainTab.CONTRIBUTION &&
-                selectedContributionTab.subTab == SpaceSubTab.VIDEO
-            ) {
+            if (canLocateOnPage) {
                 val targetVideoIndex = when (
                     val action = resolveSpaceLocateTargetPageAction(
                         targetBvid = targetBvid,
@@ -1967,23 +2109,19 @@ private fun SpaceContent(
                     }
                 }
 
-                gridState.animateScrollToItem(
-                    contributionVideoItemStartIndex + if (
-                        contributionVideoLayoutMode == SpaceContributionVideoLayoutMode.GRID &&
-                        gridColumns > 1 && !homeSettings.showFullVideoCardContent
-                    ) targetVideoIndex / gridColumns else targetVideoIndex,
-                    scrollOffset = if (pinContentTabs) {
-                        -gridState.measureSpacePinnedTabsHeightPx()
-                    } else 0,
-                )
-                highlightedLocateBvid = targetBvid
-                repeat(3) {
-                    isLocateHighlightVisible = true
-                    kotlinx.coroutines.delay(220)
-                    isLocateHighlightVisible = false
-                    kotlinx.coroutines.delay(140)
+                val itemIndex = contributionVideoItemStartIndex + if (
+                    contributionVideoLayoutMode == SpaceContributionVideoLayoutMode.GRID &&
+                    gridColumns > 1 && !homeSettings.showFullVideoCardContent
+                ) targetVideoIndex / gridColumns else targetVideoIndex
+                val scrollOffset = if (pinContentTabs) {
+                    -(pinnedTabsHeights[primaryTab] ?: gridState.measureSpacePinnedTabsHeightPx())
+                } else 0
+                if (reduceMotion) {
+                    gridState.scrollToItem(itemIndex, scrollOffset)
+                } else {
+                    gridState.animateScrollToItem(itemIndex, scrollOffset)
                 }
-                highlightedLocateBvid = null
+                highlightedLocateBvid = targetBvid
                 onLocateTargetConsumed(targetBvid)
             }
         }
@@ -2071,81 +2209,36 @@ private fun SpaceContent(
             state.opusCollections.isNotEmpty()
         ) rememberNavigationControlMotionGroup() else null
         val opusCollectionMotionActive = LocalVisualWorkAllowed.current && isSelectedPage
-        val bannerPullOffset = remember(gridState) { androidx.compose.animation.core.Animatable(0f) }
+        var opusCollectionsExpanded by remember(state.userInfo.mid) { mutableStateOf(false) }
+        val bannerPullEnabled = isPageActive && !isInitialLoading && selectedMainTab != SpaceMainTab.SHOP &&
+            com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
+            !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
         val bannerMaxPullPx = with(density) { SPACE_BANNER_MAX_PULL_OFFSET_DP.dp.toPx() }
-        val bannerPullConnection = remember(gridState, bannerPullOffset, coroutineScope, bannerMaxPullPx, selectedMainTab) {
-            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                override fun onPreScroll(
-                    available: Offset,
-                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
-                ): Offset {
-                    if (selectedMainTab == SpaceMainTab.SHOP) return Offset.Zero
-                    if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
-                        available.y < 0f &&
-                        bannerPullOffset.value > 0f
-                    ) {
-                        val current = bannerPullOffset.value
-                        val next = (current + available.y).coerceAtLeast(0f)
-                        val consumedY = next - current
-                        coroutineScope.launch { bannerPullOffset.snapTo(next) }
-                        return Offset(0f, consumedY)
+        val bannerPreviewTriggerRef = remember(state.userInfo.mid) { arrayOfNulls<() -> Unit>(1) }
+        val bannerPull = remember(gridState, pagerState, bannerMaxPullPx, density.density, bannerPullEnabled, haptic) {
+            SpaceBannerPullConnection(
+                scope = coroutineScope,
+                maxPullPx = bannerMaxPullPx,
+                density = density.density,
+                onThresholdReached = {
+                    if (bannerPreviewTriggerRef[0] != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                     }
-                    return Offset.Zero
-                }
-
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
-                ): Offset {
-                    if (selectedMainTab == SpaceMainTab.SHOP) return Offset.Zero
-                    if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
-                        available.y > 0f &&
-                        !gridState.canScrollBackward
-                    ) {
-                        val current = bannerPullOffset.value
-                        val resistance = (1f - (current / bannerMaxPullPx).coerceIn(0f, 1f)).coerceAtLeast(0.18f)
-                        val next = (current + available.y * 0.55f * resistance).coerceIn(0f, bannerMaxPullPx)
-                        coroutineScope.launch { bannerPullOffset.snapTo(next) }
-                        return Offset(0f, available.y)
-                    }
-                    return Offset.Zero
-                }
-
-                override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                    if (bannerPullOffset.value > 0f) {
-                        coroutineScope.launch {
-                            bannerPullOffset.animateTo(
-                                0f,
-                                spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            )
-                        }
-                    }
-                    return androidx.compose.ui.unit.Velocity.Zero
-                }
-
-                override suspend fun onPostFling(
-                    consumed: androidx.compose.ui.unit.Velocity,
-                    available: androidx.compose.ui.unit.Velocity,
-                ): androidx.compose.ui.unit.Velocity {
-                    if (bannerPullOffset.value > 0f) {
-                        coroutineScope.launch {
-                            bannerPullOffset.animateTo(
-                                0f,
-                                spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            )
-                        }
-                    }
-                    return androidx.compose.ui.unit.Velocity.Zero
-                }
+                },
+                onExpandToFullPreview = { bannerPreviewTriggerRef[0]?.invoke() },
+            ) {
+                !gridState.canScrollBackward && !pagerState.isScrollInProgress
             }
         }
+        DisposableEffect(bannerPull) {
+            onDispose { bannerPull.cancel() }
+        }
+        val pinchHudBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+            isolateContentDrawing = true,
+            recordingEnabled = isPinchPillVisible &&
+                com.android.purebilibili.feature.home.components.refreshOverlayGlassEnabled() &&
+                com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+        )
         Box(Modifier.fillMaxSize()) {
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(gridColumns),
@@ -2157,7 +2250,8 @@ private fun SpaceContent(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(bannerPullConnection)
+                .then(pinchHudBackdropSource.modifier)
+                .then(if (bannerPullEnabled) Modifier.nestedScroll(bannerPull) else Modifier)
                 .homeFeedPinchZoom(
                     enabled = selectedMainTab != SpaceMainTab.DYNAMIC &&
                         homeSettings.gridColumnPinchEnabled && pinchColumnBounds.last > 1,
@@ -2223,7 +2317,7 @@ private fun SpaceContent(
                     collapseFractionProvider = { if (pinContentTabs) 0f else headerCollapseFraction.value },
                     collapseAsUnit = pinContentTabs,
                     bannerScrollOffsetPxProvider = { bannerScrollOffsetPx.value },
-                    bannerPullDownPxProvider = { bannerPullOffset.value },
+                    bannerPullDownPxProvider = { bannerPull.offsetPx },
                     bannerScrollState = gridState,
                     chargeGroup = state.chargeGroup,
                     guardGroup = state.guardGroup,
@@ -2246,6 +2340,7 @@ private fun SpaceContent(
                     bannerPage = sharedBannerPage,
                     onBannerPageChange = { sharedBannerPage = it },
                     bannerPageActive = isPageActive,
+                    onRegisterBannerPreviewTrigger = { bannerPreviewTriggerRef[0] = it },
                     contentPageMoving = pagerState.isScrollInProgress,
                 )
                 }
@@ -2279,9 +2374,6 @@ private fun SpaceContent(
                 }
             }
 
-            val showSearch = selectedMainTab == SpaceMainTab.DYNAMIC ||
-                (selectedMainTab == SpaceMainTab.CONTRIBUTION &&
-                    selectedContributionTab.subTab in setOf(SpaceSubTab.VIDEO, SpaceSubTab.CHARGING_VIDEO))
             if (showSearch && state.isSearchMode) {
                 item(key = "space_search", span = StaggeredGridItemSpan.FullLine) {
                     LaunchedEffect(state.isSearchMode, currentSearchScope) {
@@ -2301,6 +2393,32 @@ private fun SpaceContent(
                     SpaceSearchEntryChip(
                         label = resolveSpaceSearchEntryLabel(currentSearchScope),
                         onClick = onSearchEntryClick,
+                    )
+                }
+            }
+            if (showWatchHistoryRow) {
+                item(key = "space_watch_history", contentType = "space_watch_history", span = StaggeredGridItemSpan.FullLine) {
+                    val entry = watchLocateEntry
+                    val title = remember(entry, state.topVideo, state.homeVideos, state.videos) {
+                        entry?.let { watchEntry ->
+                            watchEntry.history?.title?.takeIf(String::isNotBlank)
+                                ?: state.topVideo?.takeIf { it.bvid == watchEntry.bvid }?.title
+                                ?: state.homeVideos.firstOrNull { it.bvid == watchEntry.bvid }?.title
+                                ?: state.videos.firstOrNull { it.bvid == watchEntry.bvid }?.title
+                        }
+                    }
+                    val isLocating = entry != null && state.pendingLocateBvid == entry.bvid
+                    SpaceWatchHistoryRow(
+                        entry = entry,
+                        videoTitle = title,
+                        localPositionMs = if (entry != null && entry.history == null) videoProgressLookup(entry.bvid) else 0L,
+                        isLocating = isLocating,
+                        historyCount = watchHistoryRecords.size,
+                        onShowHistoryList = { showWatchHistorySheet = true },
+                        onLocateAction = { bvid ->
+                            if (isLocating) onLocateTargetConsumed(bvid) else onLocateWatchVideo(bvid)
+                        },
+                        modifier = boundedListModifier,
                     )
                 }
             }
@@ -2328,7 +2446,7 @@ private fun SpaceContent(
                 if (state.homeVideos.isNotEmpty() || state.homeVideoCount > 0) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "视频",
+                            title = stringResource(R.string.pm_lst_sec_video),
                             count = state.homeVideoCount.takeIf { it > 0 } ?: state.homeVideos.size,
                             onActionClick = {
                                 onMainTabSelected(SpaceMainTab.CONTRIBUTION)
@@ -2347,6 +2465,7 @@ private fun SpaceContent(
                         SpaceHomeVideoCard(
                             video = video,
                             modifier = cardModifier,
+                            badgeLabel = watchLocateEntry?.takeIf { it.bvid == video.bvid }?.label,
                             progressState = resolveSpaceVideoProgressState(
                                 video = video,
                                 localPositionMs = localProgressMs,
@@ -2383,7 +2502,7 @@ private fun SpaceContent(
                 if (state.homeFavoriteFolders.isNotEmpty() || state.homeFavoriteFolderCount > 0) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "收藏",
+                            title = stringResource(R.string.pm_lst_collect),
                             count = state.homeFavoriteFolderCount.takeIf { it > 0 }
                                 ?: state.homeFavoriteFolders.size,
                             onActionClick = { onMainTabSelected(SpaceMainTab.FAVORITE) }
@@ -2414,9 +2533,9 @@ private fun SpaceContent(
                 if (state.homeCoinVideos.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "最近投币的视频",
+                            title = stringResource(R.string.pm_spc_recent_coins),
                             count = state.homeCoinVideoCount.takeIf { it > 0 } ?: state.homeCoinVideos.size,
-                            actionLabel = "查看全部",
+                            actionLabel = stringResource(R.string.pm_spc_view_all),
                             actionTarget = com.android.purebilibili.navigation3.BiliPaiNavKey.LikedVideos(
                                 mid = state.userInfo.mid,
                                 ownerName = state.userInfo.name,
@@ -2427,7 +2546,7 @@ private fun SpaceContent(
                                     "coin",
                                     0L,
                                     state.userInfo.mid,
-                                    "最近投币的视频",
+                                    context.getString(R.string.pm_spc_recent_coins),
                                     state.userInfo.name
                                 )
                             }
@@ -2479,9 +2598,9 @@ private fun SpaceContent(
                 if (state.homeLikeVideos.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "最近点赞的视频",
+                            title = stringResource(R.string.pm_spc_recent_likes),
                             count = state.homeLikeVideoCount.takeIf { it > 0 } ?: state.homeLikeVideos.size,
-                            actionLabel = "查看全部",
+                            actionLabel = stringResource(R.string.pm_spc_view_all),
                             actionTarget = if (onLikedVideosClick != null) {
                                 com.android.purebilibili.navigation3.BiliPaiNavKey.LikedVideos(
                                     mid = state.userInfo.mid,
@@ -2492,7 +2611,7 @@ private fun SpaceContent(
                                     type = "like",
                                     id = 0L,
                                     mid = state.userInfo.mid,
-                                    title = "最近点赞的视频",
+                                    title = stringResource(R.string.pm_spc_recent_likes),
                                     ownerName = state.userInfo.name,
                                 )
                             },
@@ -2504,7 +2623,7 @@ private fun SpaceContent(
                                         "like",
                                         0L,
                                         state.userInfo.mid,
-                                        "最近点赞的视频",
+                                        context.getString(R.string.pm_spc_recent_likes),
                                         state.userInfo.name
                                     )
                                 }
@@ -2557,7 +2676,7 @@ private fun SpaceContent(
                 if (state.articles.isNotEmpty() || state.totalArticles > 0) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "图文",
+                            title = stringResource(R.string.pm_spc_tab_opus),
                             count = state.totalArticles.takeIf { it > 0 } ?: state.articles.size,
                             onActionClick = {
                                 onMainTabSelected(SpaceMainTab.CONTRIBUTION)
@@ -2568,14 +2687,13 @@ private fun SpaceContent(
                         )
                     }
                     items(
-                        items = state.articles.take(1),
+                        items = state.articles.take(gridColumns.coerceAtLeast(2)),
                         key = { "home_article_${it.id}" },
-                        contentType = { "space_article" },
-                        span = { StaggeredGridItemSpan.FullLine }
+                        contentType = { "space_opus_card" },
+                        span = { StaggeredGridItemSpan.SingleLane }
                     ) { article ->
-                        SpaceArticleListItem(
+                        SpaceOpusWaterfallCard(
                             article = article,
-                            modifier = boundedListModifier,
                             onClick = {
                                 dispatchSpaceArticleClick(
                                     article = article,
@@ -2590,7 +2708,7 @@ private fun SpaceContent(
                 if (state.audios.isNotEmpty() || state.totalAudios > 0) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "音频",
+                            title = stringResource(R.string.pm_spc_tab_audio),
                             count = state.totalAudios.takeIf { it > 0 } ?: state.audios.size,
                             onActionClick = {
                                 onMainTabSelected(SpaceMainTab.CONTRIBUTION)
@@ -2617,7 +2735,7 @@ private fun SpaceContent(
                 if (state.homeBangumiItems.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "追番",
+                            title = stringResource(R.string.pm_lst_sec_bangumi),
                             count = state.homeBangumiCount.takeIf { it > 0 } ?: state.homeBangumiItems.size,
                             onActionClick = { onMainTabSelected(SpaceMainTab.BANGUMI) }
                         )
@@ -2645,7 +2763,7 @@ private fun SpaceContent(
                 if (state.homeComicItems.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "漫画",
+                            title = stringResource(R.string.pm_spc_tab_comics),
                             count = state.homeComicCount.takeIf { it > 0 } ?: state.homeComicItems.size,
                             onActionClick = {
                                 onMainTabSelected(SpaceMainTab.CONTRIBUTION)
@@ -2688,8 +2806,8 @@ private fun SpaceContent(
                 ) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = "主页空空的",
-                            subtitle = "暂时没有可展示的主页内容"
+                            title = stringResource(R.string.pm_spc_empty_home),
+                            subtitle = stringResource(R.string.pm_spc_empty_home_sub)
                         )
                     }
                 }
@@ -2698,7 +2816,7 @@ private fun SpaceContent(
                     item(span = StaggeredGridItemSpan.FullLine) {
                         AppTextButton(onClick = { onLiveClick(offlineRoom.roomId, offlineRoom.title, state.userInfo.name) },
                             modifier = Modifier.fillMaxWidth()) {
-                            AppText("TA 现在没有直播，去 TA 的直播间")
+                            AppText(stringResource(R.string.pm_spc_offline_open_room))
                         }
                     }
                 }
@@ -2715,27 +2833,27 @@ private fun SpaceContent(
                 if (state.searchQuery.isNotBlank() && state.dynamics.isNotEmpty() && dynamicCardItems.isEmpty()) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = "没有结果",
+                            title = stringResource(R.string.pm_spc_no_results),
                             subtitle = if (state.isLoadingDynamics) {
-                                "正在自动加载更多动态…"
+                                stringResource(R.string.pm_spc_loading_more_dyn)
                             } else if (state.hasMoreDynamics) {
-                                "未在近期动态中找到，可继续下滑加载更多"
+                                stringResource(R.string.pm_spc_scroll_more_dyn)
                             } else {
-                                "已加载的动态中没有匹配项"
+                                stringResource(R.string.pm_spc_no_match_loaded_dyn)
                             }
                         )
                     }
                 } else if (presentationState == SpaceDynamicPresentationState.EMPTY) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = "暂无动态",
-                            subtitle = "这个空间暂时没有可展示的动态内容"
+                            title = stringResource(R.string.pm_spc_no_dyn),
+                            subtitle = stringResource(R.string.pm_spc_no_dyn_sub),
                         )
                     }
                 } else if (presentationState == SpaceDynamicPresentationState.ERROR) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceErrorSection(
-                            message = "动态加载失败，请稍后重试",
+                            message = stringResource(R.string.pm_spc_load_dyn_err),
                             onRetry = onLoadDynamic
                         )
                     }
@@ -2790,7 +2908,6 @@ private fun SpaceContent(
                                 ),
                             ),
                             presentation = DynamicCardPresentation(
-                                isDetail = true,
                                 isLiked = likedDynamics.contains(dynamic.id_str),
                                 likeOverride = likeOverrides[dynamic.id_str],
                                 forwardCountDelta = forwardCountDeltas[dynamic.id_str] ?: 0,
@@ -2820,7 +2937,7 @@ private fun SpaceContent(
                     SpaceSubTab.VIDEO, SpaceSubTab.CHARGING_VIDEO -> {
                         // 开启渐进模糊时，数量与排序只属于列表，滚出后不创建顶栏悬浮副本。
                         // 关闭时仍由吸顶标签区域承接，玻璃、MD3 与 Miuix 共用此边界。
-                        if ((!pinContentTabs || state.isSearchMode) && (state.videos.isNotEmpty() || state.totalVideos > 0)) {
+                        if (showVideoSummary) {
                             item(key = "space_video_summary_bar", span = StaggeredGridItemSpan.FullLine) {
                                 SpaceContributionVideoSummaryBar(
                                     totalCount = state.totalVideos.takeIf { it > 0 } ?: state.videos.size,
@@ -2833,8 +2950,8 @@ private fun SpaceContent(
                         if (state.videos.isEmpty() && !state.isLoadingMore) {
                             item(span = StaggeredGridItemSpan.FullLine) {
                                 SpaceSectionEmptyState(
-                                    title = "暂无投稿",
-                                    subtitle = "这个分区下暂时没有可展示的视频"
+                                    title = stringResource(R.string.pm_spc_no_uploads),
+                                    subtitle = stringResource(R.string.pm_spc_no_uploads_sub),
                                 )
                             }
                         }
@@ -2859,8 +2976,8 @@ private fun SpaceContent(
                                                 syncedProgress = state.watchProgressByBvid[video.bvid]
                                             ),
                                             coverAspectRatio = spaceFeedCoverAspectRatio,
-                                            isLocateHighlight = highlightedLocateBvid == video.bvid &&
-                                                isLocateHighlightVisible,
+                                            badgeLabel = watchLocateEntry?.takeIf { it.bvid == video.bvid }?.label,
+                                            isLocateHighlight = highlightedLocateBvid == video.bvid,
                                             onClick = { playVideoFromSpace(video.bvid) },
                                             sharedTransitionKey = resolveSpaceArchiveSharedTransitionKey(video.bvid),
                                             sharedTransitionScope = lazyGridSharedTransitionScope,
@@ -2872,7 +2989,7 @@ private fun SpaceContent(
                                             title = video.title,
                                             cover = video.pic,
                                             duration = video.length,
-                                            publishTime = FormatUtils.formatPublishTime(video.created),
+                                            publishTime = com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, video.created),
                                             play = video.play.toLong(),
                                             secondaryCount = video.comment.toLong(),
                                             progressState = resolveSpaceVideoProgressState(
@@ -2882,8 +2999,8 @@ private fun SpaceContent(
                                             ),
                                             statusLabels = video.statusLabels +
                                                 listOfNotNull(rememberSponsorFeedBadgeLabel(video.bvid)),
-                                            isLocateHighlight = highlightedLocateBvid == video.bvid &&
-                                                isLocateHighlightVisible,
+                                            badgeLabel = watchLocateEntry?.takeIf { it.bvid == video.bvid }?.label,
+                                            isLocateHighlight = highlightedLocateBvid == video.bvid,
                                             modifier = boundedListModifier,
                                             onClick = { playVideoFromSpace(video.bvid) },
                                             sharedTransitionKey = resolveSpaceArchiveSharedTransitionKey(video.bvid),
@@ -2930,8 +3047,8 @@ private fun SpaceContent(
                         if (state.audios.isEmpty() && !state.isLoadingAudios) {
                             item(span = StaggeredGridItemSpan.FullLine) {
                                 SpaceSectionEmptyState(
-                                    title = "暂无音频",
-                                    subtitle = "这个 UP 还没有公开的音频作品"
+                                    title = stringResource(R.string.pm_spc_no_audio),
+                                    subtitle = stringResource(R.string.pm_spc_no_audio_sub),
                                 )
                             }
                         }
@@ -2980,28 +3097,57 @@ private fun SpaceContent(
                                         }),
                                         modifier = rememberSystemWindowControlNeighborModifier(),
                                     ) {
-                                        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            AppText(selectedContributionTab.filters.firstOrNull { it.meta == state.opusFilter }?.text ?: "全部图文")
-                                            AppIcon(Icons.Outlined.MoreVert, contentDescription = "图文筛选")
+                                        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            AppText(selectedContributionTab.filters.firstOrNull { it.meta == state.opusFilter }?.text ?: stringResource(R.string.pm_spc_all_opus))
+                                            AppIcon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.pm_spc_opus_filter))
                                         }
                                     }
                                 }
                             }
                         }
                         if (isOpus) {
-                            items(state.opusCollections, key = { "opus_collection_${it.id}" }, contentType = { "space_collection_summary" }, span = { StaggeredGridItemSpan.FullLine }) { collection ->
+                            val visibleOpusCollections = state.opusCollections.take(
+                                resolveVisibleSpaceOpusCollectionCount(
+                                    total = state.opusCollections.size,
+                                    columns = gridColumns,
+                                    expanded = opusCollectionsExpanded,
+                                ),
+                            )
+                            items(visibleOpusCollections, key = { "opus_collection_${it.id}" }, contentType = { "space_opus_collection" }, span = { StaggeredGridItemSpan.SingleLane }) { collection ->
                                 CompositionLocalProvider(
                                     LocalNavigationControlMotionGroup provides opusCollectionMotion,
                                     LocalVisualWorkAllowed provides opusCollectionMotionActive,
                                 ) {
-                                    SpaceCollectionSummaryCard(
+                                    SpaceOpusCollectionCard(
                                         title = collection.title,
                                         subtitle = collection.subtitle,
                                         cover = collection.cover,
-                                        total = null,
-                                        articleCollectionTarget = BiliPaiNavKey.ArticleCollection(collection.id, collection.title),
+                                        collectionTarget = BiliPaiNavKey.ArticleCollection(collection.id, collection.title),
                                         onClick = { onArticleCollectionClick(collection.id, collection.title) },
                                     )
+                                }
+                            }
+                            if (spaceOpusCollectionsNeedToggle(state.opusCollections.size, gridColumns)) {
+                                item(key = "opus_collection_toggle", span = StaggeredGridItemSpan.FullLine) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .appActionClickable { opusCollectionsExpanded = !opusCollectionsExpanded }
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AppText(
+                                            text = stringResource(
+                                                if (opusCollectionsExpanded) {
+                                                    R.string.pm_spc_opus_collections_collapse
+                                                } else {
+                                                    R.string.pm_spc_opus_collections_expand
+                                                },
+                                            ),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AppContentColors.secondaryText(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3012,8 +3158,8 @@ private fun SpaceContent(
                         if (articles.isEmpty() && !loading && opusError == null) {
                             item(span = StaggeredGridItemSpan.FullLine) {
                                 SpaceSectionEmptyState(
-                                    title = "暂无图文",
-                                    subtitle = "这个 UP 还没有公开的图文内容"
+                                    title = stringResource(R.string.pm_spc_no_opus),
+                                    subtitle = stringResource(R.string.pm_spc_no_opus_sub),
                                 )
                             }
                         }
@@ -3021,12 +3167,11 @@ private fun SpaceContent(
                         items(
                             items = articles,
                             key = { "space_article_${it.id}" },
-                            contentType = { "space_article" },
-                            span = { StaggeredGridItemSpan.FullLine }
+                            contentType = { "space_opus_card" },
+                            span = { StaggeredGridItemSpan.SingleLane }
                         ) { article ->
-                            SpaceArticleListItem(
+                            SpaceOpusWaterfallCard(
                                 article = article,
-                                modifier = boundedListModifier,
                                 onClick = {
                                     dispatchSpaceArticleClick(
                                         article = article,
@@ -3073,8 +3218,8 @@ private fun SpaceContent(
                         if (archives.isEmpty()) {
                             item(span = StaggeredGridItemSpan.FullLine) {
                                 SpaceSectionEmptyState(
-                                    title = "暂无合集内容",
-                                    subtitle = "这个合集暂时没有可展示的视频"
+                                    title = stringResource(R.string.pm_spc_no_coll_content),
+                                    subtitle = stringResource(R.string.pm_spc_no_coll_sub),
                                 )
                             }
                         }
@@ -3090,7 +3235,7 @@ private fun SpaceContent(
                                 layoutMode = contributionVideoLayoutMode,
                                 coverAspectRatio = spaceFeedCoverAspectRatio,
                                 boundedListModifier = boundedListModifier,
-                                onClick = { playVideoFromSpace(archive.bvid) },
+                                onClick = { launchSpaceVideo(archive.bvid, null) },
                                 sharedTransitionKey = resolveSpaceArchiveSharedTransitionKey(archive.bvid),
                                 sharedTransitionScope = lazyGridSharedTransitionScope,
                                 animatedVisibilityScope = lazyGridAnimatedVisibilityScope,
@@ -3144,8 +3289,8 @@ private fun SpaceContent(
                         if (archives.isEmpty()) {
                             item(span = StaggeredGridItemSpan.FullLine) {
                                 SpaceSectionEmptyState(
-                                    title = "暂无系列内容",
-                                    subtitle = "这个系列暂时没有可展示的视频"
+                                    title = stringResource(R.string.pm_spc_no_series_content),
+                                    subtitle = stringResource(R.string.pm_spc_no_series_sub),
                                 )
                             }
                         }
@@ -3161,7 +3306,13 @@ private fun SpaceContent(
                                 layoutMode = contributionVideoLayoutMode,
                                 coverAspectRatio = spaceFeedCoverAspectRatio,
                                 boundedListModifier = boundedListModifier,
-                                onClick = { playVideoFromSpace(archive.bvid) },
+                                onClick = {
+                                    launchSpaceVideo(
+                                        archive.bvid,
+                                        archives.map { it.toSpaceVideoItem() },
+                                        sortByPublishTime = false,
+                                    )
+                                },
                                 sharedTransitionKey = resolveSpaceArchiveSharedTransitionKey(archive.bvid),
                                 sharedTransitionScope = lazyGridSharedTransitionScope,
                                 animatedVisibilityScope = lazyGridAnimatedVisibilityScope,
@@ -3194,7 +3345,7 @@ private fun SpaceContent(
                     SpaceSubTab.UGC_SEASON -> {
                         if (state.seasons.isEmpty() && state.series.isEmpty()) {
                             item(span = StaggeredGridItemSpan.FullLine) {
-                                SpaceSectionEmptyState("暂无合集或系列", "这个 UP 主还没有公开的合集或系列")
+                                SpaceSectionEmptyState(stringResource(R.string.pm_spc_no_coll_or_series), stringResource(R.string.pm_spc_no_coll_or_series_sub))
                             }
                         }
                         items(state.seasons, key = { "contribution_season_${it.meta.season_id}" }, contentType = { "space_collection_summary" }, span = { StaggeredGridItemSpan.FullLine }) { season ->
@@ -3214,7 +3365,7 @@ private fun SpaceContent(
                                 SpaceErrorSection(message = state.comicError, onRetry = onLoadComics)
                             }
                         } else if (state.comics.isEmpty()) {
-                            item(span = StaggeredGridItemSpan.FullLine) { SpaceSectionEmptyState("暂无漫画", "这个 UP 主还没有公开的漫画") }
+                            item(span = StaggeredGridItemSpan.FullLine) { SpaceSectionEmptyState(stringResource(R.string.pm_spc_no_comics), stringResource(R.string.pm_spc_no_comics_sub)) }
                         }
                         items(state.comics, key = { "comic_${it.param}" }, contentType = { "space_aggregate_poster" }) { comic ->
                             SpaceAggregatePosterCard(comic, onClick = { onWebClick("https://manga.bilibili.com/detail/mc${comic.param}", comic.title) })
@@ -3227,8 +3378,8 @@ private fun SpaceContent(
                 if (state.createdFavoriteFolders.isEmpty() && state.collectedFavoriteFolders.isEmpty()) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = "暂无收藏夹",
-                            subtitle = "该用户还没有公开的收藏夹"
+                            title = stringResource(R.string.pm_spc_no_favs),
+                            subtitle = stringResource(R.string.pm_spc_no_favs_sub),
                         )
                     }
                 }
@@ -3236,7 +3387,7 @@ private fun SpaceContent(
                 if (state.createdFavoriteFolders.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "创建的收藏夹",
+                            title = stringResource(R.string.pm_spc_created_favs),
                             count = state.createdFavoriteFolders.size,
                             actionLabel = null
                         )
@@ -3266,7 +3417,7 @@ private fun SpaceContent(
                 if (state.collectedFavoriteFolders.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "收藏的合集",
+                            title = stringResource(R.string.pm_spc_saved_collections),
                             count = state.collectedFavoriteFolders.size,
                             actionLabel = null
                         )
@@ -3298,8 +3449,8 @@ private fun SpaceContent(
                 if (state.bangumiItems.isEmpty() && !state.isLoadingBangumi) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = "暂无追番",
-                            subtitle = "这个 UP 还没有公开的追番内容"
+                            title = stringResource(R.string.pm_spc_no_bangumi),
+                            subtitle = stringResource(R.string.pm_spc_no_bangumi_sub),
                         )
                     }
                 }
@@ -3337,8 +3488,8 @@ private fun SpaceContent(
                 ) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionEmptyState(
-                            title = if (collectionsState?.error != null) "加载合集失败" else "暂无合集",
-                            subtitle = collectionsState?.error ?: "该用户还没有公开的系列、合集或收藏夹"
+                            title = stringResource(if (collectionsState?.error != null) R.string.pm_spc_load_coll_failed else R.string.pm_spc_no_coll),
+                            subtitle = collectionsState?.error ?: stringResource(R.string.pm_spc_no_coll_all_sub),
                         )
                     }
                 }
@@ -3346,7 +3497,7 @@ private fun SpaceContent(
                 if (state.seasons.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "合集",
+                            title = stringResource(R.string.pm_lst_collection),
                             count = state.seasons.size,
                             actionLabel = null
                         )
@@ -3382,7 +3533,7 @@ private fun SpaceContent(
                 if (state.series.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "系列",
+                            title = stringResource(R.string.pm_spc_series),
                             count = state.series.size,
                             actionLabel = null
                         )
@@ -3418,7 +3569,7 @@ private fun SpaceContent(
                 if (state.createdFavoriteFolders.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "创建的收藏夹",
+                            title = stringResource(R.string.pm_spc_created_favs),
                             count = state.createdFavoriteFolders.size,
                             actionLabel = null
                         )
@@ -3448,7 +3599,7 @@ private fun SpaceContent(
                 if (state.collectedFavoriteFolders.isNotEmpty()) {
                     item(contentType = "space_section_header", span = StaggeredGridItemSpan.FullLine) {
                         SpaceSectionHeader(
-                            title = "收藏的合集",
+                            title = stringResource(R.string.pm_spc_saved_collections),
                             count = state.collectedFavoriteFolders.size,
                             actionLabel = null
                         )
@@ -3477,25 +3628,34 @@ private fun SpaceContent(
             }
 
             SpaceMainTab.SHOP -> {
-                val page = shopResult?.getOrNull()
+                val page = shopPage
                 if (page == null) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "shop_status", contentType = "shop_status", span = StaggeredGridItemSpan.FullLine) {
                         Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                            AppText(if (shopResult == null) "正在加载小店…" else shopResult?.exceptionOrNull()?.message ?: "小店加载失败")
-                            if (shopResult != null) com.android.purebilibili.core.ui.components.AppTextButton(onClick = { shopReload++ }) { AppText("重试") }
+                            AppText(if (shopResult == null) stringResource(R.string.pm_spc_loading_shop) else shopResult?.exceptionOrNull()?.message ?: stringResource(R.string.pm_spc_shop_failed))
+                            if (shopResult != null) com.android.purebilibili.core.ui.components.AppTextButton(onClick = { shopReload++ }) { AppText(stringResource(R.string.common_retry)) }
                         }
                     }
                 } else {
-                    items(page.products.size) { index -> SpaceShopCard(page.products[index], onWebClick) }
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    val shopProductKeys = com.android.purebilibili.feature.list.resolveCommonListRenderKeys(
+                        page.products.map { product ->
+                            product.url.ifBlank { "${product.title}:${product.cover}" }
+                        },
+                    )
+                    items(
+                        count = page.products.size,
+                        key = { index -> "shop_product_${shopProductKeys[index]}" },
+                        contentType = { "shop_product" },
+                    ) { index -> SpaceShopCard(page.products[index], onWebClick) }
+                    item(key = "shop_footer", contentType = "shop_footer", span = StaggeredGridItemSpan.FullLine) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (page.products.isEmpty()) AppText("小店暂无商品")
-                            com.android.purebilibili.core.ui.components.AppTextButton(onClick = { shopReload++ }) { AppText("刷新小店") }
+                            if (page.products.isEmpty()) AppText(stringResource(R.string.pm_spc_shop_empty))
+                            com.android.purebilibili.core.ui.components.AppTextButton(onClick = { shopReload++ }) { AppText(stringResource(R.string.pm_spc_shop_refresh)) }
                             page.moreUrl?.let { url ->
-                                com.android.purebilibili.core.ui.components.AppButton(onClick = { onWebClick(url, "小店") }) { AppText(page.moreLabel) }
+                                com.android.purebilibili.core.ui.components.AppButton(onClick = { onWebClick(url, context.getString(R.string.pm_spc_shop)) }) { AppText(page.moreLabel) }
                             }
                         }
                     }
@@ -3519,13 +3679,13 @@ private fun SpaceContent(
                     item(span = StaggeredGridItemSpan.FullLine) {
                         if (state.lastCheeseLoadFailed) {
                             SpaceErrorSection(
-                                message = "加载课堂失败",
+                                message = stringResource(R.string.pm_spc_courses_failed),
                                 onRetry = onLoadCheese
                             )
                         } else {
                             SpaceSectionEmptyState(
-                                title = "暂无课堂内容",
-                                subtitle = "该 UP 还没有公开的课程或付费内容"
+                                title = stringResource(R.string.pm_spc_no_courses),
+                                subtitle = stringResource(R.string.pm_spc_no_courses_sub),
                             )
                         }
                     }
@@ -3621,6 +3781,7 @@ private fun SpaceContent(
         GridPinchColumnHudPill(
             visible = isPinchPillVisible,
             columns = visibleColumns,
+            backdrop = pinchHudBackdropSource.takeIf { it.isReady }?.backdrop,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .zIndex(2f)
@@ -3634,6 +3795,21 @@ private fun SpaceContent(
 
 
     }
+    }
+    if (showWatchHistorySheet && watchHistoryRecords.isNotEmpty()) {
+        SpaceWatchHistorySheet(
+            upName = state.userInfo.name,
+            records = watchHistoryRecords,
+            onPlayRecord = { record ->
+                showWatchHistorySheet = false
+                playVideoFromSpace(record.bvid)
+            },
+            onLocateRecord = { record ->
+                showWatchHistorySheet = false
+                onLocateWatchVideo(record.bvid)
+            },
+            onDismiss = { showWatchHistorySheet = false },
+        )
     }
 }
 
@@ -3670,6 +3846,7 @@ private fun SpaceHeader(
     onBannerPageChange: (Int) -> Unit = {},
     bannerPageActive: Boolean = true,
     contentPageMoving: Boolean = false,
+    onRegisterBannerPreviewTrigger: ((() -> Unit)?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val isDarkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme()
@@ -3793,9 +3970,11 @@ private fun SpaceHeader(
                 )
                 .background(MaterialTheme.colorScheme.surface)
         ) {
-        val bannerMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
+        val bannerMotionEnabled = bannerPageActive &&
+            com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
             !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
-        val bannerBlurEnabled = bannerMotionEnabled && !isLowBlurBudgetForced()
+        val bannerBlurEnabled = bannerMotionEnabled && !isLowBlurBudgetForced() &&
+            com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current
         val bannerBlurCache = remember { com.android.purebilibili.core.ui.transition.BlurRenderEffectCache() }
         DisposableEffect(bannerBlurCache) {
             onDispose { bannerBlurCache.clear() }
@@ -3840,7 +4019,24 @@ private fun SpaceHeader(
         ) {
             // 背景 hero（突破内边距全宽延伸至屏幕顶端，按标准比例完整呈现）
             val topPhotoRect = rememberImagePreviewSourceRect()
-            val topPhotoHidden = isImagePreviewSourceHidden(topPhotoRect.value)
+            val topPhotoHidden = isImagePreviewSourceHidden(
+                bounds = topPhotoRect.value,
+                sourceKey = "space_banner_${userInfo.mid}",
+            )
+            val bannerPreviewEligible = skinSpaceBackgroundPaths.isEmpty() &&
+                (shouldEnableSpaceTopPhotoPreview(topPhotoUrl) || userInfo.topImages.isNotEmpty())
+            val latestOnRegisterBannerPreviewTrigger = rememberUpdatedState(onRegisterBannerPreviewTrigger)
+            val latestOnTopPhotoClick = rememberUpdatedState(onTopPhotoClick)
+            DisposableEffect(bannerPreviewEligible) {
+                if (bannerPreviewEligible) {
+                    latestOnRegisterBannerPreviewTrigger.value {
+                        latestOnTopPhotoClick.value(topPhotoRect.value, currentBannerUrl)
+                    }
+                } else {
+                    latestOnRegisterBannerPreviewTrigger.value(null)
+                }
+                onDispose { latestOnRegisterBannerPreviewTrigger.value(null) }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3907,10 +4103,11 @@ private fun SpaceHeader(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
+                                    val pullDownPx = bannerPullDownPxProvider()
                                     val effect = resolveSpaceBannerScrollEffect(
                                         scrollOffsetPx = bannerScrollOffsetPxProvider(),
                                         scrollRangePx = bannerEffectScrollRangePx,
-                                        pullDownPx = bannerPullDownPxProvider(),
+                                        pullDownPx = pullDownPx,
                                         pullRangePx = bannerPullEffectRangePx,
                                         heroHeightPx = heroHeightPx,
                                         scaleEnabled = bannerMotionEnabled,
@@ -3977,6 +4174,7 @@ private fun SpaceHeader(
                 Box(
                     modifier = Modifier
                         .size(avatarSize)
+                        .spaceIdentityAnchor(userInfo.mid, avatar = true)
                         .imagePreviewSourceBounds(avatarRect)
                         .alpha(if (avatarHidden) 0f else 1f)
                         .appActionClickable(
@@ -3985,12 +4183,19 @@ private fun SpaceHeader(
                             enabled = avatarPreviewEnabled && !avatarHidden,
                         ) { onAvatarClick(avatarRect.value) }
                 ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                    val avatarRequest = remember(context, displayAvatar) {
+                        ImageRequest.Builder(context)
                             .data(if (displayAvatar.startsWith("file://") || displayAvatar.startsWith("content://")) displayAvatar else FormatUtils.buildSizedImageUrl(displayAvatar, width = 320, height = 320))
                             .memoryCacheKey(resolveImagePreviewPlaceholderCacheKey(displayAvatar) ?: displayAvatar)
                             .crossfade(false)
-                            .build(),
+                            .build()
+                    }
+                    val chatAvatar = com.android.purebilibili.navigation3.currentChatSpacePeer()
+                        ?.takeIf { it.mid == userInfo.mid }?.avatarPainter
+                    PageAwareAsyncImage(
+                        model = avatarRequest,
+                        placeholder = chatAvatar,
+                        error = chatAvatar,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -4036,7 +4241,7 @@ private fun SpaceHeader(
                             com.android.purebilibili.core.ui.components.PlaybackBarsIndicator(
                                 isPlaying = false,
                                 color = MaterialTheme.colorScheme.onPrimary,
-                                contentDescription = "正在直播，点击进入直播间",
+                                contentDescription = stringResource(R.string.pm_spc_live_enter_desc),
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -4086,7 +4291,7 @@ private fun SpaceHeader(
                                 }
                                 val motionModifier = control?.modifier ?: rememberSystemWindowControlNeighborModifier()
                                 SpaceHeaderStat(
-                                    label = metric.label,
+                                    label = localizedSpaceMetricLabel(metric.label),
                                     value = metric.value,
                                     modifier = Modifier.weight(1f).then(motionModifier),
                                     onClick = control?.onClick,
@@ -4179,7 +4384,8 @@ private fun SpaceHeaderIdentityInfo(
                     text = userInfo.name,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .copyOnLongPress(userInfo.name, "UP主名称"),
+                        .spaceIdentityAnchor(userInfo.mid, avatar = false)
+                        .copyOnLongPress(userInfo.name, stringResource(R.string.pm_spc_up_name)),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = resolveUpNameColor(
                         vipStatus = userInfo.vip.status,
@@ -4194,7 +4400,7 @@ private fun SpaceHeaderIdentityInfo(
                 if (userInfo.vip.status == 1) {
                     com.android.purebilibili.core.ui.components.UserVipBadge(
                         label = com.android.purebilibili.core.ui.components
-                            .resolveUserVipBadgeLabel(
+                            .localizedUserVipBadgeLabel(
                                 label = userInfo.vip.label.text,
                                 vipType = userInfo.vip.type,
                             ),
@@ -4212,7 +4418,7 @@ private fun SpaceHeaderIdentityInfo(
                 Spacer(modifier = Modifier.height(8.dp))
                 AppText(
                     text = userInfo.sign.trim(),
-                    modifier = Modifier.copyOnLongPress(userInfo.sign, "UP主简介"),
+                    modifier = Modifier.copyOnLongPress(userInfo.sign, stringResource(R.string.pm_spc_up_bio)),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.primaryText(),
                     maxLines = 4,
@@ -4533,7 +4739,7 @@ private fun SpaceContributionVideoSummaryBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         AppText(
-            text = "共${totalCount}视频",
+            text = stringResource(R.string.pm_spc_total_videos, totalCount),
             style = MaterialTheme.typography.bodySmall,
             color = AppContentColors.secondaryText()
         )
@@ -4551,7 +4757,7 @@ private fun SpaceContributionVideoSummaryBar(
             ) {
                 AppIcon(
                     imageVector = Icons.AutoMirrored.Outlined.Sort,
-                    contentDescription = "排序",
+                    contentDescription = stringResource(R.string.pm_spc_sort_desc),
                     modifier = Modifier.size(16.dp),
                     tint = AppContentColors.secondaryText()
                 )
@@ -4592,6 +4798,7 @@ private fun SpaceChargeGuardRow(
     onMemberGuardClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     if (chargeGroup == null && guardGroup == null) return
     Row(
         modifier = modifier,
@@ -4611,7 +4818,7 @@ private fun SpaceChargeGuardRow(
             ) {
                 SpaceSupporterAvatarStack(avatarUrls = group.avatarUrls)
                 AppText(
-                    text = "${FormatUtils.formatStat(group.count)}人为TA充电",
+                    text = stringResource(R.string.pm_spc_charged_count, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, group.count)),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
@@ -4636,7 +4843,7 @@ private fun SpaceChargeGuardRow(
             ) {
                 SpaceSupporterAvatarStack(avatarUrls = group.avatarUrls)
                 AppText(
-                    text = "${FormatUtils.formatStat(group.count)}人加入大航海",
+                    text = stringResource(R.string.pm_spc_guard_count, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, group.count)),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
@@ -4658,11 +4865,14 @@ private fun SpaceSupporterAvatarStack(avatarUrls: List<String>) {
                     .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val smallAvatarRequest = remember(context, url) {
+                    ImageRequest.Builder(context)
                         .data(FormatUtils.buildSizedImageUrl(url, width = 72, height = 72))
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                PageAwareAsyncImage(
+                    model = smallAvatarRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -4677,9 +4887,10 @@ private fun SpaceSectionHeader(
     title: String,
     count: Int,
     onActionClick: (() -> Unit)? = null,
-    actionLabel: String? = "查看更多",
+    actionLabel: String? = null,
     actionTarget: com.android.purebilibili.navigation3.BiliPaiNavKey? = null,
 ) {
+    val resolvedActionLabel = actionLabel ?: stringResource(R.string.pm_spc_see_more)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4698,7 +4909,7 @@ private fun SpaceSectionHeader(
             color = AppContentColors.secondaryText()
         )
         Spacer(modifier = Modifier.weight(1f))
-        if (onActionClick != null && !actionLabel.isNullOrBlank()) {
+        if (onActionClick != null && resolvedActionLabel.isNotBlank()) {
             val actionControl = com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl(
                 target = actionTarget,
                 shape = RoundedCornerShape(50),
@@ -4708,7 +4919,7 @@ private fun SpaceSectionHeader(
                 modifier = actionControl.modifier,
                 onClick = actionControl.onClick,
             ) {
-                AppText(actionLabel)
+                AppText(resolvedActionLabel)
             }
         }
     }
@@ -4777,13 +4988,14 @@ private fun SpaceHomeVideoCard(
     progressState: VideoProgressDisplayState,
     badgeLabel: String? = null,
     isLocateHighlight: Boolean = false,
-    coverAspectRatio: Float = 16f / 9f,
+    coverAspectRatio: Float = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
     onClick: () -> Unit,
     sharedTransitionKey: String? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
     val locateHighlightColor by animateColorAsState(
@@ -4808,8 +5020,8 @@ private fun SpaceHomeVideoCard(
     val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(
         sharedTransitionKey ?: video.pic,
     )
-    var cardBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var coverBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val cardBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
+    val coverBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
     val stationaryCoverUrl = remember(video.pic) {
         FormatUtils.buildSizedImageUrl(video.pic, width = 640, height = 360)
     }
@@ -4869,17 +5081,23 @@ private fun SpaceHomeVideoCard(
             .then(nativeCardSnapshot.modifier)
             .clip(coverShape)
             .onGloballyPositioned { coordinates ->
-                cardBounds = coordinates.videoCardSourceBoundsInRoot()
+                cardBoundsRef.value = coordinates
             }
             .appActionClickable spaceCardClick@{
                 if (CardPositionManager.isVideoNavigationDebounceActive()) {
                     // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
                     return@spaceCardClick
                 }
-                val bounds = cardBounds ?: run {
-                    onClick()
-                    return@spaceCardClick
-                }
+                val bounds = cardBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
+                    ?: run {
+                        onClick()
+                        return@spaceCardClick
+                    }
+                val sourceCoverBounds = coverBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
                 CardPositionManager.recordVideoCardPosition(
                     bvid = sharedTransitionKey.orEmpty(),
                     sourceRoute = sourceRoute,
@@ -4888,23 +5106,23 @@ private fun SpaceHomeVideoCard(
                     screenHeight = screenHeightPx,
                     density = densityValue,
                     sourceCornerDp = cardCornerRadiusDp,
-                    coverBounds = coverBounds,
+                    coverBounds = sourceCoverBounds,
                     sourceLayout = VideoCardSourceLayout.STACKED,
                     sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
                         title = video.title,
                         ownerName = video.author,
                         ownerFaceUrl = "",
-                        viewText = FormatUtils.formatStat(video.play.toLong()),
-                        danmakuText = FormatUtils.formatStat(video.comment.toLong()),
+                        viewText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.play.toLong()),
+                        danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.comment.toLong()),
                         durationText = video.length,
                         infoPresentation = com.android.purebilibili.core.ui.transition
                             .resolveVideoCardSourceInfoPresentation(
-                                publishTimeText = FormatUtils.formatPublishTime(video.created),
+                                publishTimeText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, video.created),
                                 showStatsInInfo = true,
                             ),
                         coverUrl = stationaryCoverUrl,
                         coverCacheKey = stationaryCoverUrl,
-                    ).withMeasuredCoverDecodeSize(coverBounds),
+                    ).withMeasuredCoverDecodeSize(sourceCoverBounds),
                 )
                 nativeCardSnapshot.captureThen(onClick)
             }
@@ -4912,17 +5130,17 @@ private fun SpaceHomeVideoCard(
         Box(
             modifier = coverModifier
                 .onGloballyPositioned { coordinates ->
-                    coverBounds = coordinates.videoCardSourceBoundsInRoot()
+                    coverBoundsRef.value = coordinates
                 }
                 .fillMaxWidth()
                 .clip(coverShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(coverAspectRatio)
@@ -5013,25 +5231,26 @@ private fun SpaceHomeVideoCard(
                 maxLines = videoCardTitleMaxLines(),
                 overflow = videoCardTitleOverflow()
             )
-            val metadata = remember(video.created, progressState.progressSec) {
+            val watchedDoneLabel = stringResource(R.string.pm_spc_watched_done)
+            val metadata = remember(video.created, progressState.progressSec, watchedDoneLabel) {
                 buildList {
-                    if (video.created > 0L) add(FormatUtils.formatPublishTime(video.created))
-                    if (progressState.progressSec == -1) add("已看完")
+                    if (video.created > 0L) add(com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, video.created))
+                    if (progressState.progressSec == -1) add(watchedDoneLabel)
                 }.joinToString(" · ")
             }
             if (metadata.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 AppText(
                     text = metadata,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = feedContentTypography().statistic,
                     color = AppContentColors.secondaryText(),
                     overflow = TextOverflow.Visible
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             HorizontalVideoStatRow(
-                playText = FormatUtils.formatStat(video.play.toLong()),
-                danmakuText = FormatUtils.formatStat(video.comment.toLong()),
+                playText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.play.toLong()),
+                danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.comment.toLong()),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -5048,6 +5267,7 @@ private fun SpaceAggregateMediaCard(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(item.bvid)
     val configuration = LocalConfiguration.current
@@ -5063,8 +5283,8 @@ private fun SpaceAggregateMediaCard(
     val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(
         sharedTransitionKey ?: item.cover,
     )
-    var cardBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var coverBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val cardBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
+    val coverBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
     val stationaryCoverUrl = remember(item.cover) {
         FormatUtils.buildSizedImageUrl(item.cover, width = 640, height = 360)
     }
@@ -5095,17 +5315,23 @@ private fun SpaceAggregateMediaCard(
             .then(nativeCardSnapshot.modifier)
             .clip(coverShape)
             .onGloballyPositioned { coordinates ->
-                cardBounds = coordinates.videoCardSourceBoundsInRoot()
+                cardBoundsRef.value = coordinates
             }
             .appActionClickable spaceCardClick@{
                 if (CardPositionManager.isVideoNavigationDebounceActive()) {
                     // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
                     return@spaceCardClick
                 }
-                val bounds = cardBounds ?: run {
-                    onClick()
-                    return@spaceCardClick
-                }
+                val bounds = cardBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
+                    ?: run {
+                        onClick()
+                        return@spaceCardClick
+                    }
+                val sourceCoverBounds = coverBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
                 CardPositionManager.recordVideoCardPosition(
                     bvid = sharedTransitionKey.orEmpty(),
                     sourceRoute = sourceRoute,
@@ -5114,14 +5340,14 @@ private fun SpaceAggregateMediaCard(
                     screenHeight = screenHeightPx,
                     density = densityValue,
                     sourceCornerDp = cardCornerRadiusDp,
-                    coverBounds = coverBounds,
+                    coverBounds = sourceCoverBounds,
                     sourceLayout = VideoCardSourceLayout.STACKED,
                     sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
                         title = item.title,
                         ownerName = item.author,
                         ownerFaceUrl = "",
-                        viewText = FormatUtils.formatStat(item.play.toLong()),
-                        danmakuText = FormatUtils.formatStat(item.danmaku.toLong()),
+                        viewText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, item.play.toLong()),
+                        danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, (item.danmaku ?: 0).toLong()),
                         durationText = durationText,
                         infoPresentation = com.android.purebilibili.core.ui.transition
                             .resolveVideoCardSourceInfoPresentation(
@@ -5130,7 +5356,7 @@ private fun SpaceAggregateMediaCard(
                             ),
                         coverUrl = stationaryCoverUrl,
                         coverCacheKey = stationaryCoverUrl,
-                    ).withMeasuredCoverDecodeSize(coverBounds),
+                    ).withMeasuredCoverDecodeSize(sourceCoverBounds),
                 )
                 nativeCardSnapshot.captureThen(onClick)
             }
@@ -5138,14 +5364,14 @@ private fun SpaceAggregateMediaCard(
         Box(
             modifier = coverModifier
                 .onGloballyPositioned { coordinates ->
-                    coverBounds = coordinates.videoCardSourceBoundsInRoot()
+                    coverBoundsRef.value = coordinates
                 }
                 .fillMaxWidth()
                 .height(118.dp)
                 .clip(coverShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = null,
@@ -5196,12 +5422,17 @@ private fun SpaceAggregatePosterCard(
                 .clip(AppShapes.container(ContainerLevel.Card))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
-                dimInDarkTheme = true,
-                model = ImageRequest.Builder(LocalContext.current)
+            val coverContext = LocalContext.current
+            val coverRequest = remember(coverContext, item.cover) {
+                ImageRequest.Builder(coverContext)
                     .data(FormatUtils.buildSizedImageUrl(item.cover, width = 480, height = 720))
+                    .size(480, 720)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
+                model = coverRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -5236,16 +5467,17 @@ private fun SpaceTopVideoCard(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     // 与单列投稿同款横向视频卡：封面时长角标 + "置顶" badge，不再卡片套卡片
     SpaceArchiveListItemRow(
         title = video.title,
         cover = video.pic,
         duration = FormatUtils.formatDuration(video.duration),
-        publishTime = video.reason.ifBlank { FormatUtils.formatPublishTime(video.pubdate) },
+        publishTime = video.reason.ifBlank { com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, video.pubdate) },
         play = video.stat.view,
         secondaryCount = video.stat.danmaku,
-        statusLabels = listOfNotNull(rememberSponsorFeedBadgeLabel(video.bvid)),
-        badgeLabel = "置顶",
+        statusLabels = video.statusLabels + listOfNotNull(rememberSponsorFeedBadgeLabel(video.bvid)),
+        badgeLabel = stringResource(R.string.pm_msg_pinned_badge),
         showTrailingMore = false,
         onClick = onClick,
         sharedTransitionKey = sharedTransitionKey,
@@ -5265,7 +5497,7 @@ private fun SpaceNoticeCard(notice: String) {
             .padding(14.dp)
     ) {
         AppText(
-            text = "公告",
+            text = stringResource(R.string.pm_spc_notice),
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -5287,12 +5519,13 @@ private val SpaceSubTab.supportsContributionVideoLayout: Boolean
     }
 
 private fun contributionLayoutToggleAction(
+    context: Context,
     layoutMode: SpaceContributionVideoLayoutMode,
     onToggle: () -> Unit,
 ): AppWindowAction {
     val isSingleColumn = layoutMode == SpaceContributionVideoLayoutMode.SINGLE_COLUMN
     return AppWindowAction(
-        label = if (isSingleColumn) "切换为双列" else "切换为单列",
+        label = context.getString(if (isSingleColumn) R.string.pm_spc_switch_grid else R.string.pm_spc_switch_list),
         icon = if (isSingleColumn) Icons.Outlined.GridView else Icons.Outlined.ViewAgenda,
         onClick = onToggle,
     )
@@ -5311,6 +5544,7 @@ private fun SpaceContributionArchiveVideoItem(
     sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope?,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     when (layoutMode) {
         SpaceContributionVideoLayoutMode.GRID -> {
             SpaceHomeVideoCard(
@@ -5335,7 +5569,7 @@ private fun SpaceContributionArchiveVideoItem(
                 duration = video.length,
                 statusLabels = video.statusLabels +
                     listOfNotNull(rememberSponsorFeedBadgeLabel(video.bvid)),
-                publishTime = FormatUtils.formatPublishTime(video.created),
+                publishTime = com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, video.created),
                 play = video.play.toLong(),
                 secondaryCount = video.comment.toLong(),
                 modifier = boundedListModifier,
@@ -5385,13 +5619,14 @@ private fun SpaceArchiveListItemRow(
     badgeLabel: String? = null,
     statusLabels: List<String> = emptyList(),
     isLocateHighlight: Boolean = false,
-    showTrailingMore: Boolean = true,
+    showTrailingMore: Boolean = false,
     onClick: () -> Unit,
     sharedTransitionKey: String? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     val locateHighlightColor by animateColorAsState(
         targetValue = if (isLocateHighlight) {
@@ -5439,8 +5674,8 @@ private fun SpaceArchiveListItemRow(
             adaptiveInfo = transitionAdaptiveInfo,
         )
     }
-    var cardBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var coverBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val cardBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
+    val coverBoundsRef = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
     val cardCornerDp = AppShapes.containerCornerDp(ContainerLevel.Card)
     val cardCornerRadiusDp = cardCornerDp.value.roundToInt()
     val sharedTransitionReady = sharedTransitionKey != null &&
@@ -5466,17 +5701,23 @@ private fun SpaceArchiveListItemRow(
             .background(AppSurfaceTokens.cardContainer())
             .border(width = 3.dp, color = locateHighlightColor, shape = cardShellShape)
             .onGloballyPositioned { coordinates ->
-                cardBounds = coordinates.videoCardSourceBoundsInRoot()
+                cardBoundsRef.value = coordinates
             }
             .appActionClickable spaceCardClick@{
                 if (CardPositionManager.isVideoNavigationDebounceActive()) {
                     // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
                     return@spaceCardClick
                 }
-                val bounds = cardBounds ?: run {
-                    onClick()
-                    return@spaceCardClick
-                }
+                val bounds = cardBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
+                    ?: run {
+                        onClick()
+                        return@spaceCardClick
+                    }
+                val sourceCoverBounds = coverBoundsRef.value
+                    ?.takeIf { it.isAttached }
+                    ?.videoCardSourceBoundsInRoot()
                 CardPositionManager.recordVideoCardPosition(
                     bvid = sharedTransitionKey.orEmpty(),
                     sourceRoute = sourceRoute,
@@ -5485,14 +5726,14 @@ private fun SpaceArchiveListItemRow(
                     screenHeight = screenHeightPx,
                     density = densityValue,
                     sourceCornerDp = cardCornerRadiusDp,
-                    coverBounds = coverBounds,
+                    coverBounds = sourceCoverBounds,
                     sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
                     sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
                         title = title,
                         ownerName = "",
                         ownerFaceUrl = "",
-                        viewText = FormatUtils.formatStat(play),
-                        danmakuText = FormatUtils.formatStat(secondaryCount),
+                        viewText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, play),
+                        danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, secondaryCount),
                         durationText = duration,
                         infoPresentation = com.android.purebilibili.core.ui.transition
                             .resolveVideoCardSourceInfoPresentation(
@@ -5508,20 +5749,22 @@ private fun SpaceArchiveListItemRow(
                         ),
                         coverUrl = stationaryCoverUrl,
                         coverCacheKey = stationaryCoverUrl,
-                    ).withMeasuredCoverDecodeSize(coverBounds),
+                    ).withMeasuredCoverDecodeSize(sourceCoverBounds),
                 )
                 nativeCardSnapshot.captureThen(onClick)
             },
         coverModifier = Modifier
                 .onGloballyPositioned { coordinates ->
-                    coverBounds = coordinates.videoCardSourceBoundsInRoot()
+                    coverBoundsRef.value = coordinates
                 },
         coverContent = {
-            AsyncImage(
+            PageAwareAsyncImage(
                 dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(
+                    com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                ),
                 modifier = Modifier.fillMaxSize()
             )
         },
@@ -5584,13 +5827,13 @@ private fun SpaceArchiveListItemRow(
         },
         supportingContent = {
             AppText(
-                text = if (progressState?.progressSec == -1) "$publishTime · 已看完" else publishTime,
+                text = if (progressState?.progressSec == -1) stringResource(R.string.pm_spc_pub_watched_done, publishTime) else publishTime,
                 style = com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography().author,
                 color = AppContentColors.secondaryText()
             )
             HorizontalVideoStatRow(
-                playText = FormatUtils.formatStat(play),
-                danmakuText = FormatUtils.formatStat(secondaryCount),
+                playText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, play),
+                danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, secondaryCount),
             )
         },
         trailingContent = if (showTrailingMore) {
@@ -5615,6 +5858,7 @@ private fun SpaceAudioListItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -5631,12 +5875,17 @@ private fun SpaceAudioListItem(
                 .clip(AppShapes.container(ContainerLevel.Card))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
-                dimInDarkTheme = true,
-                model = ImageRequest.Builder(LocalContext.current)
+            val coverContext = LocalContext.current
+            val coverRequest = remember(coverContext, audio.cover) {
+                ImageRequest.Builder(coverContext)
                     .data(FormatUtils.buildSizedImageUrl(audio.cover, width = 256, height = 256))
+                    .size(256, 256)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
+                model = coverRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -5656,7 +5905,7 @@ private fun SpaceAudioListItem(
                 (audio.statistic?.play ?: audio.play_count.toLong()).coerceAtLeast(0L)
             AppText(
                 text = if (audioPlayCount > 0L) {
-                    "${FormatUtils.formatStat(audioPlayCount)}播放 · ${FormatUtils.formatDuration(audio.duration)}"
+                    stringResource(R.string.pm_spc_audio_meta, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, audioPlayCount), FormatUtils.formatDuration(audio.duration))
                 } else {
                     FormatUtils.formatDuration(audio.duration)
                 },
@@ -5682,76 +5931,6 @@ private fun dispatchSpaceArticleClick(
         is SpaceDynamicClickAction.OpenDynamicDetail -> onDynamicDetailClick(action.dynamicId)
         is SpaceDynamicClickAction.OpenArticle -> onArticleClick(action.articleId, action.title)
         else -> Unit
-    }
-}
-
-@Composable
-private fun SpaceArticleListItem(
-    article: SpaceArticleItem,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val target = when (val action = resolveSpaceArticleClickAction(article)) {
-        is SpaceDynamicClickAction.OpenArticle -> com.android.purebilibili.navigation3.BiliPaiNavKey.ArticleDetail(action.articleId, action.title)
-        is SpaceDynamicClickAction.OpenDynamicDetail -> com.android.purebilibili.navigation3.BiliPaiNavKey.DynamicDetail(action.dynamicId)
-        else -> null
-    }
-    val container = target?.let { com.android.purebilibili.core.ui.rememberNativeCardContainerTransition(it, onClick) }
-    val openCard = container?.onClick ?: onClick
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .then(container?.modifier ?: Modifier)
-            .clip(AppShapes.container(ContainerLevel.Card))
-            .appActionClickable { openCard() }
-            .padding(vertical = 6.dp)
-    ) {
-        RichTextContent(
-            desc = remember(article.title) { DynamicDesc(text = article.title) },
-            onUserClick = {},
-            onBlankTap = openCard,
-            fontSize = MaterialTheme.typography.titleMedium.fontSize,
-            fontWeight = FontWeight.SemiBold,
-            lineHeight = MaterialTheme.typography.titleMedium.lineHeight,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        val imageUrls = article.displayImageUrls(com.android.purebilibili.core.ui.isAppInDarkTheme())
-        if (imageUrls.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(
-                    items = imageUrls.take(3),
-                    key = { it }
-                ) { imageUrl ->
-                    AsyncImage(
-                        dimInDarkTheme = true,
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(FormatUtils.buildSizedImageUrl(imageUrl, width = 480, height = 320))
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(140.dp)
-                            .height(92.dp)
-                            .clip(AppShapes.container(ContainerLevel.Card))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        AppText(
-            text = buildSpaceArticleStatsText(article),
-            style = MaterialTheme.typography.bodySmall,
-            color = AppContentColors.secondaryText()
-        )
-        AppHorizontalDivider(
-            modifier = Modifier.padding(top = 12.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        )
     }
 }
 
@@ -5784,13 +5963,13 @@ private fun SpaceFavoriteFolderRow(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 AppText(
-                    text = "${folder.media_count} 个视频",
+                    text = stringResource(R.string.pm_lst_video_count, folder.media_count),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
             }
             AppText(
-                text = "查看",
+                text = stringResource(R.string.pm_spc_view_short),
                 style = MaterialTheme.typography.labelMedium,
                 color = AppContentColors.accent()
             )
@@ -5816,18 +5995,24 @@ private fun SpaceBangumiCard(
                 .clip(AppShapes.container(ContainerLevel.Card))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AsyncImage(
-                dimInDarkTheme = true,
-                model = ImageRequest.Builder(LocalContext.current)
+            val coverContext = LocalContext.current
+            val rawCover = item.cover.ifBlank { item.squareCover }
+            val coverRequest = remember(coverContext, rawCover) {
+                ImageRequest.Builder(coverContext)
                     .data(
                         FormatUtils.buildSizedImageUrl(
-                            item.cover.ifBlank { item.squareCover },
+                            rawCover,
                             width = 480,
                             height = 720
                         )
                     )
+                    .size(480, 720)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
+                model = coverRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -5857,6 +6042,7 @@ private fun SpaceCheeseCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     AppSurface(
         modifier = modifier
             .fillMaxWidth()
@@ -5878,12 +6064,17 @@ private fun SpaceCheeseCard(
                     .clip(AppShapes.mediaCover())
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                AsyncImage(
-                    dimInDarkTheme = true,
-                    model = ImageRequest.Builder(LocalContext.current)
+                val coverContext = LocalContext.current
+                val coverRequest = remember(coverContext, item.cover) {
+                    ImageRequest.Builder(coverContext)
                         .data(FormatUtils.buildSizedImageUrl(item.cover, width = 480, height = 300))
+                        .size(480, 300)
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                PageAwareAsyncImage(
+                    dimInDarkTheme = true,
+                    model = coverRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -5929,14 +6120,14 @@ private fun SpaceCheeseCard(
                     )
                 }
                 val ctimeFormatted = remember(item.ctime) {
-                    item.ctime?.toLongOrNull()?.let {
-                        FormatUtils.formatPublishTime(it)
+                    item.ctime.toLongOrNull()?.let {
+                        com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, it)
                     }
                 }
                 if (!ctimeFormatted.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     AppText(
-                        text = "更新于 $ctimeFormatted",
+                        text = stringResource(R.string.pm_spc_updated_at, ctimeFormatted),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline,
                         maxLines = 1,
@@ -6041,12 +6232,17 @@ private fun SpaceCollectionSummaryCard(
                     .clip(AppShapes.container(ContainerLevel.Card))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                AsyncImage(
-                    dimInDarkTheme = true,
-                    model = ImageRequest.Builder(LocalContext.current)
+                val coverContext = LocalContext.current
+                val coverRequest = remember(coverContext, cover) {
+                    ImageRequest.Builder(coverContext)
                         .data(FormatUtils.buildSizedImageUrl(cover, width = 480, height = 300))
+                        .size(480, 300)
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                PageAwareAsyncImage(
+                    dimInDarkTheme = true,
+                    model = coverRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -6061,7 +6257,7 @@ private fun SpaceCollectionSummaryCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 if (total != null) {
-                    AppText(text = "$total 个内容", style = MaterialTheme.typography.bodySmall, color = AppContentColors.accent())
+                    AppText(text = stringResource(R.string.pm_lst_items_count, total), style = MaterialTheme.typography.bodySmall, color = AppContentColors.accent())
                 }
                 if (subtitle.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -6113,12 +6309,17 @@ private fun SpaceCollectionWithPreviewCard(
                         .clip(AppShapes.container(ContainerLevel.Card))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    AsyncImage(
-                        dimInDarkTheme = true,
-                        model = ImageRequest.Builder(LocalContext.current)
+                    val coverContext = LocalContext.current
+                    val coverRequest = remember(coverContext, cover) {
+                        ImageRequest.Builder(coverContext)
                             .data(FormatUtils.buildSizedImageUrl(cover, width = 480, height = 300))
+                            .size(480, 300)
                             .crossfade(true)
-                            .build(),
+                            .build()
+                    }
+                    PageAwareAsyncImage(
+                        dimInDarkTheme = true,
+                        model = coverRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -6133,7 +6334,7 @@ private fun SpaceCollectionWithPreviewCard(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     AppText(
-                        text = "$total 个内容",
+                        text = stringResource(R.string.pm_lst_items_count, total),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.accent()
                     )
@@ -6153,14 +6354,23 @@ private fun SpaceCollectionWithPreviewCard(
             if (previews.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(previews, key = { "${it.cover}_${it.title}" }) { preview ->
+                    items(
+                        items = previews,
+                        key = { "${it.cover}_${it.title}" },
+                        contentType = { "space_collection_preview" },
+                    ) { preview ->
+                        val previewContext = LocalContext.current
+                        val previewRequest = remember(previewContext, preview.cover) {
+                            ImageRequest.Builder(previewContext)
+                                .data(FormatUtils.buildSizedImageUrl(preview.cover, width = 320, height = 200))
+                                .size(320, 200)
+                                .crossfade(true)
+                                .build()
+                        }
                         Column(modifier = Modifier.width(112.dp)) {
-                            AsyncImage(
+                            PageAwareAsyncImage(
                                 dimInDarkTheme = true,
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(FormatUtils.buildSizedImageUrl(preview.cover, width = 320, height = 200))
-                                    .crossfade(true)
-                                    .build(),
+                                model = previewRequest,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -6279,7 +6489,7 @@ private fun SpaceHeaderRelationActions(
                 ) {
                     AppIcon(
                         imageVector = Icons.Outlined.Email,
-                        contentDescription = "私信",
+                        contentDescription = stringResource(R.string.pm_spc_dm_desc),
                         tint = AppContentColors.secondaryText(),
                         modifier = Modifier.size(18.dp)
                     )
@@ -6338,23 +6548,23 @@ private fun SpaceHeaderStat(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     Column(
         modifier = modifier
             .appCombinedClickable(
                 onClick = if (onClick != null) appActionWithFeedback(onClick) else ({}),
                 onLongClick = {
-                    android.widget.Toast.makeText(
+                    AppStatusPillBus.showOrToast(
                         context,
                         "$label: ${value ?: "—"}",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                    )
                 }
             ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         AppText(
-            text = value?.let { FormatUtils.formatStat(it) } ?: "—",
+            text = value?.let { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, it) } ?: "—",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             color = AppContentColors.primaryText(),
             maxLines = 1,
@@ -6425,11 +6635,15 @@ private fun SpaceHeaderBanner(
         val pagerState = rememberSpaceBannerPager(skinBackgroundPaths.size, sharedPage, pageActive, onPageChange)
         Box(modifier = modifier) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(skinBackgroundPaths[page])
+                val skinPath = skinBackgroundPaths[page]
+                val skinBannerRequest = remember(context, skinPath) {
+                    ImageRequest.Builder(context)
+                        .data(skinPath)
                         .crossfade(true)
-                        .buildForProfileFusion(),
+                        .buildForProfileFusion()
+                }
+                PageAwareAsyncImage(
+                    model = skinBannerRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.Center,
@@ -6476,12 +6690,15 @@ private fun SpaceHeaderBanner(
             ) { page ->
                 val item = topImages[page]
                 val alignment = resolveSpaceBannerAlignment(item.dy)
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val multiBannerRequest = remember(context, item.header) {
+                    ImageRequest.Builder(context)
                         .data(item.header)
                         .memoryCacheKey(resolveImagePreviewPlaceholderCacheKey(item.header) ?: item.header)
                         .crossfade(false)
-                        .buildForProfileFusion(),
+                        .buildForProfileFusion()
+                }
+                PageAwareAsyncImage(
+                    model = multiBannerRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alignment = alignment,
@@ -6515,12 +6732,15 @@ private fun SpaceHeaderBanner(
         LaunchedEffect(item.header) { onCurrentBannerUrlChange(item.header) }
         val alignment = resolveSpaceBannerAlignment(item.dy)
         Box(modifier = modifier) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val singleBannerRequest = remember(context, item.header) {
+                ImageRequest.Builder(context)
                     .data(item.header)
                     .memoryCacheKey(resolveImagePreviewPlaceholderCacheKey(item.header) ?: item.header)
                     .crossfade(false)
-                    .buildForProfileFusion(),
+                    .buildForProfileFusion()
+            }
+            PageAwareAsyncImage(
+                model = singleBannerRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = alignment,
@@ -6539,14 +6759,17 @@ private fun SpaceHeaderBanner(
         }
     } else if (fallbackTopPhotoUrl.isNotBlank()) {
         LaunchedEffect(fallbackTopPhotoUrl) { onCurrentBannerUrlChange(fallbackTopPhotoUrl) }
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        val fallbackBannerRequest = remember(context, fallbackTopPhotoUrl) {
+            ImageRequest.Builder(context)
                 .data(fallbackTopPhotoUrl)
                 .memoryCacheKey(
                     resolveImagePreviewPlaceholderCacheKey(fallbackTopPhotoUrl) ?: fallbackTopPhotoUrl
                 )
                 .crossfade(false)
-                .buildForProfileFusion(),
+                .buildForProfileFusion()
+        }
+        PageAwareAsyncImage(
+            model = fallbackBannerRequest,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alignment = Alignment.Center,
@@ -6639,7 +6862,7 @@ private fun SpaceFollowedUpSection(
     val displayUsers = items.take(3)
     val moreCount = items.size
     val namesText = displayUsers.joinToString("、") { it.name }
-    val suffixText = if (items.size > 3) "等${moreCount}人也关注了TA" else "也关注了TA"
+    val suffixText = if (items.size > 3) stringResource(R.string.pm_spc_followed_more_suffix, moreCount) else stringResource(R.string.pm_spc_followed_suffix)
 
     Row(
         modifier = modifier.fillMaxWidth().appActionClickable(onClick = onClick),
@@ -6650,7 +6873,7 @@ private fun SpaceFollowedUpSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             displayUsers.forEach { user ->
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = FormatUtils.buildSizedImageUrl(user.face, 64, 64),
                     contentDescription = null,
                     modifier = Modifier
@@ -6707,7 +6930,7 @@ private fun SpaceBanBanner(
                 modifier = Modifier.size(16.dp)
             )
             AppText(
-                text = "该账号封禁中",
+                text = stringResource(R.string.pm_spc_account_banned),
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
@@ -6790,7 +7013,7 @@ private fun SpaceErrorSection(
         )
         Spacer(modifier = Modifier.height(actionGap))
         AppButton(onClick = onRetry) {
-            AppText("重试")
+            AppText(stringResource(R.string.common_retry))
         }
     }
 }
@@ -6812,7 +7035,7 @@ private fun SpaceErrorState(
             )
             Spacer(modifier = Modifier.height(12.dp))
             AppButton(onClick = onRetry) {
-                AppText("重试")
+                AppText(stringResource(R.string.common_retry))
             }
         }
     }
@@ -6844,3 +7067,27 @@ private fun handleAggregateArchiveClick(
 // [重构] 空间页 header 折叠滚动范围约 320dp（具体像素在 SpaceContent 内按 density 换算）
 
 
+
+
+private fun localizedSpaceSortLabel(order: VideoSortOrder, context: Context): String = when (order) {
+    VideoSortOrder.PUBDATE -> context.getString(R.string.pm_spc_sort_pubdate)
+    VideoSortOrder.OLDEST_PUBDATE -> context.getString(R.string.pm_spc_sort_oldest)
+    VideoSortOrder.CLICK -> context.getString(R.string.pm_spc_sort_click)
+    VideoSortOrder.STOW -> context.getString(R.string.pm_spc_sort_stow)
+}
+
+private fun localizedSpaceSortCompactLabel(order: VideoSortOrder, context: Context): String = when (order) {
+    VideoSortOrder.PUBDATE -> context.getString(R.string.pm_spc_sort_c_pubdate)
+    VideoSortOrder.OLDEST_PUBDATE -> context.getString(R.string.pm_spc_sort_c_oldest)
+    VideoSortOrder.CLICK -> context.getString(R.string.pm_spc_sort_c_click)
+    VideoSortOrder.STOW -> context.getString(R.string.pm_spc_sort_c_stow)
+}
+
+@Composable
+private fun localizedSpaceMetricLabel(raw: String): String = when (raw) {
+    "粉丝" -> stringResource(R.string.pm_spc_stat_fans)
+    "关注" -> stringResource(R.string.pm_spc_stat_following)
+    "获赞" -> stringResource(R.string.pm_spc_stat_likes)
+    "播放" -> stringResource(R.string.pm_spc_stat_plays)
+    else -> raw
+}

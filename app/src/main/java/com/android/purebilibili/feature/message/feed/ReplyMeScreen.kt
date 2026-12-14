@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.components.appCombinedClickable
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import com.android.purebilibili.core.util.responsiveContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -40,6 +43,8 @@ import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
+import com.android.purebilibili.core.ui.components.showOrToast
 import com.android.purebilibili.data.model.response.MessageFeedReplyItem
 import com.android.purebilibili.data.repository.MessageRepository
 import kotlinx.collections.immutable.ImmutableList
@@ -57,6 +62,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import com.android.purebilibili.core.coroutines.AccountScopedRequests
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @Immutable
 data class ReplyMeUiState(
@@ -117,7 +125,7 @@ class ReplyMeViewModel : ViewModel() {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = error.message ?: "加载失败"
+                            error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")
                         )
                     }
                 }
@@ -151,7 +159,7 @@ class ReplyMeViewModel : ViewModel() {
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
-                            error = error.message ?: "刷新失败"
+                            error = error.message ?: localizedString(R.string.w14_refresh_failed, "刷新失败")
                         )
                     }
                 }
@@ -183,7 +191,7 @@ class ReplyMeViewModel : ViewModel() {
                 onFailure = { error ->
                     if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败") }
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
                 }
             )
         }
@@ -207,7 +215,7 @@ class ReplyMeViewModel : ViewModel() {
                     }
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
-                    _events.trySend(error.message ?: "操作失败")
+                    _events.trySend(error.message ?: localizedString(R.string.w14_operation_failed, "操作失败"))
                 }
             } finally {
                 _uiState.update { it.copy(operationBusy = false) }
@@ -226,10 +234,14 @@ fun ReplyMeScreen(
     viewModel: ReplyMeViewModel = viewModel(key = "message_ReplyMe_" + TokenManager.accountIdentity.collectAsStateWithLifecycle().value)
 ) {
     val context = LocalContext.current
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(viewModel, context) {
+    LaunchedEffect(viewModel, context, bulletinController) {
         viewModel.events.collect { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            bulletinController.showOrToast(
+                context = context,
+                message = message,
+            )
         }
     }
 
@@ -237,10 +249,10 @@ fun ReplyMeScreen(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = "回复我的",
+                title = stringResource(R.string.w14_msg_reply_me),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w14_back))
                     }
                 },
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
@@ -263,7 +275,8 @@ fun ReplyMeScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = paddingValues.calculateTopPadding() + 12.dp, bottom = paddingValues.calculateBottomPadding() + 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -284,7 +297,7 @@ fun ReplyMeScreen(
                         uiState.error != null -> {
                             item(key = "reply_me_error") {
                                 MessageFeedError(
-                                    text = uiState.error ?: "加载失败",
+                                    text = uiState.error ?: stringResource(R.string.w14_load_failed),
                                     onRetry = viewModel::loadInitial,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -296,7 +309,7 @@ fun ReplyMeScreen(
                         uiState.items.isEmpty() -> {
                             item(key = "reply_me_empty") {
                                 MessageFeedEmpty(
-                                    text = "暂无回复消息",
+                                    text = stringResource(R.string.w14_msg_no_reply_msgs),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .fillParentMaxHeight(0.6f)
@@ -364,7 +377,7 @@ private fun ReplyMeCard(
     modifier: Modifier = Modifier
 ) {
     var confirmDelete by remember(item.id) { mutableStateOf(false) }
-    if (confirmDelete) MessageConfirmDialog("删除通知", "确定删除该通知？", onDismiss = { confirmDelete = false }) { confirmDelete = false; onRemove() }
+    if (confirmDelete) MessageConfirmDialog(stringResource(R.string.w14_msg_delete_notice_title), stringResource(R.string.w14_msg_delete_notice_confirm), onDismiss = { confirmDelete = false }) { confirmDelete = false; onRemove() }
     MessageFeedCard(
         modifier = modifier
             .fillMaxWidth()
@@ -381,10 +394,10 @@ private fun ReplyMeCard(
             Column(modifier = Modifier.weight(1f)) {
                 AppText(
                     text = buildString {
-                        append(item.user?.nickname.orEmpty().ifBlank { "用户" })
-                        append(if (item.isMulti == 1) " 等人" else "")
-                        append(" 回复了你的")
-                        append(item.item?.business.orEmpty().ifBlank { "内容" })
+                        append(item.user?.nickname.orEmpty().ifBlank { localizedString(R.string.w14_user, "用户") })
+                        append(if (item.isMulti == 1) localizedString(R.string.w14_msg_and_others_suffix, " 等人") else "")
+                        append(localizedString(R.string.w14_msg_replied_your, " 回复了你的"))
+                        append(item.item?.business.orEmpty().ifBlank { localizedString(R.string.w14_content, "内容") })
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium
@@ -406,7 +419,7 @@ private fun ReplyMeCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppText(
-                        text = formatMessageFeedTime(item.replyTime),
+                        text = formatMessageFeedTime(item.replyTime, androidx.compose.ui.platform.LocalContext.current),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )

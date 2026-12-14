@@ -59,6 +59,7 @@ class DampedDragAnimation(
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
     val onDragCancelled: DampedDragAnimation.() -> Unit = onDragStopped,
     private val animateGestureFeedback: Boolean = true,
+    private val dampDragReleaseScale: Boolean = false,
 ) {
 
     private val valueAnimationSpec =
@@ -70,6 +71,7 @@ class DampedDragAnimation(
         LiquidIndicatorMotion.scaleXSpec()
     private val scaleYAnimationSpec =
         LiquidIndicatorMotion.scaleYSpec()
+    private val dragReleaseScaleSpec = spring(1f, scaleXAnimationSpec.stiffness, scaleXAnimationSpec.visibilityThreshold)
 
     private val valueAnimation =
         Animatable(initialValue, visibilityThreshold)
@@ -163,17 +165,16 @@ class DampedDragAnimation(
                     }
                     dragStarted = true
                     change.consume()
-                    onDrag(size, if (verticalAxisOnly) Offset(0f, totalDelta.y) else totalDelta)
+                    onDrag(size, totalDelta)
                     return@inspectDragGestures
                 }
                 // Once the indicator owns this pointer, keep following it even if the moving
                 // hit box translates out from under the finger. Dropping deltas here is what
                 // made a second drag lose real-time tracking after search resized the dock.
-                val delta = if (verticalAxisOnly) Offset(0f, dragAmount.y) else dragAmount
-                if (delta != Offset.Zero) {
+                if (dragAmount != Offset.Zero) {
                     change.consume()
                 }
-                onDrag(size, delta)
+                onDrag(size, dragAmount)
             }
         } finally {
             if (isDragging) finishDrag(cancelled = true)
@@ -225,17 +226,18 @@ class DampedDragAnimation(
         // Publish the landing slot before pager-follow can resume.
         if (cancelled) onDragCancelled() else onDragStopped()
         isDragging = false
-        if (animateGestureFeedback) release()
+        if (animateGestureFeedback) release(fromDrag = true)
     }
 
     /** 隐藏或失活时终止手势，不提交选中回调，也不等待离屏弹簧收尾。 */
-    suspend fun cancelDrag() {
-        if (!isDragging) return
+    suspend fun cancelDrag(resetIdleFeedback: Boolean = false) {
+        val wasDragging = isDragging
+        if (!wasDragging && !resetIdleFeedback) return
         isDragging = false
-        valueTrackingJob?.cancel()
+        if (wasDragging) valueTrackingJob?.cancel()
         pressJob?.cancel()
         releaseJob?.cancel()
-        valueAnimation.snapTo(requestedValue)
+        if (wasDragging) valueAnimation.snapTo(requestedValue)
         pressProgressAnimation.snapTo(0f)
         scaleXAnimation.snapTo(initialScale)
         scaleYAnimation.snapTo(initialScale)
@@ -254,7 +256,7 @@ class DampedDragAnimation(
         }
     }
 
-    fun release(waitForBloom: Boolean = true) {
+    fun release(waitForBloom: Boolean = true, fromDrag: Boolean = false) {
         releaseJob?.cancel()
         releaseJob = animationScope.launch {
             if (useMiuixIndicatorMotion) {
@@ -267,8 +269,14 @@ class DampedDragAnimation(
                     snapshotFlow { abs(valueAnimation.value - targetValue) }.first { it < threshold }
                 }
                 launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                launch { scaleXAnimation.animateTo(initialScale, scaleXAnimationSpec) }
-                launch { scaleYAnimation.animateTo(initialScale, scaleYAnimationSpec) }
+                if (fromDrag && dampDragReleaseScale) {
+                    // 回缩只负责恢复尺寸，越界形变交给落位甩尾。
+                    launch { scaleXAnimation.animateTo(initialScale, dragReleaseScaleSpec, initialVelocity = 0f) }
+                    launch { scaleYAnimation.animateTo(initialScale, dragReleaseScaleSpec, initialVelocity = 0f) }
+                } else {
+                    launch { scaleXAnimation.animateTo(initialScale, scaleXAnimationSpec) }
+                    launch { scaleYAnimation.animateTo(initialScale, scaleYAnimationSpec) }
+                }
                 return@launch
             }
             if (waitForBloom && (pressJob?.isActive == true || pressProgressAnimation.value > 0f)) {
@@ -356,7 +364,9 @@ class DampedDragAnimation(
 
     internal fun dragBySlotExtent(deltaPx: Float, slotExtentPx: Float): Float {
         val next = (targetValue + deltaPx / slotExtentPx).coerceIn(valueRange)
-        updateValue(next)
+        // Direct pointer tracking also applies to glass. The Miuix spring still owns settling.
+        if (trackingMode == DampedDragTrackingMode.DIRECT) snapTo(next, trackVelocity = true)
+        else updateValue(next)
         return next
     }
 

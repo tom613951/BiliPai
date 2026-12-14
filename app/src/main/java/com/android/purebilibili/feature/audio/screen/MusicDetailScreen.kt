@@ -16,6 +16,8 @@ import com.android.purebilibili.feature.audio.viewmodel.MusicUiState
 import com.android.purebilibili.feature.audio.viewmodel.MusicViewModel
 import com.android.purebilibili.feature.video.screen.AudioModeScreen
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackViewModel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /** AU 音频入口。播放器由 MiniPlayerManager 持有，离开页面后继续播放。 */
 @Composable
@@ -48,12 +50,14 @@ internal fun MusicDetailScreen(
     cid: Long,
     onBack: () -> Unit,
     onVideoModeClick: (String, Long) -> Unit,
+    onUserClick: (Long) -> Unit = {},
     playerViewModel: VideoPlaybackViewModel = viewModel()
 ) {
     AudioModeScreen(
         viewModel = playerViewModel,
         onBack = onBack,
         onVideoModeClick = onVideoModeClick,
+        onUserClick = onUserClick,
         initialBvid = bvid,
         initialCid = cid,
         titleOverride = musicTitle
@@ -70,10 +74,10 @@ private fun MusicDetailContent(
     val homeSettings by androidx.compose.runtime.remember(context) {
         SettingsManager.getHomeSettings(context)
     }.collectAsStateWithLifecycle(
-        initialValue = HomeSettings(),
+        initialValue = SettingsManager.getInitialHomeSettings(),
         context = kotlin.coroutines.EmptyCoroutineContext
     )
-    val title = state.songInfo?.title ?: state.musicTitle ?: "未知歌曲"
+    val title = state.songInfo?.title ?: state.musicTitle ?: stringResource(R.string.w13_unknown_song)
     val artist = state.songInfo?.author
         ?.ifBlank { state.songInfo.uname }
         ?: state.musicArtist.orEmpty()

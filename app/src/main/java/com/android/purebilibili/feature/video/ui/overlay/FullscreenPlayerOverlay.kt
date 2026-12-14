@@ -1,6 +1,8 @@
 // 文件路径: feature/video/FullscreenPlayerOverlay.kt
 package com.android.purebilibili.feature.video.ui.overlay
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -47,8 +49,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.BrightnessHigh
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -304,14 +304,7 @@ private fun FullscreenPlayerOverlayContent(
         ?.takeIf { it.frame.player === player }
     val waitingForLandscape = fullscreenExpansion != null &&
         configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
-    val tabletopLayoutPolicy = com.android.purebilibili.core.util.resolvePlayerTabletopLayoutPolicy(
-        foldPosture = appWindowAdaptiveInfo.posture,
-        hingeOrientation = appWindowAdaptiveInfo.foldingFeature.hingeOrientation,
-        hingeTopPx = appWindowAdaptiveInfo.foldingFeature.hingeBounds?.top,
-        windowWidthPx = (configuration.screenWidthDp * density.density).toInt(),
-        windowHeightPx = (configuration.screenHeightDp * density.density).toInt(),
-        density = density.density,
-    )
+    val tabletopLayoutPolicy = fullscreenTabletopLayout(appWindowAdaptiveInfo, configuration, density.density)
     val scope = rememberCoroutineScope()
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     val latestPlayerView by rememberUpdatedState(playerViewRef)
@@ -398,9 +391,8 @@ private fun FullscreenPlayerOverlayContent(
     // 亮度状态
     var currentBrightness by remember {
         mutableFloatStateOf(
-            try {
-                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-            } catch (e: Exception) { 0.5f }
+            com.android.purebilibili.core.util.SystemBrightnessController
+                .readSystemBrightnessFraction(context)
         )
     }
 
@@ -483,8 +475,12 @@ private fun FullscreenPlayerOverlayContent(
         )
     }
 
+    val hideGlobalStatusBar = com.android.purebilibili.core.ui.LocalHideGlobalStatusBar.current
+    val latestAppOrientationPolicy by rememberUpdatedState(
+        com.android.purebilibili.core.util.LocalAppOrientationPolicy.current
+    )
     // 进入全屏时设置横屏和沉浸式
-    DisposableEffect(context, lifecycleOwner) {
+    DisposableEffect(context, lifecycleOwner, hideGlobalStatusBar) {
         val activity = context.findHostActivity() ?: return@DisposableEffect onDispose {}
         val window = activity.window
         val originalOrientation = activity.requestedOrientation
@@ -523,14 +519,28 @@ private fun FullscreenPlayerOverlayContent(
             //  移除生命周期观察器
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
 
+            val exitOrientation = when (latestAppOrientationPolicy) {
+                com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE ->
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM ->
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                com.android.purebilibili.core.store.AppOrientationPolicy.AUTO ->
+                    resolveFullscreenOverlayExitRequestedOrientation(
+                        originalRequestedOrientation = originalOrientation
+                    )
+            }
             activity.applyPlayerRequestedOrientation(
-                resolveFullscreenOverlayExitRequestedOrientation(
-                    originalRequestedOrientation = originalOrientation
-                ),
+                exitOrientation,
                 displayContext = latestDisplayContext,
             )
 
             AppWindowSystemUiController.restore(window, originalSystemUi)
+            if (hideGlobalStatusBar) {
+                com.android.purebilibili.core.ui.showSystemBarsRespectingGlobalPolicy(
+                    insetsController = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView),
+                    hideGlobalStatusBar = true,
+                )
+            }
             if (desktopFullscreenRequested) {
                 AppWindowSystemUiController.requestDesktopFullscreen(activity, enter = false)
             }
@@ -851,8 +861,8 @@ private fun FullscreenPlayerOverlayContent(
             }
             .focusable(enabled = inputDevicePolicy.enableKeyboardNavigation)
             .semantics {
-                contentDescription = "全屏视频播放器"
-                stateDescription = if (isPlaying) "正在播放" else "已暂停"
+                contentDescription = context.getString(R.string.vp_ov_fs_player_desc)
+                stateDescription = context.getString(if (isPlaying) R.string.vp_ov_state_playing else R.string.vp_ov_state_paused)
             }
             .pointerInput(density) {
                 awaitPointerEventScope {
@@ -1054,6 +1064,10 @@ private fun FullscreenPlayerOverlayContent(
                                     params.screenBrightness = gestureValue
                                     window.attributes = params
                                 }
+                                if (playerInteractionSettings.setSystemBrightnessEnabled) {
+                                    com.android.purebilibili.core.util.SystemBrightnessController
+                                        .writeSystemBrightnessFraction(context, gestureValue)
+                                }
                             }
                             FullscreenGestureMode.Volume -> {
                                 gestureValue = (gestureValue - dragAmount.y / screenHeight).coerceIn(0f, 1f)
@@ -1110,14 +1124,14 @@ private fun FullscreenPlayerOverlayContent(
             offset = contextMenuOffset,
         ) {
             AppDropdownMenuItem(
-                text = { AppText(if (isPlaying) "暂停" else "播放") },
+                text = { AppText(stringResource(if (isPlaying) R.string.vp_ov_pause else R.string.vp_ov_play)) },
                 onClick = {
                     showContextMenu = false
                     player?.let(::togglePlayerPlaybackFromUserAction)
                 },
             )
             AppDropdownMenuItem(
-                text = { AppText("快退 ${seekBackwardSeconds} 秒") },
+                text = { AppText(stringResource(R.string.vp_ov_seek_backward_sec, seekBackwardSeconds)) },
                 onClick = {
                     showContextMenu = false
                     player?.let { targetPlayer ->
@@ -1129,7 +1143,7 @@ private fun FullscreenPlayerOverlayContent(
                 },
             )
             AppDropdownMenuItem(
-                text = { AppText("快进 ${seekForwardSeconds} 秒") },
+                text = { AppText(stringResource(R.string.vp_ov_seek_forward_sec, seekForwardSeconds)) },
                 onClick = {
                     showContextMenu = false
                     player?.let { targetPlayer ->
@@ -1142,14 +1156,14 @@ private fun FullscreenPlayerOverlayContent(
                 },
             )
             AppDropdownMenuItem(
-                text = { AppText("退出全屏") },
+                text = { AppText(stringResource(R.string.vp_ov_exit_fullscreen)) },
                 onClick = {
                     showContextMenu = false
                     onDismiss()
                 },
             )
             AppDropdownMenuItem(
-                text = { AppText("返回视频详情页") },
+                text = { AppText(stringResource(R.string.vp_ov_back_to_detail)) },
                 onClick = {
                     showContextMenu = false
                     onNavigateToDetail()
@@ -1218,6 +1232,9 @@ private fun FullscreenPlayerOverlayContent(
             player?.let { exoPlayer ->
             val useTextureSurface = com.android.purebilibili.feature.video.ui.components.rememberCompatibleVideoTextureSurface(
                 exoPlayer, miniPlayerManager.cachedUiState?.currentQuality ?: 0,
+            )
+            com.android.purebilibili.core.ui.foldable.ReportActiveFoldableSurfaceView(
+                active = !useTextureSurface,
             )
             BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
@@ -1388,7 +1405,7 @@ private fun FullscreenPlayerOverlayContent(
                     shadowElevation = 4.dp
                 ) {
                     AppText(
-                        text = "松开手指，取消进退",
+                        text = stringResource(R.string.vp_ov_release_to_cancel_seek),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -1416,7 +1433,7 @@ private fun FullscreenPlayerOverlayContent(
                         modifier = Modifier.padding(16.dp)
                     ) {
                         AppIconButton(onClick = onDismiss) {
-                            AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "回到小窗", tint = Color.White)
+                            AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, stringResource(R.string.vp_ov_back_to_mini), tint = Color.White)
                         }
                         Spacer(Modifier.width(8.dp))
                         AppText(
@@ -1428,7 +1445,7 @@ private fun FullscreenPlayerOverlayContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
-                                .copyOnLongPress(miniPlayerManager.currentTitle, "视频标题")
+                                .copyOnLongPress(miniPlayerManager.currentTitle, stringResource(R.string.vp_ov_video_title_label))
                         )
 
                         AppText(
@@ -1463,7 +1480,7 @@ private fun FullscreenPlayerOverlayContent(
 
                         //  [新增] 弹幕设置按钮
                         AppIconButton(onClick = { showDanmakuSettings = true }) {
-                            AppIcon(Icons.Outlined.Settings, "弹幕设置", tint = Color.White)
+                            AppIcon(Icons.Outlined.Settings, stringResource(R.string.vp_dm_title_basic), tint = Color.White)
                         }
                     }
                 }
@@ -1492,6 +1509,13 @@ private fun FullscreenPlayerOverlayContent(
                             .padding(horizontal = if (tabletopVideoHostHeightDp != null) 24.dp else 16.dp)
                     ) {
                         // 进度条行
+                        CompositionLocalProvider(
+                            LocalVideoProgressScrubbingConfig provides VideoProgressScrubbingConfig(
+                                fineScrubbingEnabled = playerInteractionSettings.progressFineScrubbingEnabled,
+                                snapAndOriginCancelEnabled = playerInteractionSettings.progressSnapAndOriginCancelEnabled,
+                                relativeDragEnabled = playerInteractionSettings.progressRelativeDragEnabled,
+                            )
+                        ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -1509,9 +1533,9 @@ private fun FullscreenPlayerOverlayContent(
                             ) {
                                 AppIcon(
                                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isPlaying) "暂停" else "播放",
+                                    contentDescription = stringResource(if (isPlaying) R.string.vp_ov_pause else R.string.vp_ov_play),
                                     tint = AppContentColors.accent(),
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(32.dp),
                                 )
                             }
 
@@ -1561,6 +1585,7 @@ private fun FullscreenPlayerOverlayContent(
 
                             AppText(FormatUtils.formatDuration((duration / 1000).toInt()), color = Color.White, style = MaterialTheme.typography.labelSmall)
                         }
+                        }
 
                         Spacer(modifier = Modifier.height(4.dp))
 
@@ -1586,7 +1611,7 @@ private fun FullscreenPlayerOverlayContent(
                             Spacer(modifier = Modifier.width(12.dp))
                             //  弹幕设置按钮（横屏/全屏底栏右侧）
                             FullscreenControlButton(
-                                text = "弹幕",
+                                text = stringResource(R.string.vp_ov_danmaku_short),
                                 isHighlighted = false,
                                 onClick = { showDanmakuSettings = true }
                             )
@@ -1608,6 +1633,9 @@ private fun FullscreenPlayerOverlayContent(
             var localDisplayArea by remember(danmakuDisplayArea) { mutableFloatStateOf(danmakuDisplayArea) }
             var localStrokeWidth by remember(danmakuSettings.strokeWidth) {
                 mutableFloatStateOf(danmakuSettings.strokeWidth)
+            }
+            var localTextColor by remember(danmakuSettings.textColor) {
+                mutableIntStateOf(danmakuSettings.textColor)
             }
             var localLineHeight by remember(danmakuSettings.lineHeight) {
                 mutableFloatStateOf(danmakuSettings.lineHeight)
@@ -1667,6 +1695,7 @@ private fun FullscreenPlayerOverlayContent(
                 speed = localSpeed,
                 displayArea = localDisplayArea,
                 strokeWidth = localStrokeWidth,
+                textColor = localTextColor,
                 lineHeight = localLineHeight,
                 scrollDurationSeconds = localScrollDurationSeconds,
                 staticDurationSeconds = localStaticDurationSeconds,
@@ -1718,6 +1747,11 @@ private fun FullscreenPlayerOverlayContent(
                     localStrokeWidth = it
                     danmakuManager.strokeWidth = it
                     scope.launch { SettingsManager.setDanmakuStrokeWidth(context, it, danmakuScope) }
+                },
+                onTextColorChange = {
+                    localTextColor = it
+                    danmakuManager.textColor = it
+                    scope.launch { SettingsManager.setDanmakuTextColor(context, it, danmakuScope) }
                 },
                 onLineHeightChange = {
                     localLineHeight = it
@@ -1974,3 +2008,17 @@ private val FULLSCREEN_CLOCK_FORMATTER: java.time.format.DateTimeFormatter =
 
 private fun formatCurrentClock(): String =
     java.time.LocalTime.now().format(FULLSCREEN_CLOCK_FORMATTER)
+
+private fun fullscreenTabletopLayout(
+    appWindowAdaptiveInfo: com.android.purebilibili.core.util.AppWindowAdaptiveInfo,
+    configuration: Configuration,
+    density: Float,
+) = com.android.purebilibili.core.util.resolvePlayerTabletopLayoutPolicy(
+    foldPosture = appWindowAdaptiveInfo.posture,
+    hingeOrientation = appWindowAdaptiveInfo.foldingFeature.hingeOrientation,
+    hingeTopPx = appWindowAdaptiveInfo.foldingFeature.hingeBounds?.top,
+    hingeBottomPx = appWindowAdaptiveInfo.foldingFeature.hingeBounds?.bottom,
+    windowWidthPx = (configuration.screenWidthDp * density).toInt(),
+    windowHeightPx = (configuration.screenHeightDp * density).toInt(),
+    density = density,
+)

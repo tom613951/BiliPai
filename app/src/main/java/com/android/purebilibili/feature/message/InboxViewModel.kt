@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 @Immutable
 data class UiTextEvent(
@@ -51,7 +53,7 @@ data class InboxUiState(
     val endTs: Long = 0,
     val userInfoMap: ImmutableMap<Long, UserBasicInfo> = persistentMapOf(),
     val pageType: Int = 1,
-    val title: String = "消息",
+    val title: String = localizedString(R.string.w14_msg_title, "消息"),
     val menu: ImmutableList<ImMenuItem> = persistentListOf(),
     val outside: ImmutableList<ImMenuItem> = persistentListOf(),
 )
@@ -127,16 +129,18 @@ class InboxViewModel : ViewModel() {
         return mergeReadAck(entry, _uiState.value.entries[key]?.item?.ack_seqno ?: 0L)
     }
 
-    private fun rememberSessionUsers(items: List<SessionItem>): ImmutableMap<Long, UserBasicInfo> =
-        items.mapNotNull { item ->
-            val user = InboxUserInfoResolver.sessionUserInfo(item) ?: return@mapNotNull null
+    private fun rememberSessionUsers(entries: Collection<ImSession>): ImmutableMap<Long, UserBasicInfo> =
+        entries.mapNotNull { entry ->
+            val item = entry.item
+            val user = InboxUserInfoResolver.sessionUserInfo(item, profileMid = entry.profileMid)
+                ?: return@mapNotNull null
             MessageUserInfoLoader.remember(user)?.let { item.talker_id to it }
         }.toMap().toImmutableMap()
 
     fun openFolder(session: SessionItem): Boolean {
         val folder = entry(session)?.folderPage ?: return false
         parents += _uiState.value.pageType to _uiState.value.title
-        navigatePage(folder, session.account_info?.name.orEmpty().ifBlank { "消息" })
+        navigatePage(folder, session.account_info?.name.orEmpty().ifBlank { localizedString(R.string.w14_msg_title, "消息") })
         return true
     }
 
@@ -161,7 +165,7 @@ class InboxViewModel : ViewModel() {
         if (snapshot.identity == requests.identity && requests.isCurrent() &&
             listJob?.isActive != true && moreJob?.isActive != true
         ) {
-            load(refresh = true, unread = snapshot.unread)
+            load(refresh = false, unread = snapshot.unread)
         }
     }
 
@@ -190,7 +194,7 @@ class InboxViewModel : ViewModel() {
                     val entries = data.sessions.distinctBy { it.key }.map(::retainReadAck)
                     val items = entries.map { it.item }.toImmutableList()
                     val entryMap = entries.associateBy { InboxSessionPaginationPolicy.resolveSessionKey(it.item) }.toImmutableMap()
-                    val userMap = rememberSessionUsers(items)
+                    val userMap = rememberSessionUsers(entries)
                     val menuItems = data.menu.toImmutableList()
                     val outsideItems = data.outside.toImmutableList()
                     _uiState.update { it.copy(
@@ -201,7 +205,7 @@ class InboxViewModel : ViewModel() {
                         page = 1, endTs = it.endTs + 1,
                     ) }
                 }, onFailure = { error ->
-                    _uiState.update { it.copy(isLoading = false, isRefreshing = false, isBatchOperating = false, error = error.message ?: "加载失败") }
+                    _uiState.update { it.copy(isLoading = false, isRefreshing = false, isBatchOperating = false, error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")) }
                 })
             }
         }
@@ -228,12 +232,12 @@ class InboxViewModel : ViewModel() {
                     val items = orderedKeys.mapNotNull { entries[it]?.item }.toImmutableList()
                     state.copy(
                         isLoadingMore = false, sessions = items, entries = entries,
-                        userInfoMap = rememberSessionUsers(items),
+                        userInfoMap = rememberSessionUsers(entries.values),
                         hasMore = data.hasMore && advanced, page = state.page + 1, endTs = state.endTs + 1,
                     )
                 }
             }, onFailure = { error ->
-                if (version == generation) _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败") }
+                if (version == generation) _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
             })
         }
     }
@@ -247,7 +251,7 @@ class InboxViewModel : ViewModel() {
                 if (version == generation) {
                     val errorEvent = UiTextEvent(
                         id = eventIds.incrementAndGet(),
-                        message = error.message ?: "操作失败",
+                        message = error.message ?: localizedString(R.string.w14_operation_failed, "操作失败"),
                     )
                     _uiState.update { it.copy(isBatchOperating = false, operationError = errorEvent) }
                 }
@@ -257,9 +261,20 @@ class InboxViewModel : ViewModel() {
     fun markRead(session: SessionItem) {
         val entry = entry(session) ?: return
         val page = _uiState.value.pageType
-        operate { MessageImRepository.clearUnread(page, entry) }
+        operate {
+            MessageImRepository.clearUnread(page, entry).onSuccess {
+                com.android.purebilibili.core.store.MessageBadgeCleanState.clean(requests.identity.mid ?: 0L)
+            }
+        }
     }
-    fun markAllRead() { val page = _uiState.value.pageType; operate { MessageImRepository.clearUnread(page) } }
+    fun markAllRead() {
+        val page = _uiState.value.pageType
+        operate {
+            MessageImRepository.clearUnread(page).onSuccess {
+                com.android.purebilibili.core.store.MessageBadgeCleanState.clean(requests.identity.mid ?: 0L)
+            }
+        }
+    }
     fun clearSessions() { val page = _uiState.value.pageType; operate { MessageImRepository.clearList(page) } }
     fun removeSession(session: SessionItem) = operate { MessageRepository.removeSession(session.talker_id, session.session_type) }
     fun toggleTop(session: SessionItem) { val entry = entry(session) ?: return; operate { MessageImRepository.pin(entry) } }

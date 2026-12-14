@@ -1,6 +1,6 @@
 package com.android.purebilibili.feature.article
+import com.android.purebilibili.feature.comment.rememberDynamicCommentLikeAction
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +16,9 @@ import com.android.purebilibili.feature.dynamic.DynamicViewModel
 import com.android.purebilibili.feature.dynamic.components.*
 import com.android.purebilibili.feature.video.ui.components.CommentFraudFeedbackHost
 import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 internal fun rememberArticleCommentContent(
@@ -32,13 +35,14 @@ internal fun rememberArticleCommentContent(
     val belongsToArticle = state.dynamicId == commentId
     val loading = !belongsToArticle || state.isLoading
     val count = if (belongsToArticle && !loading && state.refreshError == null) state.totalCount.toLong() else article.stats?.reply
-    fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    val likeComment = rememberDynamicCommentLikeAction(viewModel::likeComment)
+    fun notify(message: String) = AppStatusPillBus.showOrToast(context, message)
     val menuCallbacks = viewModel.replyMenuCallbacks(::notify)
     return {
         item(key = "article-comments-header") {
             Column {
                 if (count == null) {
-                    AppText("评论", style = MaterialTheme.typography.titleMedium)
+                    AppText(stringResource(R.string.w15_comments), style = MaterialTheme.typography.titleMedium)
                 } else {
                     DynamicInlineCommentHeader(
                         totalCount = count.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
@@ -47,9 +51,9 @@ internal fun rememberArticleCommentContent(
                     )
                 }
                 Row {
-                    AppTextButton(onClick = viewModel::openCommentComposer) { AppText("发表评论", tapToCopyEnabled = false) }
+                    AppTextButton(onClick = viewModel::openCommentComposer) { AppText(stringResource(R.string.w15_art_post_comment), tapToCopyEnabled = false) }
                     AppTextButton(onClick = viewModel::refreshComments, enabled = !loading && !state.isRefreshing) {
-                        AppText(if (state.isRefreshing) "刷新中…" else "刷新评论", tapToCopyEnabled = false)
+                        AppText(stringResource(if (state.isRefreshing) R.string.w15_refreshing else R.string.w15_art_refresh_comments), tapToCopyEnabled = false)
                     }
                 }
             }
@@ -58,7 +62,7 @@ internal fun rememberArticleCommentContent(
             item(key = "article-comments-error") {
                 Column(Modifier.padding(vertical = 12.dp)) {
                     AppText(state.refreshError.orEmpty())
-                    AppTextButton(onClick = viewModel::refreshComments) { AppText("重试") }
+                    AppTextButton(onClick = viewModel::refreshComments) { AppText(stringResource(R.string.w15_retry)) }
                 }
             }
         }
@@ -69,7 +73,7 @@ internal fun rememberArticleCommentContent(
                 isLoadingMore = belongsToArticle && state.isLoadingMore,
                 onViewReplies = viewModel::openSubReply,
                 onReply = viewModel::startCommentReply,
-                onLike = { viewModel.likeComment(it.rpid) },
+                onLike = { likeComment(it.rpid) },
                 onHate = { viewModel.hateComment(it.rpid) { _, message -> notify(message) } },
                 dynamicAuthorMid = article.authorMid,
                 currentUserMid = TokenManager.midCache,
@@ -85,7 +89,7 @@ internal fun rememberArticleCommentContent(
         }
         if (belongsToArticle && state.hasMore && !state.isLoadingMore && !loading) {
             item(key = "article-comments-more") {
-                AppTextButton(onClick = viewModel::loadMoreComments, modifier = Modifier.fillMaxWidth()) { AppText("加载更多评论") }
+                AppTextButton(onClick = viewModel::loadMoreComments, modifier = Modifier.fillMaxWidth()) { AppText(stringResource(R.string.w15_art_load_more_comments)) }
             }
         }
     }
@@ -103,7 +107,8 @@ internal fun ArticleCommentOverlays(
     val commentUiState by viewModel.commentUiState.collectAsStateWithLifecycle()
     val subReplies by viewModel.subReplyState.collectAsStateWithLifecycle()
     val commentId = article.dynamicId.ifBlank { "article:${article.articleId}" }
-    fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    val likeComment = rememberDynamicCommentLikeAction(viewModel::likeComment)
+    fun notify(message: String) = AppStatusPillBus.showOrToast(context, message)
     val menuCallbacks = viewModel.replyMenuCallbacks(::notify)
     CommentFraudFeedbackHost(
         fraudEvents = viewModel.commentFraudEvent,
@@ -121,7 +126,7 @@ internal fun ArticleCommentOverlays(
             onUserClick = onUserClick,
             onUrlClick = onLinkClick,
             onReplyClick = viewModel::startCommentReply,
-            onCommentLike = { viewModel.likeComment(it) },
+            onCommentLike = likeComment,
             onCommentHate = { viewModel.hateComment(it) { _, message -> notify(message) } },
             currentMid = TokenManager.midCache ?: 0L,
             onDeleteComment = { viewModel.deleteDynamicComment(it) { _, message -> notify(message) } },

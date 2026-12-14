@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.theme.ThemeColors
-import com.android.purebilibili.core.theme.ThemeColorNames
+import com.android.purebilibili.core.theme.LocalizedThemeColorNames
 import com.android.purebilibili.core.theme.formatMd3CustomColorHex
 import com.android.purebilibili.core.theme.parseMd3CustomColorHex
 import com.android.purebilibili.core.ui.AppModalBottomSheet
@@ -42,8 +42,11 @@ import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import androidx.compose.ui.res.stringResource
 
-private const val LINE_ICON_COLOR_TITLE = "线性图标颜色"
+private val LINE_ICON_COLOR_TITLE: String get() = localizedString(R.string.w16b_line_icon_color, "线性图标颜色")
 
 @Composable
 internal fun LineIconColorPreference() {
@@ -58,9 +61,9 @@ internal fun LineIconColorPreference() {
         title = LINE_ICON_COLOR_TITLE,
         value = storedColor?.let { value ->
             ThemeColors.indexOfFirst { it.toArgb() == value }.takeIf { it >= 0 }
-                ?.let { ThemeColorNames[it] } ?: formatMd3CustomColorHex(Color(value))
-        } ?: "跟随主题",
-        subtitle = "设置单色线性图标的颜色",
+                ?.let { LocalizedThemeColorNames[it] } ?: formatMd3CustomColorHex(Color(value))
+        } ?: localizedString(R.string.w16b_follow_theme, "跟随主题"),
+        subtitle = stringResource(R.string.w16b_line_icon_color_sub),
         onClick = { showEditor = true },
     )
     if (showEditor) {
@@ -85,8 +88,10 @@ private fun LineIconColorEditor(
     onSave: (Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selection by rememberSaveable {
-        mutableStateOf(if (initialColor == null) "跟随主题" else "自定义")
+    val followThemeLabel = stringResource(R.string.w16b_follow_theme)
+    val customLabel = stringResource(R.string.w15_custom)
+    var useCustomColor by rememberSaveable {
+        mutableStateOf(initialColor != null)
     }
     val initialHsv = remember(initialColor) {
         FloatArray(3).also {
@@ -100,8 +105,8 @@ private fun LineIconColorEditor(
         mutableStateOf(formatMd3CustomColorHex(Color(initialColor ?: ThemeColors.first().toArgb())))
     }
     val color = Color.hsv(hue, saturation, brightness)
-    val valid = selection != "自定义" || isValidMd3CustomColorHex(hex)
-    val previewTint = if (selection == "跟随主题") MaterialTheme.colorScheme.onSurfaceVariant else color
+    val valid = !useCustomColor || isValidMd3CustomColorHex(hex)
+    val previewTint = if (!useCustomColor) MaterialTheme.colorScheme.onSurfaceVariant else color
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -138,16 +143,19 @@ private fun LineIconColorEditor(
                     }
                 }
                 SettingsSingleChoicePreference(
-                    title = "颜色选择",
+                    title = stringResource(R.string.w16b_color_selection),
                     icon = rememberSettingsSemanticIcon(SettingsIconRole.LINE_ICON_COLOR),
-                    options = listOf("跟随主题", "自定义").map { AppSegmentOption(it, it) },
-                    selectedValue = selection,
-                    onSelectionChange = { value ->
-                        selection = value
+                    options = listOf(
+                        AppSegmentOption(false, followThemeLabel),
+                        AppSegmentOption(true, customLabel),
+                    ),
+                    selectedValue = useCustomColor,
+                    onSelectionChange = { custom ->
+                        useCustomColor = custom
                         hex = formatMd3CustomColorHex(color)
                     },
                 )
-                if (selection == "自定义") {
+                if (useCustomColor) {
                     ThemeColorSelectionControls(
                         hue = hue,
                         saturation = saturation,
@@ -160,10 +168,11 @@ private fun LineIconColorEditor(
                             hex = formatMd3CustomColorHex(Color.hsv(h, s, v))
                         },
                         onHexChange = { input ->
-                            hex = input
-                            if (isValidMd3CustomColorHex(input)) {
+                            val normalized = input.trim().uppercase().take(7)
+                            hex = normalized
+                            if (isValidMd3CustomColorHex(normalized)) {
                                 val hsv = FloatArray(3)
-                                android.graphics.Color.colorToHSV(parseMd3CustomColorHex(input).toArgb(), hsv)
+                                android.graphics.Color.colorToHSV(parseMd3CustomColorHex(normalized).toArgb(), hsv)
                                 // 灰色不覆盖色相，黑色不覆盖饱和度，保留后续拖动选色的位置。
                                 if (hsv[1] > 0f) hue = hsv[0]
                                 if (hsv[2] > 0f) saturation = hsv[1]
@@ -174,7 +183,7 @@ private fun LineIconColorEditor(
                     )
                 }
 
-                AppText("预览后保存；仅应用于单色线性功能图标，其他图标样式保留原有配色。",
+                AppText(stringResource(R.string.w16b_line_icon_dlg_hint),
                     style = MaterialTheme.typography.bodySmall)
             }
             Row(
@@ -182,13 +191,13 @@ private fun LineIconColorEditor(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 AppTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    AppText("取消", tapToCopyEnabled = false)
+                    AppText(localizedString(R.string.w11_cancel, "取消"), tapToCopyEnabled = false)
                 }
                 AppButton(
-                    onClick = { onSave(if (selection == "跟随主题") null else color.toArgb()) },
+                    onClick = { onSave(if (!useCustomColor) null else color.toArgb()) },
                     enabled = valid,
                     modifier = Modifier.weight(1f),
-                ) { AppText("保存", tapToCopyEnabled = false) }
+                ) { AppText(stringResource(R.string.w11_save), tapToCopyEnabled = false) }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.space
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.components.AppSurface
@@ -25,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +58,9 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.SpaceGuardMemberItem
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 /** UP主充电排行页（对齐 PiliPlus member_upower_rank）。 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -83,12 +86,12 @@ fun SpaceUpowerRankScreen(
     AppScaffold(
         topBar = {
             AppTopBar(
-                title = "${state.upName}的充电排行榜",
+                title = stringResource(R.string.w14_spc_charge_rank_fmt, state.upName),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
                         AppIcon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "返回"
+                            contentDescription = stringResource(R.string.w14_back)
                         )
                     }
                 },
@@ -109,7 +112,7 @@ fun SpaceUpowerRankScreen(
                 // AppNativeTabRow 的 selectedValue 非空，用 -1 表示「全部」
                 val selectedValue = state.selectedPrivilegeType ?: -1
                 val options = buildList {
-                    add(AppSegmentOption(-1, "全部"))
+                    add(AppSegmentOption(-1, stringResource(R.string.w14_all)))
                     state.levelTabs.forEach { tab ->
                         add(AppSegmentOption(tab.privilegeType, "${tab.name}(${tab.memberTotal})"))
                     }
@@ -139,7 +142,7 @@ fun SpaceUpowerRankScreen(
                     )
                 }
                 state.items.isEmpty() -> {
-                    SpaceSupporterEmptyState(text = "还没有人为TA充电")
+                    SpaceSupporterEmptyState(text = stringResource(R.string.w14_spc_charge_empty))
                 }
                 else -> {
                     LazyColumn(
@@ -209,7 +212,7 @@ private fun SpaceUpowerRankRow(
         // elec 回退数据没有充电天数，隐藏天数标签
         if (days > 0) {
             AppText(
-                text = "${days}天",
+                text = stringResource(R.string.w14_days_fmt, days),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
             )
@@ -255,12 +258,12 @@ fun SpaceMemberGuardScreen(
     AppScaffold(
         topBar = {
             AppTopBar(
-                title = "${state.upName}的舰队",
+                title = stringResource(R.string.w14_spc_guard_title_fmt, state.upName),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
                         AppIcon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "返回"
+                            contentDescription = stringResource(R.string.w14_back)
                         )
                     }
                 },
@@ -288,7 +291,7 @@ fun SpaceMemberGuardScreen(
             }
             state.items.isEmpty() && state.tops.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                    SpaceSupporterEmptyState(text = "TA的舰队还没有成员")
+                    SpaceSupporterEmptyState(text = stringResource(R.string.w14_spc_guard_empty))
                 }
             }
             else -> {
@@ -298,13 +301,14 @@ fun SpaceMemberGuardScreen(
                     contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp),
                 ) {
                     if (state.tops.isNotEmpty()) {
-                        item(key = "guard_podium") {
+                        item(key = "guard_podium", contentType = "guard_podium") {
                             SpaceGuardPodium(tops = state.tops, onUserClick = onUserClick)
                         }
                     }
                     items(
                         count = state.items.size,
                         key = { index -> "guard_${state.items[index].uid}_$index" },
+                        contentType = { "guard_member" },
                     ) { index ->
                         val item = state.items[index]
                         SpaceGuardMemberRow(
@@ -423,11 +427,15 @@ private fun SpaceGuardMemberRow(
 @Composable
 private fun SpaceSupporterAvatar(url: String, size: androidx.compose.ui.unit.Dp) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    AsyncImage(
-        model = ImageRequest.Builder(context)
+    val request = remember(context, url) {
+        ImageRequest.Builder(context)
             .data(FormatUtils.buildSizedImageUrl(url, width = 120, height = 120))
+            .size(120, 120)
             .crossfade(true)
-            .build(),
+            .build()
+    }
+    PageAwareAsyncImage(
+        model = request,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier
@@ -456,7 +464,7 @@ private fun SpaceSupporterErrorState(
             color = AppContentColors.secondaryText(),
         )
         AppTextButton(onClick = onRetry) {
-            AppText("重试")
+            AppText(stringResource(R.string.w14_retry))
         }
     }
 }
@@ -476,8 +484,8 @@ private fun SpaceSupporterEmptyState(text: String) {
 }
 
 private fun resolveSpaceGuardLevelLabel(level: Int): String = when (level) {
-    1 -> "总督"
-    2 -> "提督"
-    3 -> "舰长"
-    else -> "舰长"
+    1 -> localizedString(R.string.w14_guard_governor, "总督")
+    2 -> localizedString(R.string.w14_guard_admiral, "提督")
+    3 -> localizedString(R.string.w14_guard_captain, "舰长")
+    else -> localizedString(R.string.w14_guard_captain, "舰长")
 }

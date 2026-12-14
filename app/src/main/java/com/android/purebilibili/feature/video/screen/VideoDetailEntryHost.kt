@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import android.content.Context
 import androidx.compose.foundation.Image
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
@@ -25,20 +27,58 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
-import coil3.compose.AsyncImage
+import coil3.BitmapImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.android.purebilibili.core.lifecycle.PendingResource
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.TabletCommentPanelWidthPreset
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalHideGlobalStatusBar
+import com.android.purebilibili.core.ui.components.suppressGlobalImagePlaceholder
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo
 import com.android.purebilibili.core.util.LocalWindowSizeClass
+import com.android.purebilibili.feature.video.VideoDetailEntryCover
 import com.android.purebilibili.feature.video.state.prepareVideoDetailPlayer
 import com.android.purebilibili.feature.video.ui.overlay.rememberVideoDetailOpeningCoverImage
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import com.android.purebilibili.core.cooldown.PlaybackCooldownManager
+import com.android.purebilibili.core.cooldown.CooldownStatus
+import com.android.purebilibili.data.repository.SharedContentRepository
 import kotlinx.coroutines.flow.first
+
+/** 与播放器构造并行，只使用账号隔离的详情缓存。正式播放仍独立确认分 P 和权限。 */
+internal fun startVideoEntryMetadata(scope: CoroutineScope, bvid: String, cid: Long): Job? {
+    if (!bvid.startsWith("BV")) return null
+    val account = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+    return scope.launch(Dispatchers.IO) {
+        if (account == com.android.purebilibili.core.store.TokenManager.accountIdentity.value &&
+            PlaybackCooldownManager.getCooldownStatus(bvid) is CooldownStatus.Ready
+        ) {
+            SharedContentRepository.detail(bvid, requestedCid = cid)
+        }
+    }
+}
+
+internal class PreparedVideoEntry(
+    val player: PendingResource<ExoPlayer>,
+    private val metadata: Job?,
+) {
+    fun dispose() {
+        metadata?.cancel()
+        player.dispose()
+    }
+}
 
 /** 详情接管前由入场协程持有新实例；返回或切走当前路由时释放尚未交接的实例。 */
 @Composable
@@ -57,6 +97,7 @@ internal fun rememberVideoDetailEntryPlayer(
     LaunchedEffect(entryPlayer, reuseAtEntry) {
         if (reuseAtEntry || entryPlayer.value != null) return@LaunchedEffect
         snapshotFlow { prepareAllowed.value }.first { it }
+        startVideoEntryMetadata(this, bvid, cid)
         val pending = prepareVideoDetailPlayer(context)
         try {
             // 构造期间页面可能已被覆盖，等会话重新可用再创建完整详情。
@@ -81,16 +122,23 @@ internal fun rememberVideoDetailHorizontalAdaptation(context: Context): State<Bo
     )
 }
 
+@Composable
+internal fun rememberTabletCommentPanelWidthPreset(context: Context): State<TabletCommentPanelWidthPreset> =
+    remember(context) {
+        SettingsManager.getTabletCommentPanelWidthPreset(context)
+    }.collectAsStateWithLifecycle(initialValue = TabletCommentPanelWidthPreset.STANDARD)
+
 /** 播放器准备期间只绘制来源封面，玻璃与原生详情共用入场占位。 */
 @Composable
 internal fun VideoDetailOpeningPreview(
-    bvid: String,
+    entryCover: VideoDetailEntryCover,
     coverUrl: String,
     isVertical: Boolean,
     fullscreen: Boolean,
     horizontalAdaptationEnabled: Boolean,
+    directPortraitEntry: Boolean,
 ) {
-    val openingCover = rememberVideoDetailOpeningCoverImage(bvid)
+    val openingCover = rememberVideoDetailOpeningCoverImage(entryCover.bvid)
     val display = LocalAppWindowAdaptiveInfo.current.displayContext
     BoxWithConstraints(Modifier.fillMaxSize().background(AppSurfaceTokens.background())) {
         val width = maxWidth
@@ -102,36 +150,73 @@ internal fun VideoDetailOpeningPreview(
             isFoldableCoverWindow = display.isFoldableCoverWindow,
         )
         val metrics = if (useLargeLayout) {
-            resolveLargeScreenVideoMetrics(width.value, height.value, isVertical, enableVerticalExpand = true)
+            resolveLargeScreenVideoMetrics(
+                windowWidthDp = width.value,
+                windowHeightDp = height.value,
+                isVerticalVideo = isVertical,
+                enableVerticalExpand = true,
+                commentWidthPreset = rememberTabletCommentPanelWidthPreset(LocalContext.current).value,
+            )
         } else null
-        val insets = if (fullscreen || metrics != null) 0.dp else maxOf(
+        val insets = if (fullscreen || metrics != null || LocalHideGlobalStatusBar.current) 0.dp else maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
             WindowInsets.displayCutout.asPaddingValues().calculateTopPadding(),
         )
         val coverWidth = metrics?.playerWidthDp?.dp ?: width
+        val usePortraitInline = shouldUseOfficialInlinePortraitDetailExperience(
+            useTabletLayout = useLargeLayout,
+            isVerticalVideo = isVertical,
+            portraitExperienceEnabled = shouldEnablePortraitExperience(),
+            directPortraitEntry = directPortraitEntry,
+        )
         val coverHeight = when {
             fullscreen -> height
             metrics != null -> metrics.playerHeightDp.dp
+            usePortraitInline -> resolvePortraitInlinePlayerLayoutSpec(
+                screenWidthDp = width.value,
+                screenHeightDp = height.value,
+                isCollapsed = false,
+                isFoldableCoverWindow = display.isFoldableCoverWindow,
+            ).heightDp.dp
             else -> resolvePhoneInlineVideoViewportHeightDp(
                 width.value, height.value, display.isFoldableCoverWindow,
             ).dp
         }
-        val alignment = if (metrics?.mode == LargeScreenVideoLayoutMode.VerticalThreePane) {
-            Alignment.TopCenter
-        } else Alignment.TopStart
+        val start = if (metrics?.mode == LargeScreenVideoLayoutMode.VerticalThreePane) {
+            width - coverWidth - metrics.sidePaneWidthDp.dp
+        } else 0.dp
         Box(
-            Modifier.align(alignment).width(coverWidth).background(Color.Black).padding(top = insets)
-                .height(coverHeight),
+            Modifier
+                .align(Alignment.TopStart)
+                .offset(x = start)
+                .width(coverWidth)
+                .background(Color.Black)
+                .padding(top = insets)
+                .height(coverHeight)
+                .onPlaced {
+                    entryCover.defaultInlinePreviewPlaced = !fullscreen && metrics == null && !usePortraitInline
+                },
         ) {
             if (openingCover != null) {
                 Image(openingCover.painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else if (coverUrl.isNotBlank()) {
-                AsyncImage(
+                val context = LocalContext.current
+                val request = remember(context, coverUrl) {
+                    ImageRequest.Builder(context)
+                        .data(FormatUtils.fixImageUrl(coverUrl))
+                        .suppressGlobalImagePlaceholder()
+                        .crossfade(false)
+                        .build()
+                }
+                PageAwareAsyncImage(
                     colorFilter = rememberContentImageDimFilter(),
-                    model = FormatUtils.fixImageUrl(coverUrl),
+                    model = request,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
+                    onSuccess = { success ->
+                        (success.result.image as? BitmapImage)?.let(entryCover::retainPreview)
+                    },
                 )
             }
         }

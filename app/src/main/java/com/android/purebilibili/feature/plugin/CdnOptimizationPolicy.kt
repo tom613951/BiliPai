@@ -1,7 +1,11 @@
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.network.cdn.CdnUrlClassifier
+import com.android.purebilibili.data.model.response.biliMediaResourcePath
+import com.android.purebilibili.data.model.response.isAkamaiCdnHost
 import com.android.purebilibili.core.player.dash.AdaptiveDashPlaybackSource
 import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate
+import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource
 
 import java.net.URI
 import java.security.MessageDigest
@@ -67,22 +71,21 @@ internal fun sortAuthorizedCdnCandidates(
     )
 }
 
+internal fun isRiskyPlaybackCdnCandidate(candidate: PlaybackCdnCandidate): Boolean =
+    isRiskyCdnUrl(candidate.videoUrl) || candidate.audioUrl?.let(::isRiskyCdnUrl) == true
+
 internal fun sortSafeSignedPlaybackCandidates(
     candidates: List<PlaybackCdnCandidate>,
     healthByHost: Map<String, CdnCandidateHealth>,
-    pinnedHost: String? = null
-): List<PlaybackCdnCandidate> {
-    val normalizedPin = pinnedHost?.lowercase()?.takeIf { it.isNotBlank() }
-    return candidates.sortedWith(
-        compareByDescending<PlaybackCdnCandidate> {
-            hostFromCdnUrl(it.videoUrl).equals(normalizedPin, ignoreCase = true)
-        }.thenBy {
-            isRiskyCdnUrl(it.videoUrl) || it.audioUrl?.let(::isRiskyCdnUrl) == true
-        }.thenByDescending {
-            scoreCdnCandidate(healthByHost[hostFromCdnUrl(it.videoUrl)])
+    measuredHost: String? = null,
+): List<PlaybackCdnCandidate> = candidates.sortedWith(
+    compareBy(::isRiskyPlaybackCdnCandidate)
+        .thenByDescending { scoreCdnCandidate(healthByHost[hostFromCdnUrl(it.videoUrl)]) }
+        .thenByDescending {
+            it.source == PlaybackCdnCandidateSource.ORIGINAL &&
+                !isRiskyPlaybackCdnCandidate(it) && hostFromCdnUrl(it.videoUrl).equals(measuredHost, ignoreCase = true)
         }
-    )
-}
+)
 
 internal fun buildPlaybackCdnCacheKeys(
     candidates: List<PlaybackCdnCandidate>,
@@ -131,36 +134,46 @@ internal fun rebindAdaptiveDashSourceForCdnSelection(
         .replace("<", "&lt;")
         .replace(">", "&gt;")
 
+    fun baseUrlTagRegex(url: String): Regex =
+        Regex("""(<BaseURL(?:\s+[^>]*)?>)${Regex.escape(escapeXml(url))}(</BaseURL>)""")
+
+    /** 替换 MPD 中指定 BaseURL，去重同一 Representation 内重复地址并重排主备优先级。 */
+    fun replaceBaseUrlTag(mpd: String, oldUrl: String, newUrl: String): String {
+        val escapedNewUrl = escapeXml(newUrl)
+        val replaced = baseUrlTagRegex(oldUrl).replace(mpd) { match ->
+            "${match.groupValues[1]}$escapedNewUrl${match.groupValues[2]}"
+        }
+        return deduplicateRepresentationBaseUrls(replaced)
+    }
+
     var manifest = source.manifest
-    val originalVideoTag = "<BaseURL>${escapeXml(originalVideoUrl)}</BaseURL>"
-    val selectedVideoTag = "<BaseURL>${escapeXml(selectedVideoUrl)}</BaseURL>"
     if (originalVideoUrl.isNotBlank() && selectedVideoUrl != originalVideoUrl) {
-        if (!manifest.contains(originalVideoTag)) return null
-        manifest = manifest.replace(originalVideoTag, selectedVideoTag)
+        if (!baseUrlTagRegex(originalVideoUrl).containsMatchIn(manifest)) return null
+        manifest = replaceBaseUrlTag(manifest, originalVideoUrl, selectedVideoUrl)
     }
 
     val targetVideoHost = hostFromCdnUrl(selectedVideoUrl).takeIf {
-        it.isNotBlank() &&
-            isHostPortableCdnUrl(selectedVideoUrl) &&
-            isHostPortableCdnUrl(originalVideoUrl) &&
-            !it.equals(hostFromCdnUrl(originalVideoUrl), ignoreCase = true)
+        it.isNotBlank() && it != hostFromCdnUrl(originalVideoUrl)
     }
+    val canRewriteVideoHost = isHostPortableCdnUrl(selectedVideoUrl) && isHostPortableCdnUrl(originalVideoUrl)
 
     val updatedVideoTracks = source.videoTracks.map { track ->
         val validUrl = track.getValidUrl()
         val rewrittenUrl = when {
             validUrl == originalVideoUrl -> selectedVideoUrl
-            targetVideoHost != null && isHostPortableCdnUrl(validUrl) ->
-                rewriteBilivideoHost(validUrl, targetVideoHost) ?: validUrl
+            targetVideoHost != null -> resolveSiblingCdnUrl(
+                validUrl, track.baseUrl, track.backupUrl.orEmpty(), targetVideoHost, canRewriteVideoHost,
+            )
             else -> validUrl
         }
         if (rewrittenUrl != validUrl && validUrl.isNotBlank()) {
-            val oldTag = "<BaseURL>${escapeXml(validUrl)}</BaseURL>"
-            val newTag = "<BaseURL>${escapeXml(rewrittenUrl)}</BaseURL>"
-            if (manifest.contains(oldTag)) {
-                manifest = manifest.replace(oldTag, newTag)
+            if (baseUrlTagRegex(validUrl).containsMatchIn(manifest)) {
+                manifest = replaceBaseUrlTag(manifest, validUrl, rewrittenUrl)
             }
-            track.copy(baseUrl = rewrittenUrl)
+            val cleanedBackups = track.backupUrl.orEmpty().filterNot { backup ->
+                backup == rewrittenUrl || hostFromCdnUrl(backup) == hostFromCdnUrl(rewrittenUrl)
+            }
+            track.copy(baseUrl = rewrittenUrl, backupUrl = cleanedBackups)
         } else {
             track
         }
@@ -170,38 +183,37 @@ internal fun rebindAdaptiveDashSourceForCdnSelection(
         !selectedAudioUrl.isNullOrBlank() &&
         selectedAudioUrl != originalAudioUrl
     if (audioChanged) {
-        val originalAudioTag = "<BaseURL>${escapeXml(originalAudioUrl!!)}</BaseURL>"
-        val selectedAudioTag = "<BaseURL>${escapeXml(selectedAudioUrl!!)}</BaseURL>"
-        if (!manifest.contains(originalAudioTag)) return null
-        manifest = manifest.replace(originalAudioTag, selectedAudioTag)
+        if (!baseUrlTagRegex(originalAudioUrl!!).containsMatchIn(manifest)) return null
+        manifest = replaceBaseUrlTag(manifest, originalAudioUrl!!, selectedAudioUrl!!)
     }
 
     val targetAudioHost = if (audioChanged) {
         hostFromCdnUrl(selectedAudioUrl!!).takeIf {
-            it.isNotBlank() &&
-                isHostPortableCdnUrl(selectedAudioUrl) &&
-                isHostPortableCdnUrl(originalAudioUrl!!) &&
-                !it.equals(hostFromCdnUrl(originalAudioUrl), ignoreCase = true)
+            it.isNotBlank() && it != hostFromCdnUrl(originalAudioUrl!!)
         }
     } else {
         null
     }
+    val canRewriteAudioHost = audioChanged &&
+        isHostPortableCdnUrl(selectedAudioUrl!!) && isHostPortableCdnUrl(originalAudioUrl!!)
 
     val updatedAudioTracks = source.audioTracks.map { track ->
         val validUrl = track.getValidUrl()
         val rewrittenUrl = when {
             audioChanged && validUrl == originalAudioUrl -> selectedAudioUrl!!
-            targetAudioHost != null && isHostPortableCdnUrl(validUrl) ->
-                rewriteBilivideoHost(validUrl, targetAudioHost) ?: validUrl
+            targetAudioHost != null -> resolveSiblingCdnUrl(
+                validUrl, track.baseUrl, track.backupUrl.orEmpty(), targetAudioHost, canRewriteAudioHost,
+            )
             else -> validUrl
         }
         if (rewrittenUrl != validUrl && validUrl.isNotBlank()) {
-            val oldTag = "<BaseURL>${escapeXml(validUrl)}</BaseURL>"
-            val newTag = "<BaseURL>${escapeXml(rewrittenUrl)}</BaseURL>"
-            if (manifest.contains(oldTag)) {
-                manifest = manifest.replace(oldTag, newTag)
+            if (baseUrlTagRegex(validUrl).containsMatchIn(manifest)) {
+                manifest = replaceBaseUrlTag(manifest, validUrl, rewrittenUrl)
             }
-            track.copy(baseUrl = rewrittenUrl)
+            val cleanedBackups = track.backupUrl.orEmpty().filterNot { backup ->
+                backup == rewrittenUrl || hostFromCdnUrl(backup) == hostFromCdnUrl(rewrittenUrl)
+            }
+            track.copy(baseUrl = rewrittenUrl, backupUrl = cleanedBackups)
         } else {
             track
         }
@@ -214,37 +226,78 @@ internal fun rebindAdaptiveDashSourceForCdnSelection(
     )
 }
 
-/** 常规镜像也可能通过 os=mcdn 标记资源来源，只看域名会漏判。 */
-internal fun isRiskyCdnUrl(url: String): Boolean {
-    val uri = runCatching { URI(url) }.getOrNull() ?: return true
-    return isRiskyCdnHost(uri.host.orEmpty()) ||
-        uri.rawQuery.orEmpty().split('&').any { it == "os=mcdn" } ||
-        (uri.port != -1 && uri.port != 80 && uri.port != 443)
+private val representationBlockRegex = Regex("<Representation\\b[\\s\\S]*?</Representation>")
+private val baseUrlLineRegex = Regex("""^(\s*)<BaseURL(?:\s+([^>]*))?>(.*)</BaseURL>\s*$""")
+private val dvbPriorityAttrRegex = Regex("""\bdvb:priority="[^"]*"""")
+
+private fun deduplicateRepresentationBaseUrls(manifest: String): String =
+    representationBlockRegex.replace(manifest) { match ->
+        val lines = match.value.lines()
+        val seenUrls = LinkedHashSet<String>()
+        val keptLines = ArrayList<String>(lines.size)
+        val baseUrlIndices = ArrayList<Int>()
+        for (line in lines) {
+            val baseUrlMatch = baseUrlLineRegex.matchEntire(line)
+            if (baseUrlMatch != null) {
+                val url = baseUrlMatch.groupValues[3]
+                if (seenUrls.add(url)) {
+                    baseUrlIndices += keptLines.size
+                    keptLines += line
+                }
+            } else {
+                keptLines += line
+            }
+        }
+        baseUrlIndices.forEachIndexed { priorityIndex, lineIndex ->
+            val baseUrlMatch = baseUrlLineRegex.matchEntire(keptLines[lineIndex]) ?: return@forEachIndexed
+            val indent = baseUrlMatch.groupValues[1]
+            val rawAttrs = baseUrlMatch.groupValues[2]
+            val url = baseUrlMatch.groupValues[3]
+            val otherAttrs = dvbPriorityAttrRegex.replace(rawAttrs, "").trim().replace(Regex("\\s+"), " ")
+            val attrs = buildString {
+                if (baseUrlIndices.size > 1) {
+                    append("""dvb:priority="${priorityIndex + 1}"""")
+                }
+                if (otherAttrs.isNotEmpty()) {
+                    if (isNotEmpty()) append(' ')
+                    append(otherAttrs)
+                }
+            }
+            keptLines[lineIndex] = if (attrs.isEmpty()) {
+                "$indent<BaseURL>$url</BaseURL>"
+            } else {
+                "$indent<BaseURL $attrs>$url</BaseURL>"
+            }
+        }
+        keptLines.joinToString("\n")
+    }
+
+private fun resolveSiblingCdnUrl(
+    currentUrl: String,
+    baseUrl: String,
+    backups: List<String>,
+    host: String,
+    canRewriteHost: Boolean,
+): String {
+    if (hostFromCdnUrl(currentUrl) == host) return currentUrl
+    val nativeUrl = (sequenceOf(baseUrl) + backups.asSequence()).firstOrNull {
+        hostFromCdnUrl(it) == host && !isRiskyCdnUrl(it)
+    }
+    if (nativeUrl != null) return nativeUrl
+    return if (canRewriteHost && isHostPortableCdnUrl(currentUrl)) {
+        rewriteBilivideoHost(currentUrl, host) ?: currentUrl
+    } else {
+        currentUrl
+    }
 }
 
-/** /upgcxcode 可跨 host 复用签名；/v1/resource 是 PCDN/BCache 专用路径。 */
-internal fun isHostPortableCdnUrl(url: String): Boolean {
-    val path = runCatching { URI(url).rawPath.orEmpty() }.getOrDefault("")
-    return path.startsWith("/upgcxcode/") && !path.startsWith("/v1/resource/")
-}
+/** 统一委托 `:network-core` 的 [CdnUrlClassifier]，避免与 core-data 各自维护两套黑名单。 */
+internal fun isRiskyCdnUrl(url: String): Boolean = CdnUrlClassifier.isRiskyUrl(url)
 
-internal fun isRiskyCdnHost(host: String): Boolean {
-    val normalized = host.lowercase()
-    return normalized.contains("mcdn") ||
-        normalized.contains("pcdn") ||
-        normalized.contains("gotcha") ||
-        // 与 core-data 的 isPcdnUrl 保持一致，避免回退时把 PCDN 地址捡回来
-        riskyCdnHostSuffixes.any { normalized.contains(it) } ||
-        normalized.matches(Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$"))
-}
+/** 支持换域名的普通 /upgcxcode 地址。 */
+internal fun isHostPortableCdnUrl(url: String): Boolean = CdnUrlClassifier.isHostPortableUrl(url)
 
-/** 已知的第三方 PCDN 域名后缀，与 core-data/VideoResponse.pcdnHostSuffixes 同口径。 */
-private val riskyCdnHostSuffixes = listOf(
-    "szbdyd.com",
-    "mountaintoys.cn",
-    "qrstuvwxyzab.com",
-    "zhenidc.cn",
-)
+internal fun isRiskyCdnHost(host: String): Boolean = CdnUrlClassifier.isRiskyHost(host)
 
 internal fun resolveCdnPrefetchSegmentCount(bufferedDurationMs: Long): Int {
     return when {
@@ -260,7 +313,7 @@ internal fun resolveCdnPrefetchSegmentCount(bufferedDurationMs: Long): Int {
  * is intentionally part of the key so video and audio paths can never share cache spans.
  */
 internal fun buildCdnTrackCacheKey(trackId: String, url: String): String {
-    val path = runCatching { URI(url).rawPath.orEmpty() }.getOrDefault("")
+    val path = biliMediaResourcePath(url) ?: url
     val digest = MessageDigest.getInstance("SHA-256")
         .digest((trackId + '\u0000' + path).toByteArray())
         .take(12)

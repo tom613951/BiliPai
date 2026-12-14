@@ -1,9 +1,9 @@
 package com.android.purebilibili.feature.settings
 
-import android.os.Build
-import android.widget.Toast
 import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
+import com.android.purebilibili.core.store.PlaybackCompletionBehavior
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +63,8 @@ import com.android.purebilibili.core.ui.rememberAppHapticFeedback
 import com.android.purebilibili.feature.audio.player.SLEEP_TIMER_FADE_DURATION_DEFAULT_SEC
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.launch
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 private fun AppearanceSceneRecipe.semanticIcon(): ImageVector = when (this) {
     AppearanceSceneRecipe.NATIVE_MD3 -> Icons.Outlined.Palette
@@ -80,6 +84,7 @@ private fun PlaybackSceneRecipe.semanticIcon(): ImageVector = when (this) {
  */
 @Composable
 internal fun AppearanceSceneRecipesSection(
+    viewModel: SettingsViewModel,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -97,9 +102,11 @@ internal fun AppearanceSceneRecipesSection(
         .collectAsStateWithLifecycle(initialValue = AppThemeMode.FOLLOW_SYSTEM)
     val darkThemeStyle by remember(context) { SettingsManager.getDarkThemeStyle(context) }
         .collectAsStateWithLifecycle(initialValue = DarkThemeStyle.DEFAULT)
-    val dynamicColorEnabled by remember(context) { SettingsManager.getDynamicColor(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val customizedItems = remember(uiStyle, themeMode, darkThemeStyle, themeConfig.liquidGlassEnabled, dynamicColorEnabled, themeConfig.focusViewingHideStatsEnabled) {
+    val colorSource by remember(context) { SettingsManager.getMd3ColorSource(context) }
+        .collectAsStateWithLifecycle(initialValue = Md3ColorSource.FOLLOW_WALLPAPER)
+    val schedule by remember(context) { SettingsManager.getDarkThemeSchedule(context) }
+        .collectAsStateWithLifecycle(initialValue = DarkThemeSchedule())
+    val customizedItems = remember(schedule.enabled, uiStyle, themeMode, darkThemeStyle, themeConfig.liquidGlassEnabled, colorSource, themeConfig.focusViewingHideStatsEnabled) {
         collectCustomizedAppearanceSettings(
             uiStyleLabel = if (uiStyle == AppUiStyle.MIUIX) "Miuix" else "Material 3",
             isDefaultUiStyle = uiStyle == AppUiStyle.MATERIAL3,
@@ -107,21 +114,23 @@ internal fun AppearanceSceneRecipesSection(
             isFollowSystemTheme = themeMode == AppThemeMode.FOLLOW_SYSTEM,
             amoledDarkEnabled = darkThemeStyle == DarkThemeStyle.AMOLED,
             liquidGlassEnabled = themeConfig.liquidGlassEnabled,
-            dynamicColorEnabled = dynamicColorEnabled,
+            colorSource = colorSource,
             focusViewingHideStatsEnabled = themeConfig.focusViewingHideStatsEnabled,
+            scheduleEnabled = schedule.enabled,
         )
     }
     var showCustomizedDialog by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         RecipeSectionHeader(
-            title = "快速风格配方",
+            title = stringResource(R.string.w16b_recipe_app_title),
             customizedCount = customizedItems.size,
             onShowCustomized = { showCustomizedDialog = true },
             onHide = {
                 scope.launch {
                     SettingsManager.setSettingsRecipeGuidesEnabled(context, false)
-                    Toast.makeText(context, "已隐藏配方引导，可在使用技巧中重新开启", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, localizedString(R.string.w16b_recipe_hidden_msg, "已隐藏配方引导，可在使用技巧中重新开启"))
                 }
             },
         )
@@ -139,23 +148,21 @@ internal fun AppearanceSceneRecipesSection(
                     subtitle = recipe.subtitle,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch {
+                        viewModel.applySceneRecipe { context ->
                             when (recipe) {
                                 AppearanceSceneRecipe.NATIVE_MD3 -> {
-                                    SettingsManager.setUiStyle(context, AppUiStyle.MATERIAL3)
-                                    SettingsManager.setAndroidNativeLiquidGlassEnabled(context, false)
+                                    SettingsManager.setThemePresentation(context, AppUiStyle.MATERIAL3, false)
                                     SettingsManager.setDynamicColor(context, true)
                                 }
                                 AppearanceSceneRecipe.FLUID_MIUIX -> {
-                                    SettingsManager.setUiStyle(context, AppUiStyle.MIUIX)
-                                    SettingsManager.setAndroidNativeLiquidGlassEnabled(context, false)
+                                    SettingsManager.setThemePresentation(context, AppUiStyle.MIUIX, false)
                                 }
                                 AppearanceSceneRecipe.LIQUID_GLASS -> {
                                     SettingsManager.setAndroidNativeLiquidGlassEnabled(context, true)
                                     SettingsManager.setDynamicColor(context, true)
                                 }
                                 AppearanceSceneRecipe.MIDNIGHT_AMOLED -> {
-                                    SettingsManager.setThemeMode(context, AppThemeMode.DARK)
+                                    SettingsManager.setThemeMode(context, AppThemeMode.DARK, disableSchedule = true)
                                     SettingsManager.setDarkThemeStyle(context, DarkThemeStyle.AMOLED)
                                 }
                             }
@@ -163,36 +170,48 @@ internal fun AppearanceSceneRecipesSection(
                                 category = "appearance",
                                 recipeId = recipe.name.lowercase(),
                             )
-                            Toast.makeText(context, recipe.summaryToast, Toast.LENGTH_SHORT).show()
+                            AppStatusPillBus.showOrToast(context, recipe.summaryToast)
                         }
                     },
                 )
             }
             SceneRecipeCard(
                 icon = Icons.Outlined.Restore,
-                title = "恢复默认风格",
-                subtitle = "Material 3 · 跟随系统",
+                title = stringResource(R.string.w16b_recipe_reset_app),
+                subtitle = stringResource(R.string.w16b_recipe_m3_sys),
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch {
-                        SettingsManager.setUiStyle(context, AppUiStyle.MATERIAL3)
-                        SettingsManager.setThemeMode(context, AppThemeMode.FOLLOW_SYSTEM)
-                        SettingsManager.setDarkThemeStyle(context, DarkThemeStyle.DEFAULT)
-                        SettingsManager.setAndroidNativeLiquidGlassEnabled(
-                            context,
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-                        )
-                        SettingsManager.setDynamicColor(context, true)
-                        Toast.makeText(context, "已恢复默认外观风格", Toast.LENGTH_SHORT).show()
-                    }
+                    confirmReset = true
                 },
             )
         }
     }
 
+    if (confirmReset) {
+        CustomizedSettingsSummaryDialog(
+            title = stringResource(R.string.w16b_recipe_reset_app),
+            items = customizedItems,
+            onDismiss = { confirmReset = false },
+            onReset = {
+                viewModel.applySceneRecipe { context ->
+                    SettingsManager.setThemePresentation(
+                        context,
+                        AppUiStyle.MATERIAL3,
+                        liquidGlassEnabled = false,
+                    )
+                    SettingsManager.setThemeMode(context, AppThemeMode.FOLLOW_SYSTEM, disableSchedule = true)
+                    SettingsManager.setDarkThemeStyle(context, DarkThemeStyle.DEFAULT)
+                    SettingsManager.setDynamicColor(context, true)
+                    SettingsManager.setFocusViewingHideStatsEnabled(context, false)
+                    AppStatusPillBus.showOrToast(context, localizedString(R.string.w16b_recipe_reset_app_msg, "已恢复默认外观风格"))
+                }
+            },
+        )
+    }
+
     if (showCustomizedDialog) {
         CustomizedSettingsSummaryDialog(
-            title = "已自定义的外观项",
+            title = stringResource(R.string.w16b_recipe_custom_app),
             items = customizedItems,
             onDismiss = { showCustomizedDialog = false },
         )
@@ -204,6 +223,7 @@ internal fun AppearanceSceneRecipesSection(
  */
 @Composable
 internal fun PlaybackSceneRecipesSection(
+    viewModel: SettingsViewModel,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -215,20 +235,31 @@ internal fun PlaybackSceneRecipesSection(
     val scope = rememberCoroutineScope()
     val haptics = rememberAppHapticFeedback(AppHapticScene.CONTROLS)
     val autoPlayEnabled by remember(context) { SettingsManager.getAutoPlay(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getAutoPlaySync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getAutoPlaySync(context) })
+    val completion by remember(context) { SettingsManager.getPlaybackCompletionBehavior(context) }
+        .collectAsStateWithLifecycle(initialValue = PlaybackCompletionBehavior.STOP_AFTER_CURRENT)
     val bgPlayEnabled by remember(context) { SettingsManager.getBackgroundPlaybackEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getBackgroundPlaybackEnabledSync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getBackgroundPlaybackEnabledSync(context) })
     val loudnessEnabled by remember(context) { SettingsManager.getLoudnessNormalizationEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getLoudnessNormalizationEnabledSync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getLoudnessNormalizationEnabledSync(context) })
     val sleepFadeEnabled by remember(context) { SettingsManager.getSleepTimerFadeOutEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getSleepTimerFadeOutEnabledSync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getSleepTimerFadeOutEnabledSync(context) })
     val sleepFadeDurationSec by remember(context) { SettingsManager.getSleepTimerFadeDurationSec(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getSleepTimerFadeDurationSecSync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getSleepTimerFadeDurationSecSync(context) })
     val longPressSpeedLockEnabled by remember(context) { SettingsManager.getLongPressSpeedLockEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.getLongPressSpeedLockEnabledSync(context))
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getLongPressSpeedLockEnabledSync(context) })
     val twoFingerVerticalSpeedEnabled by remember(context) { SettingsManager.getTwoFingerVerticalSpeedEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = false)
+    val twoFingerHorizontalSpeedEnabled by remember(context) { SettingsManager.getTwoFingerHorizontalSpeedEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val stopOnExit by remember(context) { SettingsManager.getStopPlaybackOnExit(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val ambient by remember(context) { SettingsManager.getVideoAmbientSettings(context) }
+        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.feature.video.ambient.AmbientSettings())
     val customizedItems = remember(
+        completion,
+        stopOnExit,
+        ambient.enabled,
         autoPlayEnabled,
         bgPlayEnabled,
         loudnessEnabled,
@@ -236,28 +267,34 @@ internal fun PlaybackSceneRecipesSection(
         sleepFadeDurationSec,
         longPressSpeedLockEnabled,
         twoFingerVerticalSpeedEnabled,
+        twoFingerHorizontalSpeedEnabled,
     ) {
         collectCustomizedPlaybackSettings(
             autoPlayEnabled = autoPlayEnabled,
             bgPlayEnabled = bgPlayEnabled,
+            completion = completion,
+            stopOnExit = stopOnExit,
+            ambientEnabled = ambient.enabled,
             loudnessEnabled = loudnessEnabled,
             sleepFadeEnabled = sleepFadeEnabled,
             sleepFadeDurationSec = sleepFadeDurationSec,
             longPressSpeedLockEnabled = longPressSpeedLockEnabled,
             twoFingerVerticalSpeedEnabled = twoFingerVerticalSpeedEnabled,
+            twoFingerHorizontalSpeedEnabled = twoFingerHorizontalSpeedEnabled,
         )
     }
     var showCustomizedDialog by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         RecipeSectionHeader(
-            title = "快速播放配方",
+            title = stringResource(R.string.w16b_recipe_pb_title),
             customizedCount = customizedItems.size,
             onShowCustomized = { showCustomizedDialog = true },
             onHide = {
                 scope.launch {
                     SettingsManager.setSettingsRecipeGuidesEnabled(context, false)
-                    Toast.makeText(context, "已隐藏配方引导，可在使用技巧中重新开启", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, localizedString(R.string.w16b_recipe_hidden_msg, "已隐藏配方引导，可在使用技巧中重新开启"))
                 }
             },
         )
@@ -275,9 +312,10 @@ internal fun PlaybackSceneRecipesSection(
                     subtitle = recipe.subtitle,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch {
+                        viewModel.applySceneRecipe { context ->
                             when (recipe) {
                                 PlaybackSceneRecipe.BINGE_IMMERSIVE -> {
+                                    SettingsManager.setPlaybackCompletionBehavior(context, PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC)
                                     SettingsManager.setAutoPlay(context, true)
                                     SettingsManager.setVideoAmbientEnabled(context, true)
                                 }
@@ -289,6 +327,7 @@ internal fun PlaybackSceneRecipesSection(
                                     SettingsManager.setSleepTimerFadeDurationSec(context, 20)
                                 }
                                 PlaybackSceneRecipe.SPEED_RUNNER -> {
+                                    SettingsManager.setPlaybackCompletionBehavior(context, PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC)
                                     SettingsManager.setAutoPlay(context, true)
                                     SettingsManager.setLongPressSpeedLockEnabled(context, true)
                                     SettingsManager.setTwoFingerVerticalSpeedEnabled(context, true)
@@ -298,34 +337,49 @@ internal fun PlaybackSceneRecipesSection(
                                 category = "playback",
                                 recipeId = recipe.name.lowercase(),
                             )
-                            Toast.makeText(context, recipe.summaryToast, Toast.LENGTH_SHORT).show()
+                            AppStatusPillBus.showOrToast(context, recipe.summaryToast)
                         }
                     },
                 )
             }
             SceneRecipeCard(
                 icon = Icons.Outlined.Restore,
-                title = "恢复默认播放",
-                subtitle = "还原环境光与手势默认值",
+                title = stringResource(R.string.w16b_recipe_reset_pb),
+                subtitle = stringResource(R.string.w16b_recipe_reset_pb_sub),
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch {
-                        SettingsManager.setVideoAmbientEnabled(context, false)
-                        SettingsManager.setLoudnessNormalizationEnabled(context, false)
-                        SettingsManager.setLongPressSpeedLockEnabled(context, false)
-                        SettingsManager.setTwoFingerVerticalSpeedEnabled(context, false)
-                        SettingsManager.setSleepTimerFadeOutEnabled(context, true)
-                        SettingsManager.setSleepTimerFadeDurationSec(context, SLEEP_TIMER_FADE_DURATION_DEFAULT_SEC)
-                        Toast.makeText(context, "已恢复默认播放配方项", Toast.LENGTH_SHORT).show()
-                    }
+                    confirmReset = true
                 },
             )
         }
     }
 
+    if (confirmReset) {
+        CustomizedSettingsSummaryDialog(
+            title = stringResource(R.string.w16b_recipe_reset_pb),
+            items = customizedItems,
+            onDismiss = { confirmReset = false },
+            onReset = {
+                viewModel.applySceneRecipe { context ->
+                    SettingsManager.setPlaybackCompletionBehavior(context, PlaybackCompletionBehavior.STOP_AFTER_CURRENT)
+                    SettingsManager.setAutoPlay(context, false)
+                    SettingsManager.setBackgroundPlaybackEnabled(context, false)
+                    SettingsManager.setStopPlaybackOnExit(context, true)
+                    SettingsManager.setVideoAmbientEnabled(context, false)
+                    SettingsManager.setLoudnessNormalizationEnabled(context, false)
+                    SettingsManager.setLongPressSpeedLockEnabled(context, false)
+                    SettingsManager.setTwoFingerVerticalSpeedEnabled(context, false)
+                    SettingsManager.setSleepTimerFadeOutEnabled(context, true)
+                    SettingsManager.setSleepTimerFadeDurationSec(context, SLEEP_TIMER_FADE_DURATION_DEFAULT_SEC)
+                    AppStatusPillBus.showOrToast(context, localizedString(R.string.w16b_recipe_reset_pb_msg, "已恢复默认播放配方项"))
+                }
+            },
+        )
+    }
+
     if (showCustomizedDialog) {
         CustomizedSettingsSummaryDialog(
-            title = "已自定义的播放项",
+            title = stringResource(R.string.w16b_recipe_custom_pb),
             items = customizedItems,
             onDismiss = { showCustomizedDialog = false },
         )
@@ -351,7 +405,7 @@ private fun RecipeSectionHeader(
             if (customizedCount > 0) {
                 AppTextButton(onClick = onShowCustomized) {
                     AppText(
-                        text = "已改 $customizedCount 项",
+                        text = stringResource(R.string.w16b_modified_cnt_fmt, customizedCount),
                         style = MaterialTheme.typography.labelMedium,
                         color = AppContentColors.accent(),
                     )
@@ -359,7 +413,7 @@ private fun RecipeSectionHeader(
             }
             AppTextButton(onClick = onHide) {
                 AppText(
-                    text = "隐藏",
+                    text = localizedString(R.string.w11_hide, "隐藏"),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.secondaryText(),
                 )
@@ -373,15 +427,16 @@ private fun CustomizedSettingsSummaryDialog(
     title: String,
     items: List<CustomizedSettingSummary>,
     onDismiss: () -> Unit,
+    onReset: (() -> Unit)? = null,
 ) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { AppText(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (items.isEmpty()) {
                     AppText(
-                        text = "当前常用设置均为默认值。",
+                        text = localizedString(R.string.w16b_all_common_default, "当前常用设置均为默认值。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppContentColors.secondaryText(),
                     )
@@ -395,7 +450,7 @@ private fun CustomizedSettingsSummaryDialog(
                                 color = AppContentColors.primaryText(),
                             )
                             AppText(
-                                text = "当前：${entry.currentValue}（默认：${entry.defaultValue}）",
+                                text = stringResource(R.string.w16b_cur_vs_def_fmt, entry.currentValue, entry.defaultValue),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppContentColors.secondaryText(),
                             )
@@ -406,7 +461,19 @@ private fun CustomizedSettingsSummaryDialog(
             }
         },
         confirmButton = {
-            AppTextButton(onClick = onDismiss) { AppText("知道了") }
+            if (onReset != null && items.isNotEmpty()) {
+                AppTextButton(onClick = {
+                    onDismiss()
+                    onReset()
+                }) { AppText(title) }
+            } else {
+                AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.w11_got_it)) }
+            }
+        },
+        dismissButton = {
+            if (onReset != null && items.isNotEmpty()) {
+                AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) }
+            }
         },
     )
 }
@@ -442,7 +509,7 @@ private fun SceneRecipeCard(
                 )
                 AppText(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                     fontWeight = FontWeight.SemiBold,
                     color = AppContentColors.primaryText(),
                     maxLines = 1,
@@ -508,7 +575,7 @@ internal fun SettingsHiddenGemsSpotlightCard(
                         modifier = Modifier.size(16.dp),
                     )
                     AppText(
-                        text = "隐藏手感精选",
+                        text = stringResource(R.string.settings_search_hidden_gems_title),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = AppContentColors.accent(),
@@ -523,7 +590,7 @@ internal fun SettingsHiddenGemsSpotlightCard(
                 ) {
                     AppIcon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "换一条推荐",
+                        contentDescription = stringResource(R.string.settings_search_hidden_gems_next),
                         tint = AppContentColors.secondaryText(),
                         modifier = Modifier.size(16.dp),
                     )
@@ -550,7 +617,7 @@ internal fun SettingsHiddenGemsSpotlightCard(
                         onExploreGem(current)
                     },
                 ) {
-                    AppText("去看看")
+                    AppText(stringResource(R.string.settings_search_hidden_gems_explore))
                 }
             }
         }

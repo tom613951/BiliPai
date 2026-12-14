@@ -28,6 +28,8 @@ import com.android.purebilibili.data.model.response.ArchiveStatInfo
 import com.android.purebilibili.data.model.response.SpaceArticleItem
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.data.model.response.VideoSortOrder
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 enum class SpaceSearchScope {
     NONE,
@@ -51,8 +53,8 @@ internal fun resolveSpaceSearchScope(
 
 internal fun resolveSpaceSearchPlaceholder(scope: SpaceSearchScope): String {
     return when (scope) {
-        SpaceSearchScope.DYNAMIC -> "搜索 TA 的动态"
-        SpaceSearchScope.VIDEO -> "搜索 TA 的视频"
+        SpaceSearchScope.DYNAMIC -> localizedString(R.string.w14_search_his_dynamic, "搜索 TA 的动态")
+        SpaceSearchScope.VIDEO -> localizedString(R.string.w14_search_his_video, "搜索 TA 的视频")
         SpaceSearchScope.NONE -> ""
     }
 }
@@ -75,8 +77,8 @@ internal fun resolveSpaceSearchBarGridItemIndex(
  */
 internal fun resolveSpaceSearchEntryLabel(scope: SpaceSearchScope): String {
     return when (scope) {
-        SpaceSearchScope.DYNAMIC -> "搜索 TA 的动态"
-        SpaceSearchScope.VIDEO -> "搜索 TA 的视频"
+        SpaceSearchScope.DYNAMIC -> localizedString(R.string.w14_search_his_dynamic, "搜索 TA 的动态")
+        SpaceSearchScope.VIDEO -> localizedString(R.string.w14_search_his_video, "搜索 TA 的视频")
         SpaceSearchScope.NONE -> ""
     }
 }
@@ -370,7 +372,7 @@ internal fun mergeSpaceUserCardVisuals(
     val ipLocation = userInfo.ipLocation?.takeIf { it.isNotBlank() }
         ?: visuals.ipLocation?.takeIf { it.isNotBlank() }
     val tags = if (userInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") } && !ipLocation.isNullOrBlank()) {
-        val title = if (ipLocation.startsWith("IP属地")) ipLocation else "IP属地：$ipLocation"
+        val title = if (ipLocation.startsWith("IP属地")) ipLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$ipLocation", ipLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
         userInfo.spaceTags + SpaceTagItem(type = "location", title = title)
     } else userInfo.spaceTags
     return userInfo.copy(topPhoto = topPhoto, ipLocation = ipLocation, spaceTags = tags)
@@ -619,7 +621,8 @@ internal fun resolveSpaceInitialSeedFromAggregate(
     val mainTabs = resolveSpaceMainTabs(data.tab2)
     val contributionTabs = ensureSpaceContributionTabsForAvailableContent(
         tabs = resolveSpaceContributionTabs(data.tab2),
-        hasArticles = (data.article?.count ?: 0) > 0 || data.article?.item.orEmpty().isNotEmpty()
+        hasArticles = (data.article?.count ?: 0) > 0 || data.article?.item.orEmpty().isNotEmpty(),
+        hasVideos = (data.archive?.count ?: 0) > 0 || data.archive?.item.orEmpty().isNotEmpty(),
     )
     val defaultSelection = resolveSpaceAggregateDefaultSelection(
         defaultTab = data.defaultTab,
@@ -631,7 +634,7 @@ internal fun resolveSpaceInitialSeedFromAggregate(
         ?: cardIpLocation?.takeIf { it.isNotBlank() }
     val filteredTags = card.spaceTag.filter { it.type in setOf("location", "real_name") }
     val resolvedSpaceTags = if (filteredTags.none { it.type == "location" } && !resolvedIpLocation.isNullOrBlank()) {
-        val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else "IP属地：$resolvedIpLocation"
+        val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$resolvedIpLocation", resolvedIpLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
         filteredTags + SpaceTagItem(type = "location", title = locationTitle)
     } else {
         filteredTags
@@ -836,14 +839,18 @@ internal fun shouldApplySpaceVideoResult(
         requestKeyword == activeKeyword
 }
 
+internal const val SPACE_VIDEO_MAX_ITEMS = 500
+
 internal fun mergeSpaceVideoPages(
     existing: List<SpaceVideoItem>,
-    incoming: List<SpaceVideoItem>
+    incoming: List<SpaceVideoItem>,
+    maxItems: Int = SPACE_VIDEO_MAX_ITEMS,
 ): List<SpaceVideoItem> {
     val seen = LinkedHashSet<String>()
-    val merged = ArrayList<SpaceVideoItem>(existing.size + incoming.size)
+    val merged = ArrayList<SpaceVideoItem>(minOf(existing.size + incoming.size, maxItems.coerceAtLeast(0)))
     fun addAll(source: List<SpaceVideoItem>) {
         for (item in source) {
+            if (maxItems > 0 && merged.size >= maxItems) return
             val key = item.bvid.ifBlank { item.aid.toString() }
             if (seen.add(key)) {
                 merged += item
@@ -892,6 +899,7 @@ private fun mapSpaceAggregateVideoItem(item: SpaceAggregateArchiveItem): SpaceVi
         pic = item.cover,
         play = item.play,
         comment = item.reply,
+        danmaku = item.danmaku,
         length = resolveSpaceAggregateVideoLength(item),
         created = item.ctime,
         author = item.author,

@@ -2,6 +2,7 @@ package com.android.purebilibili.feature.settings
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -10,34 +11,38 @@ import com.android.purebilibili.core.store.home.DynamicSettingsStore
 import com.android.purebilibili.feature.dynamic.defaultDynamicTabVisibleIds
 import com.android.purebilibili.feature.dynamic.resolveDynamicVisibleTabIdsAfterToggle
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 internal fun HomeFeedSettingsSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val feedApiType by SettingsManager.getFeedApiType(context).collectAsStateWithLifecycle(initialValue = SettingsManager.FeedApiType.WEB
+    val feedSources by remember(context) { SettingsManager.getFeedSources(context) }.collectAsStateWithLifecycle(
+        initialValue = remember(context) { SettingsManager.getFeedSourcesSync(context) }
     )
-    val incrementalTimelineRefreshEnabled by SettingsManager.getIncrementalTimelineRefresh(context)
+    val incrementalTimelineRefreshEnabled by remember(context) { SettingsManager.getIncrementalTimelineRefresh(context) }
         .collectAsStateWithLifecycle(initialValue = false)
-    val dynamicVisibleTabIds by SettingsManager.getDynamicTabVisibleTabs(context)
+    val dynamicVisibleTabIds by remember(context) { SettingsManager.getDynamicTabVisibleTabs(context) }
         .collectAsStateWithLifecycle(initialValue = defaultDynamicTabVisibleIds)
-    val dynamicTabOrder by SettingsManager.getDynamicTabOrder(context)
+    val dynamicTabOrder by remember(context) { SettingsManager.getDynamicTabOrder(context) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val dynamicImagePreviewTextVisible by SettingsManager.getDynamicImagePreviewTextVisible(context)
+    val dynamicImagePreviewTextVisible by remember(context) { SettingsManager.getDynamicImagePreviewTextVisible(context) }
         .collectAsStateWithLifecycle(initialValue = true)
-    val dynamicCommentPreviewVisible by DynamicSettingsStore.observeCommentPreviewVisible(context)
+    val dynamicCommentPreviewVisible by remember(context) { DynamicSettingsStore.observeCommentPreviewVisible(context) }
         .collectAsStateWithLifecycle(initialValue = false)
-    val dynamicDetailImageLayout by SettingsManager.getDynamicDetailImageLayout(context)
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.peekDynamicDetailImageLayout(context))
-    val dynamicTopBarCollapseOnScroll by SettingsManager
-        .getDynamicTopBarCollapseOnScroll(context)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val dynamicFeedLayoutMode by SettingsManager
-        .getDynamicFeedLayoutMode(context)
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager.DynamicFeedLayoutMode.WATERFALL)
+    val dynamicDetailImageLayout by remember(context) { SettingsManager.getDynamicDetailImageLayout(context) }
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.peekDynamicDetailImageLayout(context) })
+    val dynamicTopBarCollapseOnScroll by remember(context) {
+        SettingsManager.getDynamicTopBarCollapseOnScroll(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val dynamicFeedLayoutMode by remember(context) {
+        SettingsManager.getDynamicFeedLayoutMode(context)
+    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager.DynamicFeedLayoutMode.WATERFALL)
     
     FeedApiSection(
-        feedApiType = feedApiType,
+        feedSources = feedSources,
         incrementalTimelineRefreshEnabled = incrementalTimelineRefreshEnabled,
         dynamicImagePreviewTextVisible = dynamicImagePreviewTextVisible,
         dynamicCommentPreviewVisible = dynamicCommentPreviewVisible,
@@ -46,7 +51,18 @@ internal fun HomeFeedSettingsSection() {
         dynamicFeedLayoutMode = dynamicFeedLayoutMode,
         dynamicVisibleTabIds = dynamicVisibleTabIds,
         dynamicTabOrder = dynamicTabOrder,
-        onFeedApiTypeChange = { value -> scope.launch { SettingsManager.setFeedApiType(context, value); android.widget.Toast.makeText(context, "已切换为${value.label}，下拉刷新后生效", android.widget.Toast.LENGTH_SHORT).show() } },
+        onFeedSourcesChange = { sources ->
+            scope.launch {
+                SettingsManager.setFeedSources(context, sources)
+                AppStatusPillBus.showOrToast(
+                    context,
+                    context.getString(
+                        com.android.purebilibili.R.string.settings_feed_api_changed,
+                        localizedFeedSourcesSummary(context, sources),
+                    ),
+                )
+            }
+        },
         onIncrementalTimelineRefreshChange = { value -> scope.launch { SettingsManager.setIncrementalTimelineRefresh(context, value) } },
         onDynamicImagePreviewTextVisibleChange = { value -> scope.launch { SettingsManager.setDynamicImagePreviewTextVisible(context, value) } },
         onDynamicCommentPreviewVisibleChange = { value -> scope.launch { DynamicSettingsStore.setCommentPreviewVisible(context, value) } },
@@ -64,14 +80,41 @@ internal fun HomeFeedSettingsSection() {
 internal fun DynamicUpListVisibilityPreference() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val visible by DynamicSettingsStore.observeUpListVisible(context).collectAsStateWithLifecycle(initialValue = true)
+    val visible by remember(context) { DynamicSettingsStore.observeUpListVisible(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
     SettingsItemAnchor("home.dynamic_up_list_visible") {
         com.android.purebilibili.core.ui.components.AppSwitchPreference(
             title = settingItemTitle("home.dynamic_up_list_visible"),
-            subtitle = "显示动态页顶部横向头像栏；关闭后仍可浏览全部动态",
+            subtitle = stringResource(R.string.w16b_dyn_up_strip_sub),
             icon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_UP_LIST),
             checked = visible,
             onCheckedChange = { value -> scope.launch { DynamicSettingsStore.setUpListVisible(context, value) } },
+        )
+    }
+}
+
+@Composable
+internal fun DynamicUpListSortModePreference() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val upListVisible by remember(context) { DynamicSettingsStore.observeUpListVisible(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val sortMode by remember(context) { DynamicSettingsStore.observeUpListSortMode(context) }
+        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST)
+    SettingsItemAnchor("home.dynamic_up_list_sort_mode") {
+        SettingsSingleChoicePreference(
+            title = settingItemTitle("home.dynamic_up_list_sort_mode"),
+            subtitle = sortMode.summary,
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_UP_LIST_SORT),
+            selectedValue = sortMode.value,
+            enabled = upListVisible,
+            options = com.android.purebilibili.core.store.home.DynamicUpListSortMode.entries.map {
+                com.android.purebilibili.core.ui.components.AppSegmentOption(it.value, it.label)
+            },
+            onSelectionChange = { value ->
+                val mode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.fromValue(value)
+                scope.launch { DynamicSettingsStore.setUpListSortMode(context, mode) }
+            },
         )
     }
 }

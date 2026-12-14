@@ -43,6 +43,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.components.AppLiquidAwareTabRow
 import com.android.purebilibili.core.ui.components.AppSegmentOption
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 首页顶栏「追番」独立页：留在首页 Pager 内，
@@ -53,6 +55,7 @@ fun HomeBangumiTabPage(
     contentPadding: PaddingValues,
     onBangumiClick: (Long) -> Unit,
     onBangumiEpisodeClick: (Long, Long) -> Unit,
+    homeTopPagerSwipeEnabled: Boolean,
     initialType: Int = 1,
     scrollToTopRequestId: Int = 0,
     viewModel: BangumiHubViewModel = viewModel(),
@@ -67,10 +70,19 @@ fun HomeBangumiTabPage(
     )
     val inHubHome = state.page == BangumiHubPage.HOME
     val snackbarHostState = remember { SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val handleBack: () -> Unit = { viewModel.consumeBack() }
     LocalNavigationBackHandler(enabled = pageActive && !inHubHome, onBackCompleted = handleBack)
-    LaunchedEffect(viewModel, pageActive) {
-        if (pageActive) viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    LaunchedEffect(viewModel, pageActive, bulletinController) {
+        if (pageActive) {
+            viewModel.messages.collect { message ->
+                if (bulletinController != null) {
+                    bulletinController.show(message = message)
+                } else {
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        }
     }
     val context = LocalContext.current
     val showPgcTimeline by SettingsManager.getShowPgcTimeline(context)
@@ -112,6 +124,7 @@ fun HomeBangumiTabPage(
                 BangumiHubContent(
                     state = state,
                     channelPagerState = channelPager,
+                    yieldChannelSwipeAtBoundary = homeTopPagerSwipeEnabled,
                     onPrepareChannel = viewModel::prepareHomeChannel,
                     onBangumiClick = onBangumiClick,
                     onEpisodeClick = onBangumiEpisodeClick,
@@ -159,14 +172,14 @@ fun HomeBangumiTabPage(
                 AppTopBar(
                     modifier = Modifier.consumeWindowInsets(WindowInsets.statusBars),
                     title = when (state.page) {
-                        BangumiHubPage.INDEX -> "索引"
-                        BangumiHubPage.FOLLOW -> if (state.channel == BangumiChannel.BANGUMI) "我的追番" else "我的追剧"
-                        BangumiHubPage.SEARCH -> "搜索"
+                        BangumiHubPage.INDEX -> stringResource(R.string.w12_pgm_tab_index)
+                        BangumiHubPage.FOLLOW -> stringResource(if (state.channel == BangumiChannel.BANGUMI) R.string.w12_pgm_my_follow_anime else R.string.w12_pgm_my_follow_cinema)
+                        BangumiHubPage.SEARCH -> stringResource(R.string.w12_search)
                         BangumiHubPage.HOME -> state.channel.label
                     },
                     navigationIcon = {
                         AppIconButton(onClick = handleBack) {
-                            AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                            AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w12_back))
                         }
                     },
                 )
@@ -189,10 +202,12 @@ fun HomeBangumiTabPage(
                 )
             }
         }
-        AppSnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = contentPadding.calculateBottomPadding()),
-        )
+        if (bulletinController == null) {
+            AppSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = contentPadding.calculateBottomPadding()),
+            )
+        }
     }
 }

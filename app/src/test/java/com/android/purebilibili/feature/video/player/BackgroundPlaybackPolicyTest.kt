@@ -14,6 +14,28 @@ import kotlin.test.assertTrue
 class BackgroundPlaybackPolicyTest {
 
     @Test
+    fun sessionBackgroundOptInDoesNotOverrideBackNavigationOrPip() {
+        fun continueAudio(leaving: Boolean, pip: Boolean) = shouldContinueBackgroundAudioByPolicy(
+            backgroundPlaybackEnabled = false,
+            mode = SettingsManager.MiniPlayerMode.SYSTEM_PIP,
+            isActive = true,
+            isLeavingByNavigation = leaving,
+            stopPlaybackOnExit = true,
+            shouldKeepPlaybackForPipTransition = pip,
+            sessionOverride = true,
+        )
+        assertTrue(continueAudio(leaving = false, pip = false))
+        assertFalse(continueAudio(leaving = true, pip = false))
+        assertFalse(continueAudio(leaving = false, pip = true))
+    }
+
+    @Test
+    fun endedMediaIsNotRepositionedOrRestartedWhenRestoringVideoTracks() {
+        assertFalse(shouldRefreshVideoFrameOnEnterForeground(true, true, Player.STATE_ENDED))
+        assertFalse(shouldKickPlaybackAfterForegroundTrackRestore(true, true, Player.STATE_ENDED, true))
+    }
+
+    @Test
     fun inAppMiniPlayerShownOnlyWhenEligible() {
         assertTrue(
             shouldShowInAppMiniPlayerByPolicy(
@@ -76,6 +98,28 @@ class BackgroundPlaybackPolicyTest {
                 isActive = true,
                 isNavigatingToVideo = false,
                 stopPlaybackOnExit = true
+            )
+        )
+    }
+
+    @Test
+    fun explicitMiniPlayerEntryOverridesStopOnExit() {
+        assertTrue(
+            shouldShowInAppMiniPlayerByPolicy(
+                mode = SettingsManager.MiniPlayerMode.OFF,
+                isActive = true,
+                isNavigatingToVideo = false,
+                stopPlaybackOnExit = true,
+                forcedByUser = true,
+            )
+        )
+        assertFalse(
+            shouldShowInAppMiniPlayerByPolicy(
+                mode = SettingsManager.MiniPlayerMode.OFF,
+                isActive = true,
+                isNavigatingToVideo = false,
+                stopPlaybackOnExit = true,
+                forcedByUser = false,
             )
         )
     }
@@ -149,13 +193,20 @@ class BackgroundPlaybackPolicyTest {
     }
 
     @Test
-    fun audioBarKeepsDetailPlaybackAcrossNavigationExit() {
-        assertTrue(
+    fun audioBarDoesNotKeepDefaultModePlayingAcrossNavigationExit() {
+        assertFalse(
             shouldContinueBackgroundAudioByPolicy(
                 backgroundPlaybackEnabled = false,
                 mode = SettingsManager.MiniPlayerMode.OFF,
                 isActive = true,
                 isLeavingByNavigation = true,
+                stopPlaybackOnExit = false,
+                keepForAudioNowPlaying = true,
+            )
+        )
+        assertTrue(
+            shouldClearPlaybackNotificationOnNavigationExit(
+                mode = SettingsManager.MiniPlayerMode.OFF,
                 stopPlaybackOnExit = false,
                 keepForAudioNowPlaying = true,
             )
@@ -1048,6 +1099,8 @@ class BackgroundPlaybackPolicyTest {
     @Test
     fun notificationIconShouldFollowSelectedAppIconKey() {
         assertEquals(R.mipmap.ic_launcher_blue_snow_maid_monochrome, resolveNotificationSmallIconRes("icon_blue_snow_maid"))
+        assertEquals(R.mipmap.ic_launcher_blue_snow_maid_announcement_monochrome, resolveNotificationSmallIconRes("icon_blue_snow_maid_announcement"))
+        assertEquals(R.mipmap.ic_launcher_blue_snow_maid_announcement_monochrome, resolveNotificationSmallIconRes("蓝雪女仆·喇叭"))
         assertEquals(R.mipmap.ic_launcher_blue_snow_maid_front_monochrome, resolveNotificationSmallIconRes("icon_blue_snow_maid_front"))
         assertEquals(R.mipmap.ic_launcher_blue_snow_maid_monochrome, resolveNotificationSmallIconRes("icon_telegram_blue"))
         assertEquals(R.mipmap.ic_launcher_blue_snow_maid_monochrome, resolveNotificationSmallIconRes("Dark"))
@@ -1070,7 +1123,7 @@ class BackgroundPlaybackPolicyTest {
             resolveNotificationIconRes("icon_bilipai")
         )
         assertEquals(
-            R.drawable.ic_launcher_foreground_flat,
+            R.drawable.ic_launcher_play_window_monochrome,
             resolveNotificationIconRes("icon_3d")
         )
     }
@@ -1507,6 +1560,98 @@ class BackgroundPlaybackPolicyTest {
                 MiniPlayerManager.ACTION_PREVIOUS
             ),
             resolveExternalTransportActionOrder().toList()
+        )
+    }
+
+    @Test
+    fun longIdleBackgroundPlayerTeardownRequiresUnretainedStoppedBackgroundPlayer() {
+        assertTrue(
+            shouldTeardownLongIdleBackgroundPlayer(
+                isInBackground = true,
+                didApplyIdleRelease = true,
+                ownsBackgroundPlayer = true,
+                isPageRetained = false,
+                isPipActiveOrPending = false,
+                isRemoteAudioActive = false,
+                isPlaying = false,
+                playWhenReady = false,
+            )
+        )
+        assertFalse(
+            shouldTeardownLongIdleBackgroundPlayer(
+                isInBackground = true,
+                didApplyIdleRelease = true,
+                ownsBackgroundPlayer = true,
+                isPageRetained = true,
+                isPipActiveOrPending = false,
+                isRemoteAudioActive = false,
+                isPlaying = false,
+                playWhenReady = false,
+            )
+        )
+        assertFalse(
+            shouldTeardownLongIdleBackgroundPlayer(
+                isInBackground = true,
+                didApplyIdleRelease = true,
+                ownsBackgroundPlayer = true,
+                isPageRetained = false,
+                isPipActiveOrPending = true,
+                isRemoteAudioActive = false,
+                isPlaying = false,
+                playWhenReady = false,
+            )
+        )
+        assertFalse(
+            shouldTeardownLongIdleBackgroundPlayer(
+                isInBackground = false,
+                didApplyIdleRelease = true,
+                ownsBackgroundPlayer = true,
+                isPageRetained = false,
+                isPipActiveOrPending = false,
+                isRemoteAudioActive = false,
+                isPlaying = false,
+                playWhenReady = false,
+            )
+        )
+    }
+
+    @Test
+    fun foregroundVideoTrackRestorationOnlyDefersForDetachedAudioBar() {
+        assertTrue(
+            shouldRestoreVideoTrackOnEnterForeground(
+                isPageRetained = false,
+                isAudioNowPlayingActive = false,
+                isMiniMode = false,
+                isPipActiveOrPending = false,
+                isLiveMode = true,
+            )
+        )
+        assertTrue(
+            shouldRestoreVideoTrackOnEnterForeground(
+                isPageRetained = true,
+                isAudioNowPlayingActive = true,
+                isMiniMode = false,
+                isPipActiveOrPending = false,
+                isLiveMode = false,
+            )
+        )
+        assertTrue(
+            shouldRestoreVideoTrackOnEnterForeground(
+                isPageRetained = false,
+                isAudioNowPlayingActive = false,
+                isMiniMode = false,
+                isPipActiveOrPending = false,
+                isLiveMode = false,
+            )
+        )
+        assertFalse(
+            shouldRestoreVideoTrackOnEnterForeground(
+                isPageRetained = false,
+                isAudioNowPlayingActive = true,
+                isMiniMode = false,
+                isPipActiveOrPending = false,
+                isLiveMode = false,
+            )
         )
     }
 }

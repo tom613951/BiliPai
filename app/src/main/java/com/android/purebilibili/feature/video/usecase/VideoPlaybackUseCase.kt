@@ -9,6 +9,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -18,6 +19,7 @@ import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.store.PlayerSettingsCache
 import com.android.purebilibili.core.player.PlaybackMediaCache
 import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.core.util.MediaUtils
 import com.android.purebilibili.data.model.VideoLoadError
 import com.android.purebilibili.data.model.response.*
 import com.android.purebilibili.core.player.dash.AdaptiveDashPlaybackSource
@@ -165,6 +167,7 @@ data class PlaybackSelectionResult(
     val videoCodec: String? = null,
     val videoBandwidth: Int? = null,
     val audioBandwidth: Int? = null,
+    val targetQuality: Int = actualQuality,
     val vipQualityIds: Set<Int> = emptySet(),
 )
 
@@ -323,7 +326,8 @@ internal fun shouldResumePlaybackAfterUserSeek(
 internal fun seekPlayerFromUserAction(
     player: Player,
     positionMs: Long,
-    shouldResumePlaybackOverride: Boolean? = null
+    shouldResumePlaybackOverride: Boolean? = null,
+    seekExactly: Boolean = false,
 ) {
     val shouldResume = shouldResumePlaybackOverride ?: shouldResumePlaybackAfterUserSeek(
         playWhenReadyBeforeSeek = player.playWhenReady,
@@ -343,7 +347,18 @@ internal fun seekPlayerFromUserAction(
     if (shouldResume) {
         player.playWhenReady = true
     }
-    player.seekTo(positionMs)
+    val exactPlayer = (player as? ExoPlayer).takeIf { seekExactly }
+    if (exactPlayer == null) {
+        player.seekTo(positionMs)
+    } else {
+        val previous = exactPlayer.seekParameters
+        exactPlayer.setSeekParameters(SeekParameters.EXACT)
+        try {
+            exactPlayer.seekTo(positionMs)
+        } finally {
+            exactPlayer.setSeekParameters(previous)
+        }
+    }
     if (shouldResume) {
         playPlayerForUserIntent(
             player = player,
@@ -470,7 +485,7 @@ class VideoPlaybackUseCase(
         onProgress: (String) -> Unit = {},
         onVideoInfo: (ViewInfo) -> Unit = {},
         videoInfoLoader: (suspend () -> Result<ViewInfo>)? = null,
-        onPlaybackDataReady: suspend (Long, PlayUrlData) -> Unit = { _, _ -> },
+        onPlaybackSelectionReady: suspend (Long, PlaybackSelectionResult) -> Unit = { _, _ -> },
         playbackSpeedOverride: Float? = null,
         onDataLoadStage: (PlaybackDataLoadStage) -> Unit = {},
     ): VideoLoadResult {
@@ -504,7 +519,7 @@ class VideoPlaybackUseCase(
             
             // 起播链路仅获取播放所需信息和地址，相关推荐由 ViewModel 独立加载。
             // 表情映射在首帧链路中跳过，避免自动播放起播被非关键请求阻塞。
-            val (detailResult, relatedVideos, emoteMap) = kotlinx.coroutines.coroutineScope {
+            val (detailResult, emoteMap) = coroutineScope {
                 val bootstrapCid = resolvePlaybackBootstrapCid(
                     requestCid = cid,
                     cachedCid = VideoRepository.cachedVideoCid(bvid, aid)
@@ -519,201 +534,89 @@ class VideoPlaybackUseCase(
                     emptyMap()
                 }
 
-                val mergedDetailResult = when (bootstrapMode) {
-                    PlaybackBootstrapMode.DETAIL_AND_PLAYURL_PARALLEL -> {
-                        val infoDeferred = async {
-                            videoInfoLoader?.invoke() ?: VideoRepository.getVideoInfoOnly(
-                                bvid = bvid,
-                                aid = aid,
-                                requestedCid = cid
-                            )
-                        }
-                        val playUrlDeferred = async {
-                            VideoRepository.getInitialPlayUrlData(
-                                bvid = bvid,
-                                cid = bootstrapCid,
-                                targetQuality = defaultQuality,
-                                audioLang = audioLang
-                            )
-                        }
-
-                        infoDeferred.await().fold(
-                            onSuccess = { info ->
-                                onVideoInfo(info)
-                                loadConfirmedPlaybackData(
-                                    info = info,
-                                    loadPlayData = {
-                                        if (info.cid == bootstrapCid) {
-                                            playUrlDeferred.await()
-                                        } else {
-                                            playUrlDeferred.cancel()
-                                            VideoRepository.getInitialPlayUrlData(
-                                                bvid = info.bvid,
-                                                cid = info.cid,
-                                                targetQuality = defaultQuality,
-                                                audioLang = audioLang
-                                            )
-                                        }
-                                    },
-                                    loadHistory = ::loadPlaybackHistory,
-                                    onStage = onDataLoadStage,
-                                    onPlaybackDataReady = onPlaybackDataReady,
-                                )
-                            },
-                            onFailure = { error ->
-                                playUrlDeferred.cancel()
-                                Result.failure(error)
-                            }
-                        )
-                    }
-
-                    PlaybackBootstrapMode.DETAIL_ONLY -> {
-                        (videoInfoLoader?.invoke() ?: VideoRepository.getVideoInfoOnly(
+                val earlyPlayUrl = if (bootstrapMode == PlaybackBootstrapMode.DETAIL_AND_PLAYURL_PARALLEL) {
+                    async {
+                        VideoRepository.getInitialPlayUrlData(
                             bvid = bvid,
-                            aid = aid,
-                            requestedCid = cid
-                        )).fold(
-                            onSuccess = { info ->
-                                onVideoInfo(info)
-                                loadConfirmedPlaybackData(
-                                    info = info,
-                                    loadPlayData = {
-                                        VideoRepository.getInitialPlayUrlData(
-                                            bvid = info.bvid,
-                                            cid = info.cid,
-                                            targetQuality = defaultQuality,
-                                            audioLang = audioLang
-                                        )
-                                    },
-                                    loadHistory = ::loadPlaybackHistory,
-                                    onStage = onDataLoadStage,
-                                    onPlaybackDataReady = onPlaybackDataReady,
-                                )
-                            },
-                            onFailure = { Result.failure(it) }
+                            cid = bootstrapCid,
+                            targetQuality = defaultQuality,
+                            audioLang = audioLang,
                         )
                     }
-                }
-
-                val relatedVideos = emptyList<RelatedVideo>()
-
-                Triple(mergedDetailResult, relatedVideos, emoteMap)
-            }
-            
-            return detailResult.fold(
-                onSuccess = { (info, playData, history) ->
-                    val isLogin = com.android.purebilibili.data.repository.VideoRepository.isPlaybackLoggedIn()
-                    var isVip = com.android.purebilibili.data.repository.VideoRepository.isPlaybackVip()
-                    if (isLogin && !isVip && com.android.purebilibili.data.repository.shouldRefreshVipStatusOnVideoLoad()) {
-                        try {
-                            val navResult = VideoRepository.getPlaybackNavInfo()
-                            navResult.onSuccess { navData ->
-                                isVip = navData.vip.status == 1
-                                if (!VideoRepository.isUsingDedicatedPlaybackAccount()) {
-                                    com.android.purebilibili.core.store.TokenManager.isVipCache = isVip
+                } else null
+                val detail = videoInfoLoader?.invoke() ?: VideoRepository.getVideoInfoOnly(
+                    bvid = bvid,
+                    aid = aid,
+                    requestedCid = cid,
+                )
+                val confirmed = detail.fold(
+                    onSuccess = { info ->
+                        onVideoInfo(info)
+                        loadConfirmedPlaybackData(
+                            info = info,
+                            loadPlayData = {
+                                if (earlyPlayUrl != null && info.bvid == bvid && info.cid == bootstrapCid) {
+                                    earlyPlayUrl.await()
+                                } else {
+                                    earlyPlayUrl?.cancel()
+                                    VideoRepository.getInitialPlayUrlData(
+                                        bvid = info.bvid,
+                                        cid = info.cid,
+                                        targetQuality = defaultQuality,
+                                        audioLang = audioLang,
+                                    )
                                 }
-                                Logger.d("VideoPlaybackUseCase", " Refreshed VIP status: $isVip")
-                            }
-                        } catch (e: Exception) {
-                            Logger.d("VideoPlaybackUseCase", " Failed to refresh VIP status: ${e.message}")
-                        }
-                    }
+                            },
+                            loadHistory = ::loadPlaybackHistory,
+                            selectPlayback = { data ->
+                                withContext(Dispatchers.Default) {
+                                    resolveInitialPlaybackSelection(
+                                        data = data,
+                                        defaultQuality = defaultQuality,
+                                        audioQuality = audioQualityPreference,
+                                        speed = playbackSpeedOverride ?: 1f,
+                                        codec = videoCodecPreference,
+                                        secondCodec = videoSecondCodecPreference,
+                                        av1Supported = isAv1SupportedOverride,
+                                        hdrSupported = isHdrSupportedOverride,
+                                        dolbyVisionSupported = isDolbyVisionSupportedOverride,
+                                    )
+                                }
+                            },
+                            onStage = onDataLoadStage,
+                            onPlaybackSelectionReady = onPlaybackSelectionReady,
+                        )
+                    },
+                    onFailure = {
+                        earlyPlayUrl?.cancel()
+                        Result.failure(it)
+                    },
+                )
+                confirmed to emoteMap
+            }
 
-                    //  [网络感知] 使用 API 返回的画质或传入的默认画质
-                    // 自动最高从实际可播放流中选择，避免声明画质或本地会员缓存影响结果。
-                    val targetQn = if (defaultQuality >= 127) {
-                        val isHdrSupported = isHdrSupportedOverride
-                            ?: com.android.purebilibili.core.util.MediaUtils.isHdrSupported(appContext ?: NetworkModule.appContext)
-                        val isDolbyVisionSupported = isDolbyVisionSupportedOverride
-                            ?: com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(appContext ?: NetworkModule.appContext)
-                        val maxAccept = resolveAutoHighestTargetQuality(
-                            playableQualities = playData.playableVideoQualityIds()
-                                .ifEmpty { listOf(playData.quality) },
-                            isHdrSupported = isHdrSupported,
-                            isDolbyVisionSupported = isDolbyVisionSupported
-                        )
-                        Logger.d(
-                            "VideoPlaybackUseCase",
-                            "🚀 自动最高画质: accept_quality=${playData.accept_quality}, isLoggedIn=$isLogin, isVip=$isVip, 设备支持HDR=$isHdrSupported, 杜比=$isDolbyVisionSupported, 选择 $maxAccept"
-                        )
-                        maxAccept
-                    } else {
-                        // 🚀 [修复] 优先使用用户设置的 defaultQuality，而不是 API 返回的 playData.quality
-                        if (defaultQuality > 0) defaultQuality else playData.quality
-                    }
-                    
-                    val selectionSpeed = playbackSpeedOverride ?: 1.0f
-                    val allowPremiumApiOnlyQualities = !VideoRepository.isAppApiCoolingDown()
-                    val selection = withContext(Dispatchers.Default) {
-                        resolvePlaybackSelection(
-                            playUrlData = playData,
-                            targetQuality = targetQn,
-                            audioQualityPreference = audioQualityPreference,
-                            playbackSpeed = selectionSpeed,
-                            videoCodecPreference = videoCodecPreference,
-                            videoSecondCodecPreference = videoSecondCodecPreference,
-                            isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext),
-                            isAv1Supported = isAv1SupportedOverride
-                                ?: com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
-                            isDolbyAudioSupported = com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported(),
-                            isDolbyAudioSoftwareDecoded = com.android.purebilibili.core.util.MediaUtils.isDolbySoftwareAudioDecoderRequired(),
-                            allowPremiumApiOnlyQualities = allowPremiumApiOnlyQualities,
-                            lockSelectedQuality = true,
-                        )
-                    }
-
-                    if (selection == null) {
-                        PlaybackCooldownManager.recordFailure(bvid, "播放地址为空")
-                        return@fold VideoLoadResult.Error(
-                            error = VideoLoadError.PlayUrlEmpty,
-                            canRetry = true
-                        )
-                    }
-                    
+            return detailResult.fold(
+                onSuccess = { (info, playData, history, selection) ->
                     PlaybackCooldownManager.recordSuccess(bvid)
                     
-                    // [New] 本地强制解锁 VIP 状态 - REVERTED
-                    // val isUnlockHighQuality = ...
-                    
-                    val isEffectiveVip = isVip // || isUnlockHighQuality
-                    // if (isUnlockHighQuality) ...
-                    
-                    //  [修复] 画质列表优先使用 DASH 实际轨道，避免展示“可选但不可切”的画质。
-                    val apiQualities = playData.advertisedVideoQualityIds()
-                    val dashVideoIds = playData.playableVideoQualityIds()
-
-                    val qualityMergeResult = mergeQualityOptions(
-                        apiQualities = apiQualities,
-                        dashVideoIds = dashVideoIds,
-                        allowPremiumApiOnlyQualities = allowPremiumApiOnlyQualities
-                    )
-                    val qualitySelectionState = buildQualitySelectionState(
-                        apiQualities = apiQualities,
-                        dashVideoIds = dashVideoIds,
-                        allowPremiumApiOnlyQualities = allowPremiumApiOnlyQualities
-                    )
-                    
-                    Logger.d(
-                        "VideoPlaybackUseCase",
-                        " Quality merge: api=$apiQualities, dash=$dashVideoIds, switchable=${qualityMergeResult.switchableQualities}, apiOnlyHigh=${qualityMergeResult.apiOnlyHighQualities}, merged=${qualitySelectionState.qualityIds}"
-                    )
-                    Logger.d(
-                        "VideoPlaybackUseCase",
+                    val isLogin = VideoRepository.isPlaybackLoggedIn()
+                    val isVip = VideoRepository.isPlaybackVip()
+                    Logger.d("VideoPlaybackUseCase") {
                         buildPlaybackSelectionSummary(
                             bvid = info.bvid.ifBlank { bvid },
                             cid = info.cid,
                             defaultQuality = defaultQuality,
-                            targetQuality = targetQn,
+                            targetQuality = selection.targetQuality,
                             returnedQuality = playData.quality,
                             selectedDashQuality = selection.actualQuality.takeIf { selection.isDashPlayback },
                             selectedDashCodec = selection.videoCodec,
                             selectedDashBandwidth = selection.videoBandwidth,
                             selectedAudioBandwidth = selection.audioBandwidth,
-                            mergedQualityIds = qualitySelectionState.qualityIds,
+                            mergedQualityIds = selection.qualityIds,
                             isLoggedIn = isLogin,
-                            isVip = isEffectiveVip
+                            isVip = isVip
                         )
-                    )
+                    }
                     
                     // 首屏只同步读取主账号会话缓存，不等待交互网络请求。
                     val cachedFollow = if (isLogin) ActionRepository.cachedFollowStatus(info.owner.mid) else false
@@ -727,9 +630,9 @@ class VideoPlaybackUseCase(
                         info = info,
                         playUrl = selection.videoUrl,
                         audioUrl = selection.audioUrl,
-                        related = relatedVideos,
+                        related = emptyList(),
                         quality = selection.actualQuality,
-                        resolvedTargetQuality = targetQn,
+                        resolvedTargetQuality = selection.targetQuality,
                         qualityIds = selection.qualityIds,
                         qualityLabels = selection.qualityLabels,
                         vipQualityIds = selection.vipQualityIds,
@@ -743,7 +646,7 @@ class VideoPlaybackUseCase(
                         audioFallbackReason = selection.audioFallbackReason,
                         emoteMap = emoteMap,
                         isLoggedIn = isLogin,
-                        isVip = isEffectiveVip, // Pass effective VIP status (true if actual VIP or Unlocked)
+                        isVip = isVip,
                         isFollowing = isFollowing,
                         isFavorited = isFavorited,
                         isLiked = isLiked,
@@ -763,7 +666,8 @@ class VideoPlaybackUseCase(
                     )
                 },
                 onFailure = { e ->
-                    val error = VideoLoadError.fromException(e)
+                    val error = if (e is NoPlayableStreamException) VideoLoadError.PlayUrlEmpty
+                        else VideoLoadError.fromException(e)
                     // 内容跳转及已确认的观看限制不属于请求风控失败。
                     if (error.isRetryable()) {
                         PlaybackCooldownManager.recordFailure(bvid, e.message ?: "unknown")
@@ -911,16 +815,19 @@ class VideoPlaybackUseCase(
         playbackSpeed: Float = 1.0f,
         videoCodecPreference: String = "hev1",
         videoSecondCodecPreference: String = "avc1",
-        isHevcSupported: Boolean = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(
+        isHevcSupported: Boolean = MediaUtils.isHevcSupportedForPlayback(
             appContext ?: NetworkModule.appContext
         ),
-        isAv1Supported: Boolean = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(
+        isAv1Supported: Boolean = MediaUtils.isAv1SupportedForPlayback(
+            appContext ?: NetworkModule.appContext
+        ),
+        isDolbyVisionSupported: Boolean = MediaUtils.isDolbyVisionSupported(
             appContext ?: NetworkModule.appContext
         ),
         isDolbyAudioSupported: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported(),
+            MediaUtils.isDolbyAtmosAudioSupported(),
         isDolbyAudioSoftwareDecoded: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbySoftwareAudioDecoderRequired(),
+            MediaUtils.isDolbySoftwareAudioDecoderRequired(),
         playWhenReady: Boolean = true,
         applyToPlayer: Boolean = true
     ): QualitySwitchResult? {
@@ -958,7 +865,8 @@ class VideoPlaybackUseCase(
             preferCodec = videoCodecPreference,
             secondPreferCodec = videoSecondCodecPreference,
             isHevcSupported = isHevcSupported,
-            isAv1Supported = isAv1Supported
+            isAv1Supported = isAv1Supported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
         ) ?: run {
             Logger.d("VideoPlaybackUseCase", " Cache exact match has no playable URL for $qualityId")
             return null
@@ -971,13 +879,8 @@ class VideoPlaybackUseCase(
         val videoUrl = match.getValidUrl()
         
         val dashCatalog = cachedDash ?: Dash(video = cachedVideos, audio = cachedAudios)
-        val audioSelection = resolveAudioStreamSelection(
-            dash = dashCatalog,
-            requestedAudioQuality = audioQualityPreference,
-            playbackSpeed = playbackSpeed,
-            isDolbyAudioSupported = isDolbyAudioSupported,
-            isDolbyAudioSoftwareDecoded = isDolbyAudioSoftwareDecoded
-        )
+        val candidates = collectAudioStreamCandidates(dashCatalog, isDolbyAudioSupported, isDolbyAudioSoftwareDecoded)
+        val audioSelection = resolveAudioStreamSelection(candidates, audioQualityPreference, playbackSpeed)
         val dashAudio = audioSelection.selected?.track
          
         val audioUrl = dashAudio?.getValidUrl()
@@ -992,6 +895,7 @@ class VideoPlaybackUseCase(
             playbackQualityMode = effectivePlaybackQualityMode,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
             isDolbyAudioSupported = isDolbyAudioSupported
         )
         if (videoUrl.isNotEmpty()) {
@@ -1011,11 +915,7 @@ class VideoPlaybackUseCase(
                 wasFallback = false,
                 adaptiveDashSource = adaptiveDashSource,
                 cachedDashVideos = cachedVideos,
-                cachedDashAudios = collectAudioStreamCandidates(
-                    dash = dashCatalog,
-                    isDolbyAudioSupported = isDolbyAudioSupported,
-                    isDolbyAudioSoftwareDecoded = isDolbyAudioSoftwareDecoded
-                ).map { it.track },
+                cachedDashAudios = candidates.map { it.track },
                 cachedDash = dashCatalog,
                 requestedAudioQuality = audioSelection.requestedPreferenceId,
                 selectedAudioQuality = audioSelection.selectedPreferenceId,
@@ -1043,16 +943,19 @@ class VideoPlaybackUseCase(
         playbackSpeed: Float = 1.0f,
         videoCodecPreference: String = "hev1",
         videoSecondCodecPreference: String = "avc1",
-        isHevcSupported: Boolean = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(
+        isHevcSupported: Boolean = MediaUtils.isHevcSupportedForPlayback(
             appContext ?: NetworkModule.appContext
         ),
-        isAv1Supported: Boolean = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(
+        isAv1Supported: Boolean = MediaUtils.isAv1SupportedForPlayback(
+            appContext ?: NetworkModule.appContext
+        ),
+        isDolbyVisionSupported: Boolean = MediaUtils.isDolbyVisionSupported(
             appContext ?: NetworkModule.appContext
         ),
         isDolbyAudioSupported: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported(),
+            MediaUtils.isDolbyAtmosAudioSupported(),
         isDolbyAudioSoftwareDecoded: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbySoftwareAudioDecoderRequired(),
+            MediaUtils.isDolbySoftwareAudioDecoderRequired(),
         playWhenReady: Boolean = true,
         applyToPlayer: Boolean = true
     ): QualitySwitchResult? {
@@ -1087,6 +990,7 @@ class VideoPlaybackUseCase(
             playbackQualityMode = effectivePlaybackQualityMode,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
             isDolbyAudioSupported = isDolbyAudioSupported,
             isDolbyAudioSoftwareDecoded = isDolbyAudioSoftwareDecoded
         ) ?: run {
@@ -1163,6 +1067,57 @@ class VideoPlaybackUseCase(
         }
     }
 
+    internal suspend fun resolveDownloadPlaybackSelection(
+        playUrlData: PlayUrlData,
+        targetQuality: Int,
+        audioQualityPreference: Int,
+    ): PlaybackSelectionResult? = withContext(Dispatchers.Default) {
+        val context = appContext ?: NetworkModule.appContext
+        val supportsDolbyVision = MediaUtils.isDolbyVisionSupported(context)
+        if (targetQuality == 126 && !supportsDolbyVision) return@withContext null
+        resolvePlaybackSelection(
+            playUrlData = playUrlData,
+            targetQuality = targetQuality,
+            audioQualityPreference = audioQualityPreference,
+            isDolbyVisionSupported = supportsDolbyVision,
+        )?.takeIf { it.isDashPlayback && it.actualQuality == targetQuality && !it.audioUrl.isNullOrBlank() }
+    }
+
+    private fun resolveInitialPlaybackSelection(
+        data: PlayUrlData,
+        defaultQuality: Int,
+        audioQuality: Int,
+        speed: Float,
+        codec: String,
+        secondCodec: String,
+        av1Supported: Boolean?,
+        hdrSupported: Boolean?,
+        dolbyVisionSupported: Boolean?,
+    ): PlaybackSelectionResult? {
+        val context = appContext ?: NetworkModule.appContext
+        val dolbyVision = dolbyVisionSupported ?: MediaUtils.isDolbyVisionSupported(context)
+        val target = when {
+            defaultQuality >= 127 -> resolveAutoHighestTargetQuality(
+                playableQualities = data.playableVideoQualityIds().ifEmpty { listOf(data.quality) },
+                isHdrSupported = hdrSupported ?: MediaUtils.isHdrSupported(context),
+                isDolbyVisionSupported = dolbyVision,
+            )
+            defaultQuality > 0 -> defaultQuality
+            else -> data.quality
+        }
+        return resolvePlaybackSelection(
+            playUrlData = data,
+            targetQuality = target,
+            audioQualityPreference = audioQuality,
+            playbackSpeed = speed,
+            videoCodecPreference = codec,
+            videoSecondCodecPreference = secondCodec,
+            isAv1Supported = av1Supported ?: MediaUtils.isAv1SupportedForPlayback(context),
+            isDolbyVisionSupported = dolbyVision,
+            lockSelectedQuality = true,
+        )
+    }
+
     fun resolvePlaybackSelection(
         playUrlData: PlayUrlData,
         targetQuality: Int,
@@ -1171,16 +1126,19 @@ class VideoPlaybackUseCase(
         videoCodecPreference: String = "hev1",
         videoSecondCodecPreference: String = "avc1",
         playbackQualityMode: PlaybackQualityMode = PlaybackQualityMode.AUTO,
-        isHevcSupported: Boolean = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(
+        isHevcSupported: Boolean = MediaUtils.isHevcSupportedForPlayback(
             appContext ?: NetworkModule.appContext
         ),
-        isAv1Supported: Boolean = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(
+        isAv1Supported: Boolean = MediaUtils.isAv1SupportedForPlayback(
+            appContext ?: NetworkModule.appContext
+        ),
+        isDolbyVisionSupported: Boolean = MediaUtils.isDolbyVisionSupported(
             appContext ?: NetworkModule.appContext
         ),
         isDolbyAudioSupported: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported(),
+            MediaUtils.isDolbyAtmosAudioSupported(),
         isDolbyAudioSoftwareDecoded: Boolean =
-            com.android.purebilibili.core.util.MediaUtils.isDolbySoftwareAudioDecoderRequired(),
+            MediaUtils.isDolbySoftwareAudioDecoderRequired(),
         allowPremiumApiOnlyQualities: Boolean = !VideoRepository.isAppApiCoolingDown(),
         lockSelectedQuality: Boolean = false,
     ): PlaybackSelectionResult? {
@@ -1194,16 +1152,14 @@ class VideoPlaybackUseCase(
             preferCodec = videoCodecPreference,
             secondPreferCodec = videoSecondCodecPreference,
             isHevcSupported = isHevcSupported,
-            isAv1Supported = isAv1Supported
+            isAv1Supported = isAv1Supported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
         )
-        val audioSelection = playUrlData.dash?.let { dash ->
-            resolveAudioStreamSelection(
-                dash = dash,
-                requestedAudioQuality = audioQualityPreference,
-                playbackSpeed = playbackSpeed,
-                isDolbyAudioSupported = isDolbyAudioSupported,
-                isDolbyAudioSoftwareDecoded = isDolbyAudioSoftwareDecoded
-            )
+        val candidates = playUrlData.dash?.let { dash ->
+            collectAudioStreamCandidates(dash, isDolbyAudioSupported, isDolbyAudioSoftwareDecoded)
+        }
+        val audioSelection = candidates?.let {
+            resolveAudioStreamSelection(it, audioQualityPreference, playbackSpeed)
         }
         val dashAudio = audioSelection?.selected?.track
         val videoUrl = getValidVideoUrl(dashVideo, playUrlData)
@@ -1227,25 +1183,18 @@ class VideoPlaybackUseCase(
             } else playbackQualityMode,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
             isDolbyAudioSupported = isDolbyAudioSupported
         )
         return PlaybackSelectionResult(
+            targetQuality = targetQuality,
             videoUrl = videoUrl,
             audioUrl = dashAudio?.getValidUrl(),
             actualQuality = dashVideo?.id ?: playUrlData.quality,
             isDashPlayback = dashVideo != null,
             adaptiveDashSource = adaptiveDashSource,
             cachedDashVideos = playUrlData.dash?.video ?: emptyList(),
-            cachedDashAudios = playUrlData.dash
-                ?.let { dash ->
-                    collectAudioStreamCandidates(
-                        dash = dash,
-                        isDolbyAudioSupported = isDolbyAudioSupported,
-                        isDolbyAudioSoftwareDecoded = isDolbyAudioSoftwareDecoded
-                    )
-                }
-                ?.map { it.track }
-                .orEmpty(),
+            cachedDashAudios = candidates.orEmpty().map { it.track },
             cachedDash = playUrlData.dash,
             requestedAudioQuality = audioSelection?.requestedPreferenceId ?: audioQualityPreference,
             selectedAudioQuality = audioSelection?.selectedPreferenceId ?: -1,
@@ -1272,6 +1221,7 @@ class VideoPlaybackUseCase(
         playbackQualityMode: PlaybackQualityMode,
         isHevcSupported: Boolean,
         isAv1Supported: Boolean,
+        isDolbyVisionSupported: Boolean,
         isDolbyAudioSupported: Boolean
     ): AdaptiveDashPlaybackSource? {
         val adaptiveTrackSet = dash?.let { sourceDash ->
@@ -1284,6 +1234,7 @@ class VideoPlaybackUseCase(
                 secondaryVideoCodec = videoSecondCodecPreference,
                 isHevcSupported = isHevcSupported,
                 isAv1Supported = isAv1Supported,
+                isDolbyVisionSupported = isDolbyVisionSupported,
                 isDolbyAudioSupported = isDolbyAudioSupported
             )
         } ?: return null
@@ -1381,10 +1332,9 @@ class VideoPlaybackUseCase(
 
     private fun getValidVideoUrl(dashVideo: DashVideo?, playData: PlayUrlData): String {
         return dashVideo?.getValidUrl()?.takeIf { it.isNotEmpty() }
-            ?: playData.dash?.video?.firstOrNull()?.baseUrl?.takeIf { it.isNotEmpty() }
+            ?: playData.dash?.video?.firstOrNull()?.getValidUrl()?.takeIf { it.isNotEmpty() }
             ?: playData.dash?.video?.firstOrNull()?.backupUrl?.firstOrNull()?.takeIf { it.isNotEmpty() }
-            ?: playData.durl?.firstOrNull()?.url?.takeIf { it.isNotEmpty() }
-            ?: playData.durl?.firstOrNull()?.backupUrl?.firstOrNull()
+            ?: playData.durl?.firstOrNull()?.getValidUrl()?.takeIf { it.isNotEmpty() }
             ?: ""
     }
 

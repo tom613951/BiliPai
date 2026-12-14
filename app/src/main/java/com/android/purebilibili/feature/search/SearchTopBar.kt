@@ -21,10 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -61,7 +64,7 @@ fun SearchTopBar(
     onSearch: (String) -> Unit,
     onClearQuery: () -> Unit,
     onFocusChanged: (Boolean) -> Unit = {},
-    placeholder: String = resolveSearchDefaultPlaceholder(),
+    placeholder: String = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w8h_search_placeholder_default),
     suggestedKeyword: String = "",
     focusRequester: androidx.compose.ui.focus.FocusRequester = remember { androidx.compose.ui.focus.FocusRequester() },
     autoFocusEnabled: Boolean = true,
@@ -77,15 +80,15 @@ fun SearchTopBar(
     miuixBackdrop: MiuixBackdrop? = null,
     includeStatusBarPadding: Boolean = true,
     trailingActions: (@Composable RowScope.() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    verticalPaddingDp: Int = SEARCH_TOP_BAR_VERTICAL_PADDING_DP,
+    onInputBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val componentSpacing = resolveSearchComponentSpacingSpec(LocalAppUiStyle.current)
     val topChromePolicy = rememberAppTopChromePolicy()
     val chromeSpec = remember(topChromePolicy) { resolveSearchChromeVisualSpec(topChromePolicy) }
     val inputHeightDp = rememberSearchInputHeightDp(chromeSpec.inputHeightDp)
-    val topBarRowMinHeightDp = remember(inputHeightDp) {
-        resolveSearchTopBarRowMinHeightDp(inputHeightDp)
-    }
+    val topBarRowMinHeightDp = resolveSearchTopBarRowMinHeightDp(inputHeightDp, verticalPaddingDp)
     val searchInteractionSource = remember { MutableInteractionSource() }
     val inputText = textFieldState.text.toString()
     val backIcon = rememberAppBackIcon()
@@ -195,14 +198,21 @@ fun SearchTopBar(
     Box(modifier = modifier.fillMaxWidth()) {
         Column {
             if (includeStatusBarPadding) {
-                Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                Spacer(
+                    modifier = Modifier.windowInsetsTopHeight(
+                        WindowInsets.statusBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+                    )
+                )
             }
 
             Row(
                 modifier = Modifier
                     .responsiveContentWidth()
                     .heightIn(min = topBarRowMinHeightDp.dp)
-                    .padding(horizontal = componentSpacing.horizontalPaddingDp.dp, vertical = (SEARCH_TOP_BAR_VERTICAL_PADDING_DP / 2).dp)
+                    .padding(
+                        horizontal = componentSpacing.horizontalPaddingDp.dp,
+                        vertical = (verticalPaddingDp / 2f).dp,
+                    )
                     .padding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal).asPaddingValues())
                     .then(entryMotionModifier),
                 verticalAlignment = Alignment.CenterVertically
@@ -253,6 +263,10 @@ fun SearchTopBar(
                         // 编辑区保持固定坐标，点按定位光标不触发整框回弹和按压叠光。
                         .searchTopChromeGlass(inputShape, inputHeightDp)
                         .onFocusChanged { onFocusChanged(it.isFocused) }
+                        // 联想框以输入框为锚点定位到其下方，与视频卡片更多弹窗共用宿主。
+                        .onGloballyPositioned { coordinates ->
+                            onInputBoundsChanged?.invoke(coordinates.boundsInWindow())
+                        }
                 )
 
                 if (trailingActions != null) {
@@ -344,7 +358,9 @@ private fun SearchTopBarInputField(
     val contentColor = AppSurfaceTokens.onSurface()
     val placeholderColor = AppSurfaceTokens.onSurfaceVariantSummary()
     val focusBorderColor = AppSurfaceTokens.primary()
-    val nativeMiuix = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()
+    val nativeMiuix = com.android.purebilibili.core.theme.LocalAppUiStyle.current ==
+        com.android.purebilibili.core.theme.AppUiStyle.MIUIX
+    val isGlassInput = containerColor.alpha <= 0.001f
     val textStyle = searchInputTextStyle().copy(
         color = contentColor,
         // Explicit line height avoids type-scale clipping in single-line fields.
@@ -359,11 +375,10 @@ private fun SearchTopBarInputField(
             modifier = modifier
                 .focusRequester(focusRequester)
                 .handwritingHandler()
+                .clip(fieldShape)
                 .then(
-                    if (containerColor.alpha > 0.001f) {
-                        Modifier
-                            .clip(fieldShape)
-                            .background(containerColor, fieldShape)
+                    if (!isGlassInput) {
+                        Modifier.background(containerColor, fieldShape)
                     } else {
                         Modifier
                     }
@@ -371,8 +386,8 @@ private fun SearchTopBarInputField(
                 .then(
                     if (isFocused) {
                         Modifier.border(
-                            width = 1.5.dp,
-                            color = focusBorderColor,
+                            width = if (isGlassInput) 1.dp else 1.5.dp,
+                            color = if (isGlassInput) focusBorderColor.copy(alpha = 0.45f) else focusBorderColor,
                             shape = fieldShape
                         )
                     } else {

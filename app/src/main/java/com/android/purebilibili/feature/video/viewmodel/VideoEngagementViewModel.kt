@@ -123,7 +123,10 @@ data class VideoEngagementUiState(
 }
 
 sealed interface VideoEngagementEvent {
-    data class Message(val text: String) : VideoEngagementEvent
+    data class Message(
+        val text: String,
+        val isLikeFeedback: Boolean = false,
+    ) : VideoEngagementEvent
     data class CoinSucceeded(
         val subject: VideoSubjectSnapshot,
         val accountSession: Any,
@@ -423,7 +426,7 @@ class VideoEngagementViewModel(
         if (state.subject == null) return
         val session = interactionSession()
         if (state.coinCount >= state.coinLimit) {
-            emitMessage(if (state.isRepost) "转载视频最多投1个硬币" else "已投满2个硬币")
+            emitMessage(if (state.isRepost) w10bStr(com.android.purebilibili.R.string.w10b_coin_repost_max_1, "转载视频最多投1个硬币") else w10bStr(com.android.purebilibili.R.string.w10b_coin_max_2, "已投满2个硬币"))
             return
         }
         _uiState.update { it.copy(coinDialogVisible = true, userCoinBalance = null) }
@@ -471,7 +474,7 @@ class VideoEngagementViewModel(
                             query = { actions.queryFollowStatus(targetMid) },
                         ).getOrElse {
                             it.rethrowCancellation()
-                            if (isCurrent(state, session)) emitMessage("关注状态获取失败，请稍后重试")
+                            if (isCurrent(state, session)) emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_follow_status_failed, "关注状态获取失败，请稍后重试"))
                             return@withLock
                         }
                         if (!isCurrent(state, session)) return@withLock
@@ -491,7 +494,7 @@ class VideoEngagementViewModel(
                             ?: actions.queryFollowStatus(targetMid)
                                 .getOrElse {
                                     it.rethrowCancellation()
-                                    if (isCurrent(state, session)) emitMessage("关注状态尚未确认，请稍后重试")
+                                    if (isCurrent(state, session)) emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_follow_status_unconfirmed, "关注状态尚未确认，请稍后重试"))
                                     return@withLock
                                 }
                     }
@@ -519,7 +522,7 @@ class VideoEngagementViewModel(
                         }
                         .onFailure {
                             it.rethrowCancellation()
-                            if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                            if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
                         }
                 }
             } finally {
@@ -554,7 +557,12 @@ class VideoEngagementViewModel(
                         query = { actions.queryLikeStatus(targetAid) },
                     ).getOrElse {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage("点赞状态获取失败，请稍后重试")
+                        if (isCurrent(state, session)) {
+                            emitMessage(
+                                w10bStr(com.android.purebilibili.R.string.w10b_like_status_failed, "点赞状态获取失败，请稍后重试"),
+                                isLikeFeedback = true,
+                            )
+                        }
                         return@withLock
                     }
                     if (!isCurrent(state, session)) return@withLock
@@ -587,14 +595,21 @@ class VideoEngagementViewModel(
                         }
                         onResult?.invoke(liked)
                         val easterEggEnabled = appContext?.let(SettingsManager::isEasterEggEnabledSync) == true
-                        emitMessage(
-                            if (liked && easterEggEnabled) EasterEggs.getLikeMessage()
-                            else if (liked) "已点赞" else "已取消点赞"
-                        )
+                        val message = when {
+                            liked && easterEggEnabled -> EasterEggs.getLikeMessage()
+                            liked -> w10bStr(com.android.purebilibili.R.string.w10b_liked, "已点赞")
+                            else -> w10bStr(com.android.purebilibili.R.string.w10b_unliked, "已取消点赞")
+                        }
+                        emitMessage(message, isLikeFeedback = true)
                     }
                     .onFailure {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                        if (isCurrent(state, session)) {
+                            emitMessage(
+                                it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"),
+                                isLikeFeedback = true,
+                            )
+                        }
                     }
             }
         }
@@ -632,45 +647,54 @@ class VideoEngagementViewModel(
                                     else current.likeCount,
                             )
                         }
-                        emitMessage(if (disliked) "已点踩" else "已取消点踩")
+                        emitMessage(if (disliked) w10bStr(com.android.purebilibili.R.string.w10b_disliked, "已点踩") else w10bStr(com.android.purebilibili.R.string.w10b_undisliked, "已取消点踩"))
                     }
                     .onFailure {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                        if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
                     }
             }
         }
     }
 
-    fun toggleFavorite() {
+    fun toggleFavorite() = toggleFavorite(onSaved = null)
+
+    internal fun quickSaveFavorite(onSaved: (VideoSubjectSnapshot, Any) -> Unit) =
+        toggleFavorite(onSaved = onSaved)
+
+    private fun toggleFavorite(onSaved: ((VideoSubjectSnapshot, Any) -> Unit)?) {
         val state = _uiState.value
         val subject = state.subject ?: return
         val session = interactionSession()
         launchMutation {
             likeToggleMutex.withLock {
                 if (!isCurrent(state, session)) return@withLock
-            actions.toggleFavorite(subject.aid, _uiState.value.isFavorited, subject.bvid)
-                .onSuccess { favorited ->
-                    if (!isCurrent(state, session)) return@onSuccess
-                    locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
-                    _uiState.update { current ->
-                        if (isCurrent(state, session)) {
-                            current.copy(
-                                isFavorited = favorited,
-                                favoriteCount = (
-                                    current.favoriteCount +
-                                        if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1
-                                    ).coerceAtLeast(0)
-                            )
-                        } else current
+                actions.toggleFavorite(subject.aid, _uiState.value.isFavorited, subject.bvid)
+                    .onSuccess { favorited ->
+                        if (!isCurrent(state, session)) return@onSuccess
+                        locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
+                        _uiState.update { current ->
+                            if (isCurrent(state, session)) {
+                                current.copy(
+                                    isFavorited = favorited,
+                                    favoriteCount = (
+                                        current.favoriteCount +
+                                            if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1
+                                        ).coerceAtLeast(0)
+                                )
+                            } else current
+                        }
+                        _events.send(VideoEngagementEvent.InvalidateFavoriteFolders)
+                        if (favorited && onSaved != null) {
+                            onSaved(subject, state.accountSession)
+                        } else {
+                            emitMessage(if (favorited) w10bStr(com.android.purebilibili.R.string.w10b_favorited, "已收藏") else w10bStr(com.android.purebilibili.R.string.w10b_unfavorited, "已取消收藏"))
+                        }
                     }
-                    _events.send(VideoEngagementEvent.InvalidateFavoriteFolders)
-                    emitMessage(if (favorited) "已收藏" else "已取消收藏")
-                }
-                .onFailure {
-                    it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "收藏操作失败")
-                }
+                    .onFailure {
+                        it.rethrowCancellation()
+                        if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_favorite_failed, "收藏操作失败"))
+                    }
             }
         }
     }
@@ -688,12 +712,12 @@ class VideoEngagementViewModel(
                             current.copy(isInWatchLater = inWatchLater)
                         } else current
                     }
-                    emitMessage(if (inWatchLater) "已添加到稍后再看" else "已从稍后再看移除")
+                    emitMessage(if (inWatchLater) w10bStr(com.android.purebilibili.R.string.w10b_watch_later_added, "已添加到稍后再看") else w10bStr(com.android.purebilibili.R.string.w10b_removed_watch_later, "已从稍后再看移除"))
                 }
                 .onFailure {
                     it.rethrowCancellation()
                     if (_uiState.value.subject?.generation == subject.generation) {
-                        emitMessage(it.message ?: "操作失败")
+                        emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
                     }
                 }
         }
@@ -704,7 +728,7 @@ class VideoEngagementViewModel(
         val subject = state.subject ?: return
         val session = interactionSession()
         if (alsoLike && !state.likeStatusKnown) {
-            emitMessage("点赞状态尚未确认，请取消附带点赞后重试")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_like_unconfirmed_coin, "点赞状态尚未确认，请取消附带点赞后重试"))
             return
         }
         setCoinDialogVisible(false)
@@ -713,7 +737,7 @@ class VideoEngagementViewModel(
             if (!isCurrent(state, session) || (alsoLike && !_uiState.value.likeStatusKnown)) return@withLock
             val latest = _uiState.value
             if (count < 1 || count > latest.coinLimit - latest.coinCount) {
-                emitMessage("投币数量超过当前视频的剩余额度")
+                emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_coin_exceeded, "投币数量超过当前视频的剩余额度"))
                 return@withLock
             }
             actions.doCoin(subject.aid, count, alsoLike, subject.bvid)
@@ -737,11 +761,11 @@ class VideoEngagementViewModel(
                     }
                     _events.trySend(VideoEngagementEvent.CoinSucceeded(subject, state.accountSession))
                     val easterEggEnabled = appContext?.let(SettingsManager::isEasterEggEnabledSync) == true
-                    emitMessage(if (easterEggEnabled) EasterEggs.getCoinMessage() else "投币成功")
+                    emitMessage(if (easterEggEnabled) EasterEggs.getCoinMessage() else w10bStr(com.android.purebilibili.R.string.w10b_coin_success, "投币成功"))
                 }
                 .onFailure {
                     it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "投币失败")
+                    if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_coin_failed, "投币失败"))
                 }
             }
         }
@@ -760,7 +784,7 @@ class VideoEngagementViewModel(
         val targetBvid = bvid ?: state.subject?.bvid ?: return
         if (targetAid != state.subject?.aid || targetBvid != state.subject?.bvid) return
         if (!state.likeStatusKnown) {
-            emitMessage("点赞状态尚未确认，请稍后重试")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_like_status_unconfirmed, "点赞状态尚未确认，请稍后重试"))
             return
         }
         if (!canSubmitVideoTripleAction(
@@ -787,7 +811,7 @@ class VideoEngagementViewModel(
                 )
             ) return@withLock
             val actionState = _uiState.value
-            emitMessage("正在三连")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_tripling, "正在三连"))
             actions.doTripleAction(targetAid, actionState.coinLimit)
                 .onSuccess { result ->
                     if (!isCurrent(state, session)) return@onSuccess
@@ -871,7 +895,7 @@ class VideoEngagementViewModel(
                 }
                 .onFailure {
                     it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "三连失败")
+                    if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_triple_failed, "三连失败"))
                 }
             }
             } finally {
@@ -937,8 +961,8 @@ class VideoEngagementViewModel(
         }
     }
 
-    internal fun emitMessage(message: String) {
-        viewModelScope.launch { _events.send(VideoEngagementEvent.Message(message)) }
+    internal fun emitMessage(message: String, isLikeFeedback: Boolean = false) {
+        viewModelScope.launch { _events.send(VideoEngagementEvent.Message(message, isLikeFeedback)) }
     }
 }
 

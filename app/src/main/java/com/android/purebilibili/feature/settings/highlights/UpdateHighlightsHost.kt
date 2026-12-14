@@ -67,6 +67,7 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.UpdateHighlightsStore
 import com.android.purebilibili.core.theme.*
 import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.AppModalBottomSheet
@@ -83,6 +84,8 @@ import com.android.purebilibili.core.ui.components.appVerticalScroll as vertical
 import com.android.purebilibili.feature.settings.DarkThemeStyle
 import com.android.purebilibili.feature.settings.DonateDialog
 import com.android.purebilibili.feature.settings.DonationDialogOrigin
+import com.android.purebilibili.feature.settings.SettingsIconRole
+import com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +93,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import androidx.compose.ui.res.stringResource
 
 internal val LocalUpdateHighlightNavigator = staticCompositionLocalOf<(UpdateHighlightAction) -> Unit> { {} }
 
@@ -239,7 +245,7 @@ internal fun UpdateHighlightsHost(
     if (snapshot != null || applied) {
         AppAlertDialog(
             onDismissRequest = ::dismiss,
-            title = { Text(if (applied) "已应用新配色" else "预览 CMF 配色") },
+            title = { Text(if (applied) localizedString(R.string.w16a_hl_cmf_applied, "已应用新配色") else localizedString(R.string.w16a_hl_cmf_preview, "预览 CMF 配色")) },
             text = {
                 Column(
                     modifier = Modifier
@@ -248,11 +254,11 @@ internal fun UpdateHighlightsHost(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (applied) {
-                        Text("已启用 Standard · Cmf · SPEC_2026。可随时在外观设置中选择其他配色。")
+                        Text(localizedString(R.string.w16a_hl_cmf_enabled_msg, "已启用 Standard · Cmf · SPEC_2026。可随时在外观设置中选择其他配色。"))
                     } else if (snapshot != null) {
-                        Text("应用后将切换为 Standard · Cmf · SPEC_2026，保留颜色来源、种子色、对比度及高级覆盖色。")
+                        Text(localizedString(R.string.w16a_hl_cmf_apply_hint, "应用后将切换为 Standard · Cmf · SPEC_2026，保留颜色来源、种子色、对比度及高级覆盖色。"))
                         CmfComparison(snapshot, glassEnabled)
-                        Text("仅预览不会保存设置。", style = MaterialTheme.typography.bodySmall)
+                        Text(localizedString(R.string.w16a_hl_cmf_prev_hint, "仅预览不会保存设置。"), style = MaterialTheme.typography.bodySmall)
                     }
                     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -260,7 +266,7 @@ internal fun UpdateHighlightsHost(
             confirmButton = {
                 if (snapshot != null && !applied) {
                     if (applying) {
-                        Text("正在应用…")
+                        Text(localizedString(R.string.w16a_applying, "正在应用…"))
                     } else {
                         AppDialogAction(onClick = {
                             if (applying) return@AppDialogAction
@@ -272,23 +278,23 @@ internal fun UpdateHighlightsHost(
                                         previewSnapshot = null
                                     } else {
                                         previewSnapshot = null
-                                        message = "设置已发生变化，请重新预览后再应用。"
+                                        message = localizedString(R.string.w16a_hl_cmf_stale, "设置已发生变化，请重新预览后再应用。")
                                     }
                                 } catch (_: IOException) {
-                                    message = "保存失败，请稍后重试。"
+                                    message = localizedString(R.string.w16a_save_fail_later, "保存失败，请稍后重试。")
                                 } finally {
                                     applying = false
                                 }
                             }
-                        }) { Text("应用新配色") }
+                        }) { Text(localizedString(R.string.w16a_hl_apply_palette_btn, "应用新配色")) }
                     }
                 } else {
-                    AppDialogAction(onClick = ::dismiss) { Text("完成") }
+                    AppDialogAction(onClick = ::dismiss) { Text(localizedString(R.string.w11_done, "完成")) }
                 }
             },
             dismissButton = {
                 if (snapshot != null && !applying) {
-                    AppDialogAction(onClick = { previewSnapshot = null; message = null }) { Text("返回") }
+                    AppDialogAction(onClick = { previewSnapshot = null; message = null }) { Text(localizedString(R.string.w11_back, "返回")) }
                 }
             },
         )
@@ -301,11 +307,6 @@ internal fun UpdateHighlightsHost(
     val listScrollState = rememberScrollState()
     val primaryTextColor = AppContentColors.primaryText()
     val secondaryTextColor = AppContentColors.secondaryText()
-    val buttonContainerColor = if (glassEnabled) {
-        primaryTextColor.copy(alpha = 0.10f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
 
     fun handleFeatureClick(feature: UpdateHighlight) {
         val action = feature.action ?: return
@@ -330,6 +331,12 @@ internal fun UpdateHighlightsHost(
     }
 
     AppModalBottomSheet(onDismissRequest = ::dismiss) {
+        val sheetGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+        val buttonContainerColor = if (sheetGlassEnabled) {
+            primaryTextColor.copy(alpha = 0.10f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -343,17 +350,18 @@ internal fun UpdateHighlightsHost(
                     .padding(horizontal = 4.dp)
                     .gentleUpdateHighlightEntrance(index = 0, enabled = entranceEnabled),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 AppText(
-                    text = "更新内容",
+                    text = localizedString(R.string.w16a_hl_sheet_title, "更新内容"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = primaryTextColor,
+                    modifier = Modifier.weight(1f),
                 )
                 AppText(
-                    text = "v$displayVersionName",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = "v$displayVersionName · ${BuildConfig.VERSION_CODE}",
+                    style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
                     color = secondaryTextColor,
                 )
             }
@@ -362,7 +370,7 @@ internal fun UpdateHighlightsHost(
 
             AppHorizontalDivider(
                 thickness = 0.5.dp,
-                color = AppSurfaceTokens.divider().copy(alpha = if (glassEnabled) 0.28f else 0.5f),
+                color = AppSurfaceTokens.divider().copy(alpha = if (sheetGlassEnabled) 0.28f else 0.5f),
             )
 
             // 直接铺在弹窗底面的原生图文列表，无嵌套白盒、无彩色小方块
@@ -424,7 +432,7 @@ internal fun UpdateHighlightsHost(
             ) {
                 if (features.isEmpty()) {
                     AppText(
-                        text = "当前版本暂无更新说明。",
+                        text = localizedString(R.string.w16a_hl_no_notes, "当前版本暂无更新说明。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = secondaryTextColor,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 20.dp),
@@ -436,9 +444,9 @@ internal fun UpdateHighlightsHost(
                             !isUpdateHighlightAlreadyEnabled(feature, currentSettings)
                         val clickable = feature.action != null && (!isCmfPreview || enabled)
                         val statusHint = when {
-                            isUpdateHighlightAlreadyEnabled(feature, currentSettings) -> "已启用"
+                            isUpdateHighlightAlreadyEnabled(feature, currentSettings) -> localizedString(R.string.w15_enabled, "已启用")
                             isCmfPreview && !canPreviewUpdateHighlight(feature, currentSettings) ->
-                                "切换到 MD3 自定义配色后可预览"
+                                localizedString(R.string.w16a_hl_need_md3_custom, "切换到 MD3 自定义配色后可预览")
                             else -> null
                         }
                         UpdateHighlightListRow(
@@ -455,7 +463,7 @@ internal fun UpdateHighlightsHost(
                             AppHorizontalDivider(
                                 modifier = Modifier.padding(start = 38.dp, end = 4.dp),
                                 thickness = 0.5.dp,
-                                color = AppSurfaceTokens.divider().copy(alpha = if (glassEnabled) 0.22f else 0.36f),
+                                color = AppSurfaceTokens.divider().copy(alpha = if (sheetGlassEnabled) 0.22f else 0.36f),
                             )
                         }
                     }
@@ -478,7 +486,7 @@ internal fun UpdateHighlightsHost(
                 onClick = ::dismiss,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = AppChromeSizeTokens.MinimumTouchTarget)
                     .gentleUpdateHighlightEntrance(
                         index = (features.size + 1).coerceAtMost(6),
                         enabled = entranceEnabled,
@@ -488,7 +496,7 @@ internal fun UpdateHighlightsHost(
                 contentColor = primaryTextColor,
             ) {
                 AppText(
-                    text = "关闭",
+                    text = localizedString(R.string.w15_off, "关闭"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = primaryTextColor,
@@ -601,6 +609,7 @@ private fun UpdateHighlightListRow(
     }
 }
 
+@Composable
 private fun resolveUpdateHighlightIcon(feature: UpdateHighlight): ImageVector = when (feature.icon) {
     UpdateHighlightIcon.SPEED -> Icons.Outlined.Speed
     UpdateHighlightIcon.CONTENT_CUT -> Icons.Outlined.EditNote
@@ -618,7 +627,17 @@ private fun resolveUpdateHighlightIcon(feature: UpdateHighlight): ImageVector = 
     UpdateHighlightIcon.PLAY_CIRCLE -> Icons.Outlined.PlayCircle
     UpdateHighlightIcon.HOME -> Icons.Outlined.Home
     UpdateHighlightIcon.TUNE -> Icons.Outlined.Tune
-    UpdateHighlightIcon.AUTO_AWESOME -> Icons.Outlined.AutoAwesome
+    UpdateHighlightIcon.FOLDABLE_HINGE -> rememberSettingsSemanticIcon(SettingsIconRole.FOLDABLE_UNFOLD_EFFECT)
+    UpdateHighlightIcon.PREDICTIVE_BACK_GESTURE -> rememberSettingsSemanticIcon(SettingsIconRole.PREDICTIVE_BACK_GESTURE)
+    UpdateHighlightIcon.VIDEO_COMPANION -> rememberSettingsSemanticIcon(SettingsIconRole.VIDEO_COMPANION)
+    UpdateHighlightIcon.PLAYBACK_QUEUE -> rememberSettingsSemanticIcon(SettingsIconRole.AUTO_PLAY_NEXT)
+    UpdateHighlightIcon.CREATOR_PROFILE -> rememberSettingsSemanticIcon(SettingsIconRole.HOME_UP_AVATAR)
+    UpdateHighlightIcon.TOGGLE_SWITCH -> rememberSettingsSemanticIcon(SettingsIconRole.SWITCH_THUMB_MODE)
+    UpdateHighlightIcon.TRANSITION_CURVE -> rememberSettingsSemanticIcon(SettingsIconRole.CARD_TRANSITION_MOTION)
+    UpdateHighlightIcon.CHAPTER_SEGMENTS -> rememberSettingsSemanticIcon(SettingsIconRole.CHAPTER_DISPLAY)
+    UpdateHighlightIcon.NETWORK_SHIELD -> rememberSettingsSemanticIcon(SettingsIconRole.PERMISSION)
+    UpdateHighlightIcon.SEARCH -> rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_SEARCH_RECOMMENDATION)
+    UpdateHighlightIcon.SWIPE_COLLAPSE -> rememberSettingsSemanticIcon(SettingsIconRole.HOME_HEADER_COLLAPSE)
     null -> when (feature.action) {
         UpdateHighlightAction.OPEN_DONATE -> Icons.Outlined.FavoriteBorder
         UpdateHighlightAction.OPEN_PLUGINS_SETTINGS -> Icons.Outlined.Speed
@@ -660,15 +679,15 @@ private fun CmfComparison(settings: AppThemeSettings, glassEnabled: Boolean, mod
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         palettes.forEach { (dark, current, candidate) ->
-            Text(if (dark) "深色模式" else "浅色模式", style = MaterialTheme.typography.titleSmall)
-            listOf("当前" to current, "CMF" to candidate).forEach { (label, scheme) ->
+            Text(if (dark) stringResource(R.string.theme_mode_dark) else stringResource(R.string.theme_mode_light), style = MaterialTheme.typography.titleSmall)
+            listOf(localizedString(R.string.w15_current, "当前") to current, "CMF" to candidate).forEach { (label, scheme) ->
                 Column(
                     Modifier.fillMaxWidth().background(scheme.surface).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("$label · 主要文字", color = scheme.onSurface)
-                    Text("说明文字", color = scheme.onSurfaceVariant)
-                    Text("选中状态", color = scheme.onSecondaryContainer,
+                    Text(stringResource(R.string.w16a_hl_primary_text_fmt, label), color = scheme.onSurface)
+                    Text(stringResource(R.string.w16a_hl_sub_text), color = scheme.onSurfaceVariant)
+                    Text(stringResource(R.string.appearance_theme_preview_selected), color = scheme.onSecondaryContainer,
                         modifier = Modifier.background(scheme.secondaryContainer).padding(8.dp))
                 }
             }

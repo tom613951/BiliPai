@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.android.purebilibili.R
 import com.android.purebilibili.core.store.SettingsIconGlyphs
+import com.android.purebilibili.core.ui.AppHapticScene
 import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.rememberAppSemanticVisualPolicy
 
@@ -28,7 +29,7 @@ internal enum class SettingsIconRole(
     ABOUT_SUPPORT(R.drawable.ic_settings_help_about_24),
     APPEARANCE(R.drawable.ms_palette_24, R.drawable.ph_paint_brush_broad_24),
     ABOUT_CARD_SHAPE(R.drawable.ic_settings_about_card_shape_24),
-    ANIMATION(R.drawable.ms_animation_24, R.drawable.ph_film_strip_24),
+    ANIMATION(R.drawable.ic_settings_animation_haptics_24),
     PLAYBACK(R.drawable.ms_play_circle_24, R.drawable.ph_play_circle_24),
     BOTTOM_BAR(R.drawable.ms_widgets_24, R.drawable.ph_square_half_bottom_24),
     PERMISSION(R.drawable.ms_security_24, R.drawable.ph_shield_check_24),
@@ -45,13 +46,16 @@ internal enum class SettingsIconRole(
     LIST_IMAGE_QUALITY(R.drawable.ic_settings_list_image_quality_24),
     PREVIEW_IMAGE_QUALITY(R.drawable.ic_settings_preview_image_quality_24),
     DARK_IMAGE_DIM(R.drawable.ic_settings_dark_image_dim_24),
+    PREVIEW_IMAGE_ROTATE(R.drawable.ic_settings_rotation_sensitivity_24),
     SCROLL_FEEDBACK(R.drawable.ic_settings_scroll_feedback_24),
     PLAYER_CONTROLS_TIMEOUT(R.drawable.ic_settings_player_controls_timeout_24),
+    REFRESH_LOCATOR_BUTTON(R.drawable.ph_crosshair_simple_24),
     REFRESH_LOCATOR_DURATION(R.drawable.ic_settings_refresh_locator_duration_24),
     PLAYER_ADJUSTMENT_PERSISTENCE(R.drawable.ic_settings_player_adjustments_24),
     PLAYER_ROTATION_SENSITIVITY(R.drawable.ic_settings_rotation_sensitivity_24),
     DYNAMIC_VISIBILITY_CHECK(R.drawable.ic_settings_dynamic_visibility_check_24),
     RECOMMEND_RETENTION(R.drawable.ic_settings_recommend_retention_24),
+    HOME_BACKGROUND_AUTO_REFRESH(R.drawable.ms_update_24, R.drawable.ph_clock_countdown_24),
     CLEAR_CACHE(R.drawable.ms_delete_outline_24, R.drawable.ph_trash_24),
     AUTO_CLEAR_CACHE(R.drawable.ms_auto_delete_24),
     CACHE_CAPACITY_LIMIT(R.drawable.ms_storage_fill_24, R.drawable.ph_hard_drives_24),
@@ -89,6 +93,7 @@ internal enum class SettingsIconRole(
     DYNAMIC_PREVIEW_TEXT(R.drawable.ms_text_snippet_24, R.drawable.ph_article_24),
     DYNAMIC_TAB_VISIBILITY(R.drawable.ms_visibility_24, R.drawable.ph_eye_24),
     DYNAMIC_UP_LIST(R.drawable.ic_settings_dynamic_up_list_24),
+    DYNAMIC_UP_LIST_SORT(R.drawable.ms_swap_vert_24),
     EASTER_EGG(R.drawable.ms_auto_awesome_24, R.drawable.ph_sparkle_24),
     AUTO_CHECK_UPDATE(R.drawable.ms_update_24, R.drawable.ph_clock_countdown_24),
     BUILD_SOURCE(R.drawable.ms_tag_24, R.drawable.ph_tag_24),
@@ -129,6 +134,7 @@ internal enum class SettingsIconRole(
     AUDIO_SPECTRUM(R.drawable.ic_settings_cover_pulse_24),
     STARTUP_RESUME(R.drawable.ms_resume_24, R.drawable.ph_play_pause_24),
     NEXT_VIDEO_HINT(R.drawable.ms_preview_24, R.drawable.ph_eyes_24),
+    COMPLETION_KEEPSAKE_PROMPT(R.drawable.ms_auto_awesome_24, R.drawable.ph_sparkle_24),
     VIDEO_CONTENT_NOTICE(R.drawable.ms_report_24, R.drawable.ph_flag_24),
     DYNAMIC_CONTENT_NOTICE(R.drawable.ic_settings_dynamic_warning_24),
     MEMBER_SHOP(R.drawable.ic_settings_member_shop_24),
@@ -162,6 +168,7 @@ internal enum class SettingsIconRole(
     BOTTOM_BAR_SCROLL_COMPACT(R.drawable.ic_settings_bottom_bar_compact_24),
     NAVIGATION_DOCK_PLACEMENT(R.drawable.ic_settings_navigation_dock_placement_24),
     LIST_SCOPED_SEARCH(R.drawable.ms_find_in_page_24, R.drawable.ph_list_magnifying_glass_24),
+    FOREGROUND_NOTIFICATION(R.drawable.ms_dialogs_24, R.drawable.ph_app_window_24),
     NOTIFICATION_DELIVERY_MODE(R.drawable.ms_notification_settings_24, R.drawable.ph_bell_simple_ringing_24),
     HOME_UP_AVATAR(R.drawable.ms_account_circle_24, R.drawable.ph_user_circle_24),
     FULL_VIDEO_CARD_CONTENT(R.drawable.ms_notes_24, R.drawable.ph_article_24),
@@ -171,6 +178,7 @@ internal enum class SettingsIconRole(
     CARD_ENTRANCE_ANIMATION(R.drawable.ms_auto_awesome_motion_24, R.drawable.ph_stack_24),
     CARD_TRANSITION_ANIMATION(R.drawable.ic_settings_card_transition_24),
     CARD_TRANSITION_METHOD(R.drawable.ic_settings_transition_method_24, R.drawable.ic_settings_transition_method_24),
+    CARD_TRANSITION_MOTION(R.drawable.ic_settings_transition_curve_24, R.drawable.ic_settings_transition_curve_24),
     CARD_REMOVAL_DISSOLVE(R.drawable.ic_settings_card_removal_dissolve_24, R.drawable.ic_settings_card_removal_dissolve_24),
     LIVE_SURFACE_TRANSITION(R.drawable.ms_movie_24, R.drawable.ph_film_slate_24),
     PREDICTIVE_BACK(R.drawable.ms_arrow_back_24, R.drawable.ph_arrow_left_24),
@@ -193,6 +201,7 @@ internal enum class SettingsIconRole(
     STOP_ON_EXIT(R.drawable.ms_stop_circle_24, R.drawable.ph_stop_circle_24),
     BACKGROUND_PLAYBACK(R.drawable.ms_music_note_24, R.drawable.ph_music_note_24),
     PLAYLIST_AUTO_CONTINUE(R.drawable.ms_queue_play_next_24, R.drawable.ph_queue_24),
+    SPACE_COLLECTION_CONTINUE_TO_UPLOADS(R.drawable.ms_folder_shared_24, R.drawable.ph_folder_user_24),
     AUDIO_FOCUS(R.drawable.ms_headphones_24, R.drawable.ph_headphones_24),
     SLIDE_VOLUME_BRIGHTNESS(R.drawable.ms_swap_vert_24, R.drawable.ph_arrows_down_up_24),
     PIP_DANMAKU(R.drawable.ms_textsms_24, R.drawable.ph_chat_centered_text_24),
@@ -212,6 +221,7 @@ internal enum class SettingsIconRole(
     LANDSCAPE_BACK_COMMENTS(R.drawable.ic_settings_landscape_back_comments_24),
     FULLSCREEN_GESTURE_REVERSE(R.drawable.ms_swipe_vertical_24, R.drawable.ph_arrows_vertical_24),
     IMMERSIVE_STATUS_BAR(R.drawable.ms_fullscreen_24, R.drawable.ph_corners_out_24),
+    HIDE_GLOBAL_STATUS_BAR(R.drawable.ic_settings_hide_status_bar_24),
     AUTO_ENTER_FULLSCREEN(R.drawable.ms_open_in_full_24, R.drawable.ph_arrows_out_24),
     AUTO_EXIT_FULLSCREEN(R.drawable.ms_fullscreen_exit_24, R.drawable.ph_corners_in_24),
     FULLSCREEN_LOCK(R.drawable.ms_screen_lock_rotation_24, R.drawable.ph_lock_key_24),
@@ -230,6 +240,7 @@ internal enum class SettingsIconRole(
     AUTO_PLAY_ON_OPEN(R.drawable.ms_play_arrow_24, R.drawable.ph_play_24),
     STARTUP_PORTRAIT_FEED(R.drawable.ms_vertical_align_top_24, R.drawable.ph_arrow_line_up_24),
     HOME_HERO_AUTOPLAY(R.drawable.ms_smart_display_24, R.drawable.ph_monitor_play_24),
+    PODCAST_VIDEO_PREVIEW(R.drawable.ms_smart_display_24, R.drawable.ph_monitor_play_24),
     AUTO_PLAY_NEXT(R.drawable.ms_playlist_play_24, R.drawable.ph_playlist_24),
     VIDEO_NOTE_COLLAPSE(R.drawable.ms_short_text_24, R.drawable.ph_text_align_right_24),
     DANMAKU_TAP(R.drawable.ic_settings_danmaku_tap_24),
@@ -242,13 +253,17 @@ internal enum class SettingsIconRole(
     HOME_HERO_CAROUSEL(R.drawable.ms_view_day_24, R.drawable.ph_images_square_24),
     HOME_ONLINE_COUNT(R.drawable.ms_groups_24, R.drawable.ph_users_three_24),
     PORTRAIT_STORY_ENTRY(R.drawable.ms_stay_current_portrait_24, R.drawable.ph_device_mobile_24),
-    FULLSCREEN_PORTRAIT_FEED(R.drawable.ms_smart_display_24, R.drawable.ph_monitor_play_24),
     DISPLAY_SCALE(R.drawable.ms_zoom_out_map_24, R.drawable.ph_arrows_out_cardinal_24),
     UI_ENTRANCE_ANIMATION(R.drawable.ms_motion_photos_on_24, R.drawable.ph_aperture_24),
+    FOLDABLE_UNFOLD_EFFECT(R.drawable.ic_settings_foldable_unfold_24),
+    FOLDABLE_UNFOLD_INTENSITY(R.drawable.ic_settings_foldable_unfold_intensity_24),
+    FOLDABLE_UNFOLD_MODE(R.drawable.ic_settings_foldable_unfold_mode_24),
+    FOLDABLE_UNFOLD_DIAGNOSTICS(R.drawable.ms_troubleshoot_24, R.drawable.ph_detective_24),
     FULLSCREEN_SWIPE_BACK(R.drawable.ms_swipe_right_24, R.drawable.ph_hand_swipe_right_24),
     FOLLOW_BUTTON(R.drawable.ms_person_add_24, R.drawable.ph_user_plus_24),
     PRIVACY_HISTORY(R.drawable.ms_history_toggle_off_24),
     PRIVACY_SEARCH_RECOMMENDATION(R.drawable.ms_search_24, R.drawable.ph_magnifying_glass_24),
+    SEARCH_AUTOCOMPLETE(R.drawable.ms_manage_search_24, R.drawable.ph_list_magnifying_glass_24),
     SEARCH_HOT_SECTION(R.drawable.ms_trending_up_24, R.drawable.ph_trend_up_24),
     SEARCH_HISTORY_SECTION(R.drawable.ms_history_24, R.drawable.ph_clock_afternoon_24),
     SEARCH_DISCOVER_SECTION(R.drawable.ms_manage_search_24, R.drawable.ph_binoculars_24),
@@ -284,6 +299,7 @@ internal enum class SettingsIconRole(
     AUTO_SKIP_OP_ED(R.drawable.ms_skip_next_24, R.drawable.ph_skip_forward_24),
     BLUR_INTENSITY(R.drawable.ms_flare_24),
     HAPTIC_FEEDBACK(R.drawable.ms_touch_app_fill_24, R.drawable.ph_vibrate_24),
+    HAPTIC_TEXTURE(R.drawable.ms_graphic_eq_24, R.drawable.ph_waveform_24),
     REMEMBER_PLAYBACK_SPEED(R.drawable.ms_history_fill_24, R.drawable.ph_clock_countdown_24),
     SPACE_PLAYED_VIDEO_LOCATE(R.drawable.ms_search_24, R.drawable.ph_file_magnifying_glass_24),
     IMAGE_LONG_PRESS_ACTION(R.drawable.ms_photo_library_24, R.drawable.ph_images_24),
@@ -315,15 +331,18 @@ internal enum class SettingsIconRole(
     PORTRAIT_COLLAPSE_MODE(R.drawable.ms_collapse_content_24, R.drawable.ph_arrows_in_line_vertical_24),
     TABLET_COMMENT_PANEL_WIDTH(R.drawable.ms_width_normal_24, R.drawable.ph_arrows_out_line_horizontal_24),
     TABLET_SECONDARY_TAB(R.drawable.ms_view_column_2_24, R.drawable.ph_columns_24),
+    TABLET_SECONDARY_DANMAKU_ACTIONS(R.drawable.ms_textsms_24, R.drawable.ph_chat_centered_text_24),
     LANDSCAPE_HOLD(R.drawable.ms_screen_rotation_alt_24),
     PROGRESS_FINE_SCRUBBING(R.drawable.ms_movie_24, R.drawable.ph_film_strip_24),
     PROGRESS_SNAP_CANCEL(R.drawable.ms_compare_arrows_24, R.drawable.ph_sliders_24),
+    PROGRESS_RELATIVE_DRAG(R.drawable.ic_settings_progress_relative_drag_24),
     LONG_PRESS_SPEED_SLIDE(R.drawable.ms_swap_horiz_24, R.drawable.ph_sliders_24),
+    TWO_FINGER_VERTICAL_SPEED(R.drawable.ms_swap_vert_24, R.drawable.ph_arrows_vertical_24),
+    TWO_FINGER_HORIZONTAL_SPEED(R.drawable.ms_compare_arrows_24, R.drawable.ph_arrows_left_right_24),
     DOUBLE_TAP_JUMP_AHEAD(R.drawable.ms_skip_next_24, R.drawable.ph_skip_forward_24),
     FULLSCREEN_SWIPE_UP_MORE(R.drawable.ms_video_library_24, R.drawable.ph_file_video_24),
-    END_SCREEN_NEXT_COUNTDOWN(R.drawable.ms_auto_awesome_motion_24, R.drawable.ph_film_slate_24),
     PINCH_ZOOM_SNAP_BADGE(R.drawable.ms_zoom_out_map_24, R.drawable.ph_arrows_out_24),
-    TWO_FINGER_CHAPTER_SKIP(R.drawable.ms_auto_awesome_24, R.drawable.ph_film_slate_24),
+    TWO_FINGER_CHAPTER_SKIP(R.drawable.ic_settings_two_finger_chapter_skip_24),
     PORTRAIT_SWIPE_DOWN_MINIMIZE(R.drawable.ms_picture_in_picture_24, R.drawable.ph_picture_in_picture_24),
     SWIPE_SEEK(R.drawable.ic_settings_swipe_seek_24),
     SCREENSHOT_GESTURE(R.drawable.ic_settings_screenshot_gesture_24),
@@ -354,11 +373,22 @@ internal enum class SettingsIconRole(
     WIDE_GRID_COLUMNS(R.drawable.ic_settings_grid_wide_24),
     PINCH_GRID_COLUMNS(R.drawable.ic_settings_pinch_grid_24),
     CARD_COVER_RATIO(R.drawable.ms_aspect_ratio_24, R.drawable.ph_rectangle_dashed_24),
+    SINGLE_COLUMN_CARD_STYLE(R.drawable.ic_settings_single_column_cover_24),
     VIDEO_TAG_SIZE(R.drawable.ms_format_size_24, R.drawable.ph_tag_chevron_24),
     WALLPAPER_SCOPE(R.drawable.ic_settings_wallpaper_scope_24),
     LIQUID_CONTROLS_THEME_COLOR(R.drawable.ic_settings_liquid_control_color_24),
     SWITCH_THUMB_MODE(R.drawable.ms_toggle_on_24, R.drawable.ph_toggle_right_24),
-    HAPTIC_SCENE_SWITCH(R.drawable.ms_vibration_24, R.drawable.ph_device_mobile_24),
+    HAPTIC_SCENE_CONTROLS(R.drawable.ms_toggle_on_24, R.drawable.ph_toggle_right_24),
+    HAPTIC_SCENE_NAVIGATION(R.drawable.ic_settings_glass_bottom_dock_24),
+    HAPTIC_SCENE_MENUS(R.drawable.ms_fact_check_24, R.drawable.ph_list_checks_24),
+    HAPTIC_SCENE_ADJUSTMENT(R.drawable.ms_tune_24, R.drawable.ph_sliders_24),
+    HAPTIC_SCENE_LONG_PRESS(R.drawable.ms_touch_app_24, R.drawable.ph_hand_tap_24),
+    HAPTIC_SCENE_TEXT(R.drawable.ms_text_fields_24, R.drawable.ph_text_t_24),
+    HAPTIC_SCENE_PLAYER_GESTURES(R.drawable.ms_swipe_24, R.drawable.ph_hand_swipe_right_24),
+    HAPTIC_SCENE_PLAYER_SEEK(R.drawable.ic_settings_bottom_progress_24),
+    HAPTIC_SCENE_VIDEO_ACTIONS(R.drawable.ms_thumb_up_off_alt_24, R.drawable.ph_thumbs_up_24),
+    HAPTIC_SCENE_REFRESH(R.drawable.ms_refresh_24, R.drawable.ph_arrows_clockwise_24),
+    HAPTIC_SCENE_RESULTS(R.drawable.ms_task_alt_24, R.drawable.ph_check_circle_24),
     GLASS_BOTTOM_DOCK(R.drawable.ic_settings_glass_bottom_dock_24),
     GLASS_GENERAL_COMPONENTS(R.drawable.ms_dashboard_24, R.drawable.ph_layout_24),
     SCHEDULED_DARK_MODE(R.drawable.ic_settings_scheduled_dark_mode_24),
@@ -370,10 +400,30 @@ internal enum class SettingsIconRole(
     FILTER_EXEMPT_FOLLOWED(R.drawable.ms_person_check_24, R.drawable.ph_user_check_24),
     FILTER_HOT_VIDEOS(R.drawable.ms_local_fire_department_24, R.drawable.ph_fire_24),
     FILTER_RANKING(R.drawable.ms_leaderboard_24, R.drawable.ph_ranking_24),
+    SPONSOR_DATA_SOURCE(R.drawable.ic_settings_sponsor_data_source_24),
     SPONSOR_MARKER(R.drawable.ic_settings_sponsor_marker_24),
     TELEMETRY_PRIVACY(R.drawable.ms_shield_24, R.drawable.ph_shield_24),
     COMMENT_CHECK_HISTORY(R.drawable.ic_settings_comment_check_history_24),
     SETTINGS_ICON_GLYPHS(R.drawable.ph_shapes_24),
+    STATUS_PILL(R.drawable.ms_notifications_24, R.drawable.ph_bell_simple_ringing_24),
+    MODAL_SHEET_DEPTH(R.drawable.ms_dialogs_24, R.drawable.ph_app_window_24),
+    INTERACTIVE_IME_SCROLL(R.drawable.ms_keyboard_24, R.drawable.ph_keyboard_24),
+    SEEK_PREVIEW_PENDULUM(R.drawable.ic_settings_progress_relative_drag_24),
+    APP_ORIENTATION_POLICY(R.drawable.ms_screen_rotation_24, R.drawable.ph_device_rotate_24),
+}
+
+internal fun resolveHapticSceneIconRole(scene: AppHapticScene): SettingsIconRole = when (scene) {
+    AppHapticScene.CONTROLS -> SettingsIconRole.HAPTIC_SCENE_CONTROLS
+    AppHapticScene.NAVIGATION -> SettingsIconRole.HAPTIC_SCENE_NAVIGATION
+    AppHapticScene.MENUS -> SettingsIconRole.HAPTIC_SCENE_MENUS
+    AppHapticScene.ADJUSTMENT -> SettingsIconRole.HAPTIC_SCENE_ADJUSTMENT
+    AppHapticScene.LONG_PRESS -> SettingsIconRole.HAPTIC_SCENE_LONG_PRESS
+    AppHapticScene.TEXT -> SettingsIconRole.HAPTIC_SCENE_TEXT
+    AppHapticScene.PLAYER_GESTURES -> SettingsIconRole.HAPTIC_SCENE_PLAYER_GESTURES
+    AppHapticScene.PLAYER_SEEK -> SettingsIconRole.HAPTIC_SCENE_PLAYER_SEEK
+    AppHapticScene.VIDEO_ACTIONS -> SettingsIconRole.HAPTIC_SCENE_VIDEO_ACTIONS
+    AppHapticScene.REFRESH -> SettingsIconRole.HAPTIC_SCENE_REFRESH
+    AppHapticScene.RESULTS -> SettingsIconRole.HAPTIC_SCENE_RESULTS
 }
 
 @Composable
@@ -382,13 +432,13 @@ internal fun rememberSettingsSemanticIcon(role: SettingsIconRole): ImageVector =
 
 internal fun resolveSettingsIconResource(
     role: SettingsIconRole,
-    glyphs: SettingsIconGlyphs = SettingsIconGlyphs.PHOSPHOR,
+    glyphs: SettingsIconGlyphs = SettingsIconGlyphs.ORIGINAL,
 ): Int = glyphs.selectResource(phosphor = role.phosphor, original = role.original)
 
 @Composable
 @ReadOnlyComposable
 internal fun currentSettingsIconGlyphs(): SettingsIconGlyphs =
-    LocalSettingsThemeConfiguration.current?.settingsIconGlyphs ?: SettingsIconGlyphs.PHOSPHOR
+    LocalSettingsThemeConfiguration.current?.settingsIconGlyphs ?: SettingsIconGlyphs.ORIGINAL
 
 internal fun SettingsIconGlyphs.selectResource(
     @DrawableRes phosphor: Int,

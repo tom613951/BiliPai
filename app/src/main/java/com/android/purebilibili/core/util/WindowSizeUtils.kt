@@ -6,6 +6,7 @@ import android.os.Build
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.window.layout.WindowMetrics
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -251,8 +253,40 @@ fun rememberAppWindowAdaptiveInfo(
         windowPosture.toAppFoldingFeatureInfo(mediaPosture)
     }
     val activity = remember(context) { context.findHostActivity() }
+    val displayRotation by produceState(
+        initialValue = activity.resolveCurrentDisplayRotation(),
+        key1 = activity,
+    ) {
+        val hostActivity = activity ?: return@produceState
+        val displayManager = hostActivity.getSystemService(DisplayManager::class.java)
+            ?: return@produceState
+        fun refresh() {
+            value = hostActivity.resolveCurrentDisplayRotation()
+        }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                val activeDisplayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    hostActivity.display?.displayId
+                } else {
+                    @Suppress("DEPRECATION")
+                    hostActivity.windowManager.defaultDisplay?.displayId
+                }
+                if (activeDisplayId == null || activeDisplayId == displayId) {
+                    refresh()
+                }
+            }
+        }
+        refresh()
+        displayManager.registerDisplayListener(listener, null)
+        awaitDispose { displayManager.unregisterDisplayListener(listener) }
+    }
     val displayContext = remember(
         activity,
+        displayRotation,
         configuration.screenWidthDp,
         configuration.screenHeightDp,
         configuration.smallestScreenWidthDp,
@@ -329,6 +363,15 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     else -> null
 }
 
+@Suppress("DEPRECATION")
+private fun Activity?.resolveCurrentDisplayRotation(): Int? {
+    val host = this ?: return null
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) host.display?.rotation
+        else host.windowManager.defaultDisplay?.rotation
+    }.getOrNull()
+}
+
 @OptIn(ExperimentalMediaQueryApi::class)
 private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
     mediaPosture: UiMediaScope.WindowPosture,
@@ -399,6 +442,21 @@ private fun Context.hasPrecisePointer(): Boolean {
     }
 }
 
+internal fun resolveScaledWindowSizeClasses(
+    densityMultiplier: Float,
+    metricsWidthDp: Float,
+    metricsHeightDp: Float,
+    adaptiveWindowSizeClass: androidx.window.core.layout.WindowSizeClass,
+): Pair<WindowWidthSizeClass, WindowHeightSizeClass> {
+    val safeMultiplier = densityMultiplier.takeIf { it.isFinite() && it > 0f } ?: 1f
+    if (abs(safeMultiplier - 1f) < 0.001f || metricsWidthDp <= 0f || metricsHeightDp <= 0f) {
+        return resolveWindowWidthSizeClass(adaptiveWindowSizeClass) to
+            resolveWindowHeightSizeClass(adaptiveWindowSizeClass)
+    }
+    return resolveWindowWidthSizeClass((metricsWidthDp / safeMultiplier).dp) to
+        resolveWindowHeightSizeClass((metricsHeightDp / safeMultiplier).dp)
+}
+
 /**
  * 📏 计算当前窗口尺寸类型
  */
@@ -410,15 +468,20 @@ fun calculateWindowSizeClass(
     adaptiveWindowSizeClass: androidx.window.core.layout.WindowSizeClass,
 ): WindowSizeClass {
     val configuration = LocalConfiguration.current
-    val widthDp = (configuration.screenWidthDp / densityMultiplier).dp
-    val heightDp = (configuration.screenHeightDp / densityMultiplier).dp
+    val safeMultiplier = densityMultiplier.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val widthDp = (configuration.screenWidthDp / safeMultiplier).dp
+    val heightDp = (configuration.screenHeightDp / safeMultiplier).dp
     val currentDisplayMaximumMetrics = maximumMetrics ?: metrics
     val deviceWidthSizeClass = resolveStableDeviceWidthSizeClass(
         min(currentDisplayMaximumMetrics.widthDp, currentDisplayMaximumMetrics.heightDp).toInt()
     )
     
-    val widthSizeClass = resolveWindowWidthSizeClass(adaptiveWindowSizeClass)
-    val heightSizeClass = resolveWindowHeightSizeClass(adaptiveWindowSizeClass)
+    val (widthSizeClass, heightSizeClass) = resolveScaledWindowSizeClasses(
+        densityMultiplier = safeMultiplier,
+        metricsWidthDp = metrics.widthDp,
+        metricsHeightDp = metrics.heightDp,
+        adaptiveWindowSizeClass = adaptiveWindowSizeClass,
+    )
     
     return remember(widthDp, heightDp, widthSizeClass, heightSizeClass, deviceWidthSizeClass) {
         WindowSizeClass(

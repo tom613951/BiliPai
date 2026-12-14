@@ -1,8 +1,10 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppSpacingTokens
 
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -38,9 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.R
-import com.android.purebilibili.core.ui.animation.entrance
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.adaptiveSquircleBackground
 import com.android.purebilibili.core.ui.AppSemanticAccentRole
@@ -91,6 +91,7 @@ import com.android.purebilibili.core.ui.common.rememberClipboardCopyHandler
 import com.android.purebilibili.core.ui.components.AppPreferenceDivider as SettingsDivider
 import com.android.purebilibili.core.ui.components.AppSliderDialogPreference as SettingSliderItem
 import com.android.purebilibili.core.ui.components.AppPreferenceGroupPresentation
+import com.android.purebilibili.core.util.localizedString
 
 
 
@@ -175,7 +176,7 @@ internal data class SettingsRootCategoryActions(
     val onEasterEggChange: (Boolean) -> Unit,
     val onAutoCheckUpdateChange: (Boolean) -> Unit,
     val onAppUpdateChannelChange: (com.android.purebilibili.core.store.SettingsManager.AppUpdateChannel) -> Unit,
-    val onFeedApiTypeChange: (com.android.purebilibili.core.store.SettingsManager.FeedApiType) -> Unit,
+    val onFeedSourcesChange: (List<com.android.purebilibili.core.store.SettingsManager.FeedSource>) -> Unit,
     val onIncrementalTimelineRefreshChange: (Boolean) -> Unit,
     val onDynamicImagePreviewTextVisibleChange: (Boolean) -> Unit,
     val onDynamicCommentPreviewVisibleChange: (Boolean) -> Unit,
@@ -215,7 +216,7 @@ internal data class SettingsRootCategoryState(
     val buildFingerprintSubtitle: String,
     val versionClickCount: Int,
     val versionClickThreshold: Int,
-    val feedApiType: com.android.purebilibili.core.store.SettingsManager.FeedApiType,
+    val feedSources: List<com.android.purebilibili.core.store.SettingsManager.FeedSource>,
     val incrementalTimelineRefreshEnabled: Boolean,
     val dynamicImagePreviewTextVisible: Boolean,
     val dynamicCommentPreviewVisible: Boolean,
@@ -238,23 +239,34 @@ internal fun SettingsRootCategoryListSection(
     val sleepFadeEnabled by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabled(context)
     }.collectAsStateWithLifecycle(
-        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+        }
     )
     val sleepFadeDurationSec by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSec(context)
     }.collectAsStateWithLifecycle(
-        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+        }
     )
     val loudnessEnabled by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabled(context)
     }.collectAsStateWithLifecycle(
-        initialValue = com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabledSync(context)
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabledSync(context)
+        }
     )
     val autoPlayEnabled by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getAutoPlay(context)
     }.collectAsStateWithLifecycle(
-        initialValue = com.android.purebilibili.core.store.SettingsManager.getAutoPlaySync(context)
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager.getAutoPlaySync(context)
+        }
     )
+    val completion by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getPlaybackCompletionBehavior(context)
+    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.PlaybackCompletionBehavior.STOP_AFTER_CURRENT)
     val dynamicColorEnabled by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getDynamicColor(context)
     }.collectAsStateWithLifecycle(initialValue = true)
@@ -285,12 +297,14 @@ internal fun SettingsRootCategoryListSection(
                         enabledSceneCount = com.android.purebilibili.core.ui.AppHapticScene.entries.count(themeConfig.hapticSettings::isEnabled),
                         totalSceneCount = com.android.purebilibili.core.ui.AppHapticScene.entries.size,
                         fallbackSubtitle = defaultSubtitle,
+                        hapticTextureLabel = themeConfig.hapticTexture.label,
                     )
                     SettingsRootCategory.PLAYBACK_QUALITY -> resolvePlaybackCategoryHighlightSubtitle(
                         sleepFadeEnabled = sleepFadeEnabled,
                         sleepFadeDurationSec = sleepFadeDurationSec,
                         loudnessEnabled = loudnessEnabled,
-                        autoPlayEnabled = autoPlayEnabled,
+                        autoPlayEnabled = autoPlayEnabled && completion ==
+                            com.android.purebilibili.core.store.PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC,
                         fallbackSubtitle = defaultSubtitle,
                     )
                     else -> defaultSubtitle
@@ -488,7 +502,7 @@ internal fun SettingsRootCategoryContent(
             SettingsRootCategory.GLASS_ADVANCED,
             SettingsRootCategory.ANIMATION_HAPTICS -> Unit
             SettingsRootCategory.PLAYER_DIAGNOSTICS -> {
-                SettingsDetailGroup(title = "应用日志") {
+                SettingsDetailGroup(title = stringResource(R.string.settings_group_app_logs)) {
                     DiagnosticsSection(
                         crashTrackingEnabled = state.crashTrackingEnabled,
                         analyticsEnabled = state.analyticsEnabled,
@@ -499,11 +513,11 @@ internal fun SettingsRootCategoryContent(
                         onExportLogsClick = actions.onExportLogsClick,
                     )
                 }
-                SettingsDetailGroup(title = "播放器") { PlaybackDiagnosticsSection() }
+                SettingsDetailGroup(title = stringResource(R.string.settings_group_player)) { PlaybackDiagnosticsSection() }
             }
             SettingsRootCategory.APPEARANCE_THEME -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "显示样式") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_display_style)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -528,7 +542,7 @@ internal fun SettingsRootCategoryContent(
                 // 推荐流与动态条目统一在「首页与推荐」页的「推荐与动态」分组渲染,
                 // 分类页不再内联第二份 FeedApiSection;分类直跳首页设置页。
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "首页展示") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_home_display)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -548,7 +562,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.NAVIGATION_INTERACTION -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "导航") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_navigation)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -590,7 +604,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.STORAGE_BACKUP -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "备份与缓存") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_backup_cache)) {
                         DataStorageSection(
                             customDownloadPath = state.customDownloadPath,
                             customImageSavePath = state.customImageSavePath,
@@ -610,7 +624,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.PLUGINS_EXTENSIONS -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "插件与扩展") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_plugins_extensions)) {
                         PluginCenterSection(
                             pluginCount = state.pluginCount,
                             onPluginsClick = actions.onPluginsClick,
@@ -620,7 +634,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.APPEARANCE_INTERACTION -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "显示与交互") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_display_interaction)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -638,7 +652,7 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "导航") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_navigation)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -656,7 +670,7 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "全屏与手势") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_fullscreen_gestures)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -676,7 +690,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.CONTENT_PLAYBACK -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "首页展示") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_home_display)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -694,10 +708,10 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "推荐流与动态") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_feed_dynamic)) {
                         FeedApiSection(
-                            feedApiType = state.feedApiType,
-                            onFeedApiTypeChange = actions.onFeedApiTypeChange,
+                            feedSources = state.feedSources,
+                            onFeedSourcesChange = actions.onFeedSourcesChange,
                             incrementalTimelineRefreshEnabled = state.incrementalTimelineRefreshEnabled,
                             onIncrementalTimelineRefreshChange = actions.onIncrementalTimelineRefreshChange,
                             dynamicImagePreviewTextVisible = state.dynamicImagePreviewTextVisible,
@@ -719,7 +733,7 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "画质与播放") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_quality_playback)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -737,7 +751,7 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "互动") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_interaction)) {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -757,7 +771,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.PRIVACY_STORAGE -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "同步与存储") {
+                    SettingsDetailGroup(title = stringResource(R.string.settings_group_sync_storage)) {
                         DataStorageSection(
                             customDownloadPath = state.customDownloadPath,
                             customImageSavePath = state.customImageSavePath,
@@ -833,8 +847,9 @@ private fun SettingsAboutCategoryContent(
         }
     }
     val diagnostics: @Composable () -> Unit = {
+        var showFoldableDiagnosticsSheet by remember { mutableStateOf(false) }
         SettingsRootCategoryEntranceSection {
-            SettingsDetailGroup(title = "问题排查") {
+            SettingsDetailGroup(title = stringResource(R.string.settings_group_troubleshooting)) {
                 DiagnosticsSection(
                     crashTrackingEnabled = state.crashTrackingEnabled,
                     analyticsEnabled = state.analyticsEnabled,
@@ -853,8 +868,8 @@ private fun SettingsAboutCategoryContent(
                     entries = listOf(
                         SettingsDetailEntry(
                             target = SettingsSearchTarget.DIAGNOSTICS,
-                            title = "播放器诊断",
-                            value = "出现黑屏、卡顿或画质切换失败时用于排查问题",
+                            title = stringResource(R.string.settings_player_diagnostics_title),
+                            value = stringResource(R.string.settings_player_diagnostics_summary),
                             openFocus = SettingsSceneDetailFocus(
                                 SettingsSearchTarget.PLAYBACK,
                                 SettingsSearchFocusIds.PLAYBACK_DEBUG,
@@ -863,12 +878,33 @@ private fun SettingsAboutCategoryContent(
                         ),
                     ),
                 )
+                if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else {
+                    SettingsAdaptiveDivider()
+                }
+                SettingsCardGroup {
+                    SettingsItemAnchor("diagnostics.foldable_unfold_diagnostics") {
+                        SettingClickableItem(
+                            icon = rememberSettingsSemanticIcon(SettingsIconRole.FOLDABLE_UNFOLD_DIAGNOSTICS),
+                            title = stringResource(R.string.animation_title_foldable_unfold_diagnostics),
+                            subtitle = com.android.purebilibili.feature.settings.screen.rememberFoldableDiagnosticsEntrySubtitle(),
+                            onClick = { showFoldableDiagnosticsSheet = true },
+                            iconTint = rememberSettingsSiblingIconTints(1, paletteOffset = 6)[0],
+                        )
+                    }
+                }
             }
+        }
+        if (showFoldableDiagnosticsSheet) {
+            com.android.purebilibili.feature.settings.screen.FoldableUnfoldDiagnosticsSheet(
+                onDismiss = { showFoldableDiagnosticsSheet = false },
+            )
         }
     }
     val help: @Composable () -> Unit = {
         SettingsRootCategoryEntranceSection {
-            SettingsDetailGroup(title = "帮助与工具") {
+            SettingsDetailGroup(title = stringResource(R.string.settings_group_help_tools)) {
                 SupportToolsSection(
                     onTipsClick = actions.onTipsClick,
                     onKeyboardShortcutsClick = actions.onKeyboardShortcutsClick,
@@ -921,8 +957,8 @@ private fun SettingsAboutCategoryContent(
         var showUserAgreement by remember { mutableStateOf(false) }
         SettingClickableItem(
             icon = rememberSettingsVector(R.drawable.ph_scales_24, R.drawable.ms_gavel_24),
-            title = "用户协议与隐私政策",
-            value = "查看全文",
+            title = stringResource(R.string.onboarding_view_user_agreement),
+            value = stringResource(R.string.settings_view_full_text),
             onClick = { showUserAgreement = true },
         )
         if (showUserAgreement) {
@@ -934,20 +970,32 @@ private fun SettingsAboutCategoryContent(
     val pageContent: @Composable (() -> Unit) -> Unit = { onHeaderAppearanceClick ->
         about()
         help()
-        SettingsDetailGroup(title = "协议与隐私") {
+        SettingsDetailGroup(title = stringResource(R.string.onboarding_section_agreement)) {
             SettingsCardGroup { agreement() }
         }
         diagnostics()
         performance()
-        SettingsDetailGroup(title = "页面外观") {
+        SettingsDetailGroup(title = stringResource(R.string.settings_group_page_appearance)) {
             SettingsCardGroup {
                 SettingClickableItem(
                     icon = rememberSettingsSemanticIcon(
                         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) SettingsIconRole.APPEARANCE
                         else SettingsIconRole.ABOUT_CARD_SHAPE,
                     ),
-                    title = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) "自定义背景" else "自定义卡片形状",
-                    subtitle = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) "调整关于页渐变与柔光" else "调整关于页卡片的四角形状",
+                    title = stringResource(
+                        if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                            R.string.settings_about_custom_bg_title
+                        } else {
+                            R.string.settings_about_custom_card_shape_title
+                        }
+                    ),
+                    subtitle = stringResource(
+                        if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                            R.string.settings_about_custom_bg_summary
+                        } else {
+                            R.string.settings_about_custom_card_shape_summary
+                        }
+                    ),
                     onClick = onHeaderAppearanceClick,
                 )
             }
@@ -1019,7 +1067,7 @@ fun ReleaseChannelPinnedCard(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SettingsFunctionIcon(
-                    title = "官方渠道",
+                    title = stringResource(R.string.onboarding_official_channels),
                     imageVector = releaseChannelIcon,
                     contentDescription = null,
                     tint = disclaimerTint,
@@ -1028,12 +1076,12 @@ fun ReleaseChannelPinnedCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     AppText(
-                        text = "官方渠道：GitHub · 频道 · 群组",
+                        text = stringResource(R.string.settings_official_channels_header),
                         style = MaterialTheme.typography.titleSmall,
                         color = AppContentColors.primaryText()
                     )
                     AppText(
-                        text = "请从官方渠道获取安装包，注意来源安全。",
+                        text = stringResource(R.string.settings_official_channels_warning),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )
@@ -1062,7 +1110,7 @@ fun ReleaseChannelPinnedCard(
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     AppText(
-                        text = "频道",
+                        text = stringResource(R.string.settings_channel_label),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Clip
@@ -1080,7 +1128,7 @@ fun ReleaseChannelPinnedCard(
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     AppText(
-                        text = "群组",
+                        text = stringResource(R.string.settings_group_label),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Clip
@@ -1092,7 +1140,7 @@ fun ReleaseChannelPinnedCard(
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     AppText(
-                        text = "完整声明",
+                        text = stringResource(R.string.settings_full_disclaimer),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Clip
@@ -1105,8 +1153,8 @@ fun ReleaseChannelPinnedCard(
 
 @Composable
 fun FeedApiSection(
-    feedApiType: com.android.purebilibili.core.store.SettingsManager.FeedApiType,
-    onFeedApiTypeChange: (com.android.purebilibili.core.store.SettingsManager.FeedApiType) -> Unit,
+    feedSources: List<com.android.purebilibili.core.store.SettingsManager.FeedSource>,
+    onFeedSourcesChange: (List<com.android.purebilibili.core.store.SettingsManager.FeedSource>) -> Unit,
     incrementalTimelineRefreshEnabled: Boolean,
     onIncrementalTimelineRefreshChange: (Boolean) -> Unit,
     dynamicImagePreviewTextVisible: Boolean,
@@ -1125,6 +1173,9 @@ fun FeedApiSection(
     onDynamicTabOrderChange: (List<String>) -> Unit,
 ) {
     ContentDisplayPreferences()
+    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+        Spacer(modifier = Modifier.height(AppSpacingTokens.Medium))
+    }
     val siblingTints = rememberSettingsSiblingIconTints(10, paletteOffset = 1)
     val feedIcon = rememberSettingsSemanticIcon(SettingsIconRole.FEED_API)
     val refreshIcon = rememberSettingsSemanticIcon(SettingsIconRole.REFRESH_COUNT)
@@ -1134,21 +1185,18 @@ fun FeedApiSection(
     val topBarCollapseIcon = rememberSettingsSemanticIcon(SettingsIconRole.HEADER_COLLAPSE)
     val commentPreviewIcon = rememberSettingsSemanticIcon(SettingsIconRole.INTERACTION_COMMENT)
     SettingsCardGroup {
-        SettingsSingleChoicePreference(
-            title = "首页推荐来源",
-            subtitle = feedApiType.description,
-            options = resolveFeedApiSegmentOptions(),
-            selectedValue = feedApiType,
+        com.android.purebilibili.feature.settings.FeedSourcePreference(
+            feedSources = feedSources,
+            onFeedSourcesChange = onFeedSourcesChange,
             icon = feedIcon,
             iconTint = siblingTints[0],
-            onSelectionChange = onFeedApiTypeChange,
         )
         SettingsAdaptiveDivider()
         SettingsItemAnchor("home.incremental_timeline_refresh_enabled") {
             SettingSwitchItem(
                 icon = refreshIcon,
                 title = settingItemTitle("home.incremental_timeline_refresh_enabled"),
-                subtitle = "动态流下拉刷新只把新动态加到顶部，不重新排列已看到的内容",
+                subtitle = stringResource(R.string.feed_incremental_timeline_summary),
                 checked = incrementalTimelineRefreshEnabled,
                 onCheckedChange = onIncrementalTimelineRefreshChange,
                 iconTint = siblingTints[1]
@@ -1157,11 +1205,13 @@ fun FeedApiSection(
         SettingsAdaptiveDivider()
         com.android.purebilibili.feature.settings.DynamicUpListVisibilityPreference()
         SettingsAdaptiveDivider()
+        com.android.purebilibili.feature.settings.DynamicUpListSortModePreference()
+        SettingsAdaptiveDivider()
         SettingsItemAnchor("home.dynamic_comment_preview_visible") {
             SettingSwitchItem(
                 icon = commentPreviewIcon,
                 title = settingItemTitle("home.dynamic_comment_preview_visible"),
-                subtitle = "在动态卡片中显示相关评论摘要",
+                subtitle = stringResource(R.string.feed_dynamic_comment_preview_summary),
                 checked = dynamicCommentPreviewVisible,
                 onCheckedChange = onDynamicCommentPreviewVisibleChange,
                 iconTint = siblingTints[9]
@@ -1174,7 +1224,7 @@ fun FeedApiSection(
             SettingSwitchItem(
                 icon = previewTextIcon,
                 title = settingItemTitle("home.dynamic_image_preview_text_visible"),
-                subtitle = "打开图文动态图片时默认显示下方文字，可用右上角眼睛临时切换",
+                subtitle = stringResource(R.string.feed_dynamic_image_preview_text_summary),
                 checked = dynamicImagePreviewTextVisible,
                 onCheckedChange = onDynamicImagePreviewTextVisibleChange,
                 iconTint = siblingTints[2]
@@ -1182,8 +1232,8 @@ fun FeedApiSection(
         }
         SettingsAdaptiveDivider()
         SettingsSingleChoicePreference(
-            title = "动态详情图片展示",
-            subtitle = "缩略图可更快看到评论；详情页右上角可临时切换",
+            title = stringResource(R.string.feed_dynamic_detail_image_title),
+            subtitle = stringResource(R.string.feed_dynamic_detail_image_summary),
             options = com.android.purebilibili.core.store.SettingsManager.DynamicDetailImageLayout.entries.map { layout ->
                 com.android.purebilibili.core.ui.components.AppSegmentOption(
                     value = layout,
@@ -1200,11 +1250,13 @@ fun FeedApiSection(
             SettingSwitchItem(
                 icon = topBarCollapseIcon,
                 title = settingItemTitle("home.dynamic_top_bar_collapse_on_scroll"),
-                subtitle = if (dynamicTopBarCollapseOnScroll) {
-                    "浏览下方动态时收起分类栏；UP 主栏独立收起"
-                } else {
-                    "分类栏固定在顶部；UP 主栏独立收起"
-                },
+                subtitle = stringResource(
+                    if (dynamicTopBarCollapseOnScroll) {
+                        R.string.feed_dynamic_top_bar_collapse_on
+                    } else {
+                        R.string.feed_dynamic_top_bar_collapse_off
+                    }
+                ),
                 checked = dynamicTopBarCollapseOnScroll,
                 onCheckedChange = onDynamicTopBarCollapseOnScrollChange,
                 iconTint = siblingTints[5]
@@ -1212,8 +1264,8 @@ fun FeedApiSection(
         }
         SettingsAdaptiveDivider()
         SettingsSingleChoicePreference(
-            title = "动态页面布局",
-            subtitle = "多列随屏幕宽度调整；列表每行一条",
+            title = stringResource(R.string.feed_dynamic_layout_title),
+            subtitle = stringResource(R.string.feed_dynamic_layout_summary),
             options = com.android.purebilibili.core.store.SettingsManager.DynamicFeedLayoutMode.entries.map { mode ->
                 com.android.purebilibili.core.ui.components.AppSegmentOption(
                     value = mode,
@@ -1262,7 +1314,7 @@ private fun FeedDynamicTabVisibilityItem(
         Row(verticalAlignment = Alignment.Top) {
             if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
                 SettingsFunctionIcon(
-                    title = "动态分类",
+                    title = stringResource(R.string.feed_dynamic_categories_title),
                     imageVector = icon,
                 )
             } else Box(
@@ -1284,13 +1336,13 @@ private fun FeedDynamicTabVisibilityItem(
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 AppText(
-                    text = "动态分类",
+                    text = stringResource(R.string.feed_dynamic_categories_title),
                     style = MaterialTheme.typography.bodyLarge,
                     color = AppContentColors.primaryText()
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 AppText(
-                    text = "选择动态分类和顺序，至少保留一个；点关注用户可在“全部”中查看其动态。",
+                    text = stringResource(R.string.feed_dynamic_categories_summary),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
@@ -1333,7 +1385,7 @@ private fun FeedDynamicTabVisibilityItem(
                 ) {
                     AppIcon(
                         androidx.compose.material.icons.Icons.Default.KeyboardArrowUp,
-                        contentDescription = "上移${tab.title}"
+                        contentDescription = stringResource(R.string.common_move_up_item, tab.title)
                     )
                 }
                 AppIconButton(
@@ -1348,7 +1400,7 @@ private fun FeedDynamicTabVisibilityItem(
                 ) {
                     AppIcon(
                         androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
-                        contentDescription = "下移${tab.title}"
+                        contentDescription = stringResource(R.string.common_move_down_item, tab.title)
                     )
                 }
             }
@@ -1372,6 +1424,9 @@ internal fun SearchLandingPreferencesSection() {
     val searchSuggestionsEnabled by remember(context) {
         SettingsManager.getSearchSuggestionsEnabled(context)
     }.collectAsStateWithLifecycle(initialValue = true)
+    val searchSuggestionCompactStyleEnabled by remember(context) {
+        com.android.purebilibili.core.store.SearchSuggestionCompactStyleStore.isEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
     val showHotControl by SettingsManager.getSearchLandingSectionVisible(context, 0).collectAsStateWithLifecycle(initialValue = true)
     val showHistoryControl by SettingsManager.getSearchLandingSectionVisible(context, 1).collectAsStateWithLifecycle(initialValue = true)
     val showDiscoverControl by SettingsManager.getSearchLandingSectionVisible(context, 2).collectAsStateWithLifecycle(initialValue = true)
@@ -1387,11 +1442,13 @@ internal fun SearchLandingPreferencesSection() {
                 SettingSwitchItem(
                     icon = rememberSettingsSemanticIcon(iconRole),
                     title = settingItemTitle(id),
-                    subtitle = when (index) {
-                        0 -> "关闭后隐藏搜索页的「大家都在搜」分区"
-                        1 -> "关闭后隐藏搜索历史，记录设置和已有历史不变"
-                        else -> "关闭后隐藏搜索页的「搜索发现」分区"
-                    },
+                    subtitle = stringResource(
+                        when (index) {
+                            0 -> R.string.search_landing_hide_hot_summary
+                            1 -> R.string.search_landing_hide_history_summary
+                            else -> R.string.search_landing_hide_discover_summary
+                        }
+                    ),
                     checked = visible,
                     onCheckedChange = { enabled ->
                         scope.launch { SettingsManager.setSearchLandingSectionVisible(context, index, enabled) }
@@ -1402,8 +1459,8 @@ internal fun SearchLandingPreferencesSection() {
         }
         SettingSwitchItem(
             icon = rememberSettingsSemanticIcon(SettingsIconRole.HOME_SEARCH_GLASS),
-            title = "搜索框推荐词",
-            subtitle = "在搜索框显示推荐词；关闭后显示固定提示",
+            title = stringResource(R.string.search_landing_hint_title),
+            subtitle = stringResource(R.string.search_landing_hint_summary),
             checked = searchHintEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
@@ -1413,11 +1470,29 @@ internal fun SearchLandingPreferencesSection() {
             iconTint = AppContentColors.secondaryText(),
         )
         SettingsAdaptiveDivider()
+        SettingsItemAnchor("navigation.search_suggestion_compact_style_enabled") {
+            SettingSwitchItem(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.LIST_ITEM_STYLE),
+                title = stringResource(R.string.settings_search_suggestion_compact_style_title),
+                subtitle = stringResource(R.string.settings_search_suggestion_compact_style_summary),
+                checked = searchSuggestionCompactStyleEnabled,
+                onCheckedChange = { enabled ->
+                    scope.launch {
+                        com.android.purebilibili.core.store.SearchSuggestionCompactStyleStore.setEnabled(
+                            context = context,
+                            enabled = enabled,
+                        )
+                    }
+                },
+                iconTint = AppContentColors.secondaryText(),
+            )
+        }
+        SettingsAdaptiveDivider()
         SettingsItemAnchor("privacy.search_suggestions_enabled") {
             SettingSwitchItem(
                 icon = searchRecommendationIcon,
                 title = settingItemTitle("privacy.search_suggestions_enabled"),
-                subtitle = "开启时使用官方搜索推荐；关闭后改用公开热搜词",
+                subtitle = stringResource(R.string.search_landing_suggestions_summary),
                 checked = searchSuggestionsEnabled,
                 onCheckedChange = { enabled ->
                     scope.launch { SettingsManager.setSearchSuggestionsEnabled(context, enabled) }
@@ -1432,17 +1507,21 @@ internal fun SearchLandingPreferencesSection() {
 internal fun NetworkProxySection() {
     val context = LocalContext.current
     val siblingTints = rememberSettingsSiblingIconTints(2, paletteOffset = 2)
-    val proxySettings by NetworkProxyStore.settings.collectAsStateWithLifecycle(
-        initialValue = NetworkProxyStore.getSync(context)
-    )
+    val proxySettings by NetworkProxyStore.settings.collectAsStateWithLifecycle()
     var showProxyDialog by remember { mutableStateOf(false) }
 
     SettingsCardGroup {
         SettingSwitchItem(
             icon = rememberSettingsVector(R.drawable.ph_tree_structure_24, R.drawable.ms_lan_24),
-            title = "网络代理",
-            subtitle = formatAppHttpProxySummary(proxySettings) +
-                "（作用于应用内网络请求；视频播放始终直连）",
+            title = stringResource(R.string.network_proxy_title),
+            subtitle = if (proxySettings.enabled &&
+                (proxySettings.routeMode == ProxyRouteMode.SPLIT || proxySettings.proxyMediaEnabled)
+            ) {
+                formatAppHttpProxySummary(proxySettings)
+            } else {
+                formatAppHttpProxySummary(proxySettings) +
+                    stringResource(R.string.network_proxy_direct_video_note)
+            },
             checked = proxySettings.enabled,
             onCheckedChange = { enabled ->
                 if (enabled && !isAppHttpProxyConfigured(proxySettings)) {
@@ -1456,9 +1535,9 @@ internal fun NetworkProxySection() {
         SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = rememberSettingsVector(R.drawable.ph_graph_24, R.drawable.ms_hub_24),
-            title = "代理地址",
+            title = stringResource(R.string.network_proxy_address_title),
             value = formatAppHttpProxyEndpoint(proxySettings),
-            subtitle = "配置代理主机与端口，例如 127.0.0.1 和 7890",
+            subtitle = stringResource(R.string.network_proxy_address_summary),
             onClick = { showProxyDialog = true },
             iconTint = siblingTints[1],
         )
@@ -1494,7 +1573,7 @@ internal fun TelemetryConsentSection(
         SettingsItemAnchor(TELEMETRY_GLOBAL_SETTING_ID) {
             SettingSwitchItem(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.TELEMETRY_PRIVACY),
-                title = "遥测与数据收集",
+                title = stringResource(R.string.telemetry_section_title),
                 subtitle = resolveGlobalTelemetrySubtitle(
                     crashTrackingEnabled = crashTrackingEnabled,
                     analyticsEnabled = analyticsEnabled,
@@ -1512,7 +1591,7 @@ internal fun TelemetryConsentSection(
             SettingSwitchItem(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.CRASH_TRACKING),
                 title = settingItemTitle("diagnostics.crash_tracking_enabled"),
-                subtitle = "收集设备型号、系统版本与崩溃堆栈，用于定位闪退问题；可随时关闭",
+                subtitle = stringResource(R.string.telemetry_crash_summary),
                 checked = crashTrackingEnabled,
                 onCheckedChange = onCrashTrackingChange,
                 iconTint = siblingTints[1],
@@ -1523,7 +1602,7 @@ internal fun TelemetryConsentSection(
             SettingSwitchItem(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.ANALYTICS),
                 title = settingItemTitle("diagnostics.analytics_enabled"),
-                subtitle = "收集匿名日活、页面类型与基础功能次数，不含账号或观看内容；可随时关闭",
+                subtitle = stringResource(R.string.telemetry_analytics_summary),
                 checked = analyticsEnabled,
                 onCheckedChange = onAnalyticsChange,
                 iconTint = siblingTints[2],
@@ -1532,8 +1611,8 @@ internal fun TelemetryConsentSection(
         SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = rememberSettingsVector(R.drawable.ph_info_24, R.drawable.ms_info_24),
-            title = "收集的信息说明",
-            subtitle = "查看具体收集哪些信息、绝不收集的内容以及关闭方式",
+            title = stringResource(R.string.telemetry_disclosure_title),
+            subtitle = stringResource(R.string.telemetry_disclosure_summary),
             onClick = { showDisclosureDialog = true },
             iconTint = siblingTints[3],
         )
@@ -1543,7 +1622,7 @@ internal fun TelemetryConsentSection(
         val scrollState = rememberScrollState()
         AppAlertDialog(
             onDismissRequest = { showDisclosureDialog = false },
-            title = { AppText("遥测与数据收集说明", fontWeight = FontWeight.Bold) },
+            title = { AppText(stringResource(R.string.telemetry_disclosure_dialog_title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1573,7 +1652,7 @@ internal fun TelemetryConsentSection(
             },
             confirmButton = {
                 AppDialogAction(onClick = { showDisclosureDialog = false }) {
-                    AppText("知道了")
+                    AppText(stringResource(R.string.common_got_it))
                 }
             },
             dismissButton = if (globalTelemetryEnabled) {
@@ -1585,7 +1664,7 @@ internal fun TelemetryConsentSection(
                             showDisclosureDialog = false
                         },
                     ) {
-                        AppText("关闭全部遥测")
+                        AppText(stringResource(R.string.telemetry_disable_all))
                     }
                 }
             } else {
@@ -1619,6 +1698,9 @@ fun PrivacySection(
     val linkPreviewEnabled by remember(context) {
         SettingsManager.getLinkPreviewEnabled(context)
     }.collectAsStateWithLifecycle(initialValue = true)
+    val searchAutocompleteEnabled by remember(context) {
+        SettingsManager.getSearchAutocompleteEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val personalRecapEnabled by remember(context) {
         SettingsManager.getSubscriptionRecapEnabled(context)
     }.collectAsStateWithLifecycle(initialValue = false)
@@ -1636,13 +1718,13 @@ fun PrivacySection(
     )
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        SettingsDetailGroup(title = "历史与隐私") {
+        SettingsDetailGroup(title = stringResource(R.string.privacy_group_history)) {
         SettingsCardGroup {
             SettingsItemAnchor("privacy.privacy_mode_enabled") {
                 SettingSwitchItem(
                     icon = historyIcon,
                     title = settingItemTitle("privacy.privacy_mode_enabled"),
-                    subtitle = "开启后不再新增播放和搜索历史，已有记录不会被删除",
+                    subtitle = stringResource(R.string.privacy_mode_summary),
                     checked = privacyModeEnabled,
                     onCheckedChange = onPrivacyModeChange,
                     iconTint = siblingTints[0]
@@ -1653,7 +1735,7 @@ fun PrivacySection(
                 SettingSwitchItem(
                     icon = contentAuthenticationIcon,
                     title = settingItemTitle("privacy.privacy_content_authentication_enabled"),
-                    subtitle = "进入收藏、历史等页面前使用指纹、人脸或锁屏密码确认身份",
+                    subtitle = stringResource(R.string.privacy_content_auth_summary),
                     checked = privacyContentAuthenticationEnabled,
                     onCheckedChange = onPrivacyContentAuthenticationChange,
                     iconTint = siblingTints[1]
@@ -1663,7 +1745,7 @@ fun PrivacySection(
             SettingSwitchItem(
                 icon = personalRecapIcon,
                 title = stringResource(R.string.history_activity_stats),
-                subtitle = "在历史页显示阅读与观看统计、趋势图和最近爱看的 UP 主",
+                subtitle = stringResource(R.string.privacy_personal_recap_summary),
                 checked = personalRecapEnabled,
                 onCheckedChange = { enabled ->
                     scope.launch { SettingsManager.setSubscriptionRecapEnabled(context, enabled) }
@@ -1683,10 +1765,23 @@ fun PrivacySection(
                     iconTint = siblingTints[0],
                 )
             }
+            SettingsAdaptiveDivider()
+            SettingsItemAnchor("privacy.search_autocomplete_enabled") {
+                SettingSwitchItem(
+                    icon = rememberSettingsSemanticIcon(SettingsIconRole.SEARCH_AUTOCOMPLETE),
+                    title = settingItemTitle("privacy.search_autocomplete_enabled"),
+                    subtitle = settingSearchDescription("privacy.search_autocomplete_enabled"),
+                    checked = searchAutocompleteEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch { SettingsManager.setSearchAutocompleteEnabled(context, enabled) }
+                    },
+                    iconTint = siblingTints[1],
+                )
+            }
         }
     }
 
-    SettingsDetailGroup(title = "账号与通知") {
+    SettingsDetailGroup(title = stringResource(R.string.privacy_group_account_notifications)) {
         SettingsCardGroup {
             SettingClickableItem(
                 icon = messageNotificationVisual.icon,
@@ -1717,7 +1812,7 @@ fun PrivacySection(
         }
     }
 
-    SettingsDetailGroup(title = "权限与屏蔽") {
+    SettingsDetailGroup(title = stringResource(R.string.privacy_group_permissions_blocking)) {
         SettingsCardGroup {
             SettingClickableItem(
                 icon = permissionVisual.icon,
@@ -1738,15 +1833,15 @@ fun PrivacySection(
             SettingsAdaptiveDivider()
             SettingClickableItem(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.COMMENT_CHECK_HISTORY),
-                title = "评论检查记录",
-                value = "查看已发评论及其显示状态",
+                title = stringResource(R.string.privacy_comment_check_history_title),
+                value = stringResource(R.string.privacy_comment_check_history_summary),
                 onClick = onCommentFraudHistoryClick,
                 iconTint = AppContentColors.secondaryText()
             )
         }
     }
 
-    SettingsDetailGroup(title = "遥测与数据收集") {
+    SettingsDetailGroup(title = stringResource(R.string.telemetry_section_title)) {
         TelemetryConsentSection(
             crashTrackingEnabled = crashTrackingEnabled,
             analyticsEnabled = analyticsEnabled,
@@ -1754,10 +1849,6 @@ fun PrivacySection(
             onAnalyticsChange = onAnalyticsChange,
         )
     }
-
-        SettingsDetailGroup(title = "网络代理") {
-            NetworkProxySection()
-        }
     }
 }
 
@@ -1811,7 +1902,7 @@ fun DataStorageSection(
             icon = downloadPathVisual.icon,
             iconPainter = downloadPathVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.DOWNLOAD_PATH).title,
-            value = if (customDownloadPath != null) "自定义" else "默认",
+            value = stringResource(if (customDownloadPath != null) R.string.common_custom else R.string.common_default),
             onClick = onDownloadPathClick,
             iconTint = siblingTints[2],
             showChevron = showExplicitActionChevron
@@ -1821,7 +1912,7 @@ fun DataStorageSection(
             icon = imageSavePathVisual.icon,
             iconPainter = imageSavePathVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.IMAGE_SAVE_PATH).title,
-            value = if (customImageSavePath != null) "自定义" else "默认",
+            value = stringResource(if (customImageSavePath != null) R.string.common_custom else R.string.common_default),
             onClick = onImageSavePathClick,
             iconTint = siblingTints[3],
             showChevron = showExplicitActionChevron
@@ -1838,8 +1929,8 @@ fun DataStorageSection(
         )
         SettingsAdaptiveDivider()
         SettingsSingleChoicePreference(
-            title = "自动清理缓存",
-            subtitle = "到达设定周期后，在应用启动时删除可重新下载的缓存",
+            title = stringResource(R.string.storage_auto_clear_title),
+            subtitle = stringResource(R.string.storage_auto_clear_summary),
             options = SettingsManager.AutoCacheClearInterval.entries.map { interval ->
                 com.android.purebilibili.core.ui.components.AppSegmentOption(
                     value = interval,
@@ -1854,8 +1945,8 @@ fun DataStorageSection(
         SettingsAdaptiveDivider()
         SettingSliderItem(
             icon = cacheCapacityIcon,
-            title = "缓存容量上限",
-            subtitle = "缓存超过设定容量后，在应用启动时自动清理；默认 5 GB",
+            title = stringResource(R.string.storage_cache_limit_title),
+            subtitle = stringResource(R.string.storage_cache_limit_summary),
             value = autoCacheClearThresholdGb.toFloat(),
             onValueChange = { value -> onAutoCacheClearThresholdChange(value.roundToInt()) },
             valueRange = 1f..20f,
@@ -1877,7 +1968,7 @@ private fun PluginCenterSection(
             icon = pluginsVisual.icon,
             iconPainter = pluginsVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.PLUGINS).title,
-            value = "$pluginCount 个已启用",
+            value = stringResource(R.string.plugins_enabled_count, pluginCount),
             onClick = onPluginsClick,
             iconTint = pluginsVisual.iconTint,
         )
@@ -1897,7 +1988,7 @@ private fun DiagnosticsSection(
     val siblingTints = rememberSettingsSiblingIconTints(2, paletteOffset = 5)
     val exportLogsVisual = rememberSettingsEntryVisual(SettingsSearchTarget.EXPORT_LOGS)
     val useMd3ExportLogsDescription = LocalAppUiStyle.current == AppUiStyle.MATERIAL3
-    val exportLogsDescription = "默认导出崩溃摘要，详细错误记录需另选"
+    val exportLogsDescription = stringResource(R.string.diagnostics_export_summary)
     var showEnhancedDiagnosticConsent by remember { mutableStateOf(false) }
 
     SettingsCardGroup {
@@ -1905,11 +1996,13 @@ private fun DiagnosticsSection(
             SettingSwitchItem(
                 icon = rememberSettingsVector(R.drawable.ph_bug_beetle_24, R.drawable.ms_pest_control_24),
                 title = settingItemTitle("diagnostics.enhanced_diagnostic_logging_enabled"),
-                subtitle = if (enhancedDiagnosticLoggingEnabled) {
-                    "仅保存在本地，记录详细运行信息；关闭后清除，基础错误日志保留"
-                } else {
-                    "仅保存在本地，记录更多排查信息，隐藏账号凭据与观看内容"
-                },
+                subtitle = stringResource(
+                    if (enhancedDiagnosticLoggingEnabled) {
+                        R.string.diagnostics_detailed_log_on
+                    } else {
+                        R.string.diagnostics_detailed_log_off
+                    }
+                ),
                 checked = enhancedDiagnosticLoggingEnabled,
                 onCheckedChange = { enabled ->
                     if (enabled) showEnhancedDiagnosticConsent = true
@@ -1933,13 +2026,10 @@ private fun DiagnosticsSection(
     if (showEnhancedDiagnosticConsent) {
         AppAlertDialog(
             onDismissRequest = { showEnhancedDiagnosticConsent = false },
-            title = { AppText("开启详细运行日志？", fontWeight = FontWeight.Bold) },
+            title = { AppText(stringResource(R.string.diagnostics_consent_title), fontWeight = FontWeight.Bold) },
             text = {
                 AppText(
-                    text = "将记录应用版本、设备与系统环境、请求结果、播放器状态和错误堆栈。" +
-                        "账号凭据、用户标识、视频标识、搜索词和用户输入会在写入前脱敏。" +
-                        "详细日志仅保存在应用私有目录（最多 256KB），不会自动上传；关闭后会清除详细日志。" +
-                        "基础错误与启动诊断另行保留（最多 64KB），崩溃快照单独保存，可在诊断设置中清理。",
+                    text = stringResource(R.string.diagnostics_consent_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppContentColors.secondaryText(),
                 )
@@ -1950,11 +2040,11 @@ private fun DiagnosticsSection(
                         showEnhancedDiagnosticConsent = false
                         onEnhancedDiagnosticLoggingChange(true)
                     }
-                ) { AppText("同意并开启") }
+                ) { AppText(stringResource(R.string.diagnostics_consent_confirm)) }
             },
             dismissButton = {
                 AppDialogAction(onClick = { showEnhancedDiagnosticConsent = false }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             },
         )
@@ -1976,6 +2066,7 @@ private fun NetworkProxyEditDialog(
     var portText by remember(initial) { mutableStateOf(initial.portText) }
     var enabled by remember(initial) { mutableStateOf(initial.enabled) }
     var splitByDomain by remember(initial) { mutableStateOf(initial.routeMode == ProxyRouteMode.SPLIT) }
+    var proxyMediaEnabled by remember(initial) { mutableStateOf(initial.proxyMediaEnabled) }
     var domainsText by remember(initial) {
         mutableStateOf(initial.proxiedDomains.joinToString(separator = "\n"))
     }
@@ -1985,6 +2076,7 @@ private fun NetworkProxyEditDialog(
         portText = sanitizeProxyPortInput(portText),
         routeMode = if (splitByDomain) ProxyRouteMode.SPLIT else ProxyRouteMode.GLOBAL,
         proxiedDomains = parseProxyDomainRules(domainsText),
+        proxyMediaEnabled = proxyMediaEnabled,
     )
     val canSave = !enabled || isAppHttpProxyConfigured(draft)
 
@@ -1992,25 +2084,27 @@ private fun NetworkProxyEditDialog(
         onDismissRequest = onDismiss,
         title = {
             AppText(
-                text = "设置网络代理",
+                text = stringResource(R.string.network_proxy_dialog_title),
                 fontWeight = FontWeight.Bold,
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AppText(
-                    text = if (enabled && splitByDomain) {
-                        "只有下方域名走代理，其余请求（包括视频播放）都直连。"
-                    } else {
-                        "作用于应用内的网络请求（接口、登录、RSS、图片等）。视频播放始终直连，避免本地代理端口不可用导致卡顿。"
-                    },
+                    text = stringResource(
+                        if (enabled && splitByDomain) {
+                            R.string.network_proxy_split_hint
+                        } else {
+                            R.string.network_proxy_global_hint
+                        }
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                 )
                 AppTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = "主机",
+                    label = stringResource(R.string.network_proxy_host_label),
                     placeholder = "127.0.0.1",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -2018,7 +2112,7 @@ private fun NetworkProxyEditDialog(
                 AppTextField(
                     value = portText,
                     onValueChange = { portText = sanitizeProxyPortInput(it) },
-                    label = "端口",
+                    label = stringResource(R.string.network_proxy_port_label),
                     placeholder = "7890",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -2029,7 +2123,7 @@ private fun NetworkProxyEditDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     AppText(
-                        text = "启用代理",
+                        text = stringResource(R.string.network_proxy_enable_switch),
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     AppAdaptiveSwitch(
@@ -2046,11 +2140,11 @@ private fun NetworkProxyEditDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         AppText(
-                            text = "仅指定域名走代理",
+                            text = stringResource(R.string.network_proxy_split_title),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         AppText(
-                            text = "开启后只在访问下方域名时使用代理，其余请求直连",
+                            text = stringResource(R.string.network_proxy_split_summary),
                             style = MaterialTheme.typography.bodySmall,
                             color = AppContentColors.secondaryText(),
                         )
@@ -2061,11 +2155,34 @@ private fun NetworkProxyEditDialog(
                         enabled = enabled,
                     )
                 }
+                if (enabled && !splitByDomain) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            AppText(
+                                text = stringResource(R.string.network_proxy_media_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            AppText(
+                                text = stringResource(R.string.network_proxy_media_summary),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                            )
+                        }
+                        AppAdaptiveSwitch(
+                            checked = proxyMediaEnabled,
+                            onCheckedChange = { proxyMediaEnabled = it },
+                        )
+                    }
+                }
                 if (enabled && splitByDomain) {
                     AppTextField(
                         value = domainsText,
                         onValueChange = { domainsText = it },
-                        label = "代理域名（每行一个）",
+                        label = stringResource(R.string.network_proxy_domains_label),
                         placeholder = "aicu.cc",
                         singleLine = false,
                         minLines = 3,
@@ -2073,7 +2190,7 @@ private fun NetworkProxyEditDialog(
                         modifier = Modifier.fillMaxWidth(),
                         supportingText = {
                             AppText(
-                                text = "填写主域名即可，自动匹配其子域；例如 aicu.cc 会同时覆盖 www.aicu.cc",
+                                text = stringResource(R.string.network_proxy_domains_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppContentColors.secondaryText(),
                             )
@@ -2082,7 +2199,7 @@ private fun NetworkProxyEditDialog(
                 }
                 if (enabled && !isAppHttpProxyConfigured(draft)) {
                     AppText(
-                        text = "请填写有效的主机与端口（1–65535）",
+                        text = stringResource(R.string.network_proxy_invalid_input),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.error(),
                     )
@@ -2098,7 +2215,7 @@ private fun NetworkProxyEditDialog(
                 },
             ) {
                 AppText(
-                    text = "保存",
+                    text = stringResource(R.string.common_save),
                     color = if (canSave) {
                         AppContentColors.accent()
                     } else {
@@ -2109,7 +2226,7 @@ private fun NetworkProxyEditDialog(
         },
         dismissButton = {
             AppDialogAction(onClick = onDismiss) {
-                AppText("取消")
+                AppText(stringResource(R.string.common_cancel))
             }
         },
     )
@@ -2134,15 +2251,15 @@ fun AboutSection(
     onVersionClick: () -> Unit,
     onReplayOnboardingClick: () -> Unit,
     onEasterEggChange: (Boolean) -> Unit,
-    updateStatusText: String = "点击检查",
+    updateStatusText: String = stringResource(R.string.settings_update_tap_to_check),
     isCheckingUpdate: Boolean = false,
-    verificationLabel: String = "未验证",
-    verificationSubtitle: String = "尚未获取官方发布信息",
-    buildSourceValue: String = "本地构建",
-    buildSourceSubtitle: String = "未关联 GitHub 官方发布",
-    buildFingerprintValue: String = "未读取",
-    buildFingerprintCopyValue: String = "未读取",
-    buildFingerprintSubtitle: String = "尚未读取安装包 SHA-256",
+    verificationLabel: String = stringResource(R.string.about_verification_unverified),
+    verificationSubtitle: String = stringResource(R.string.about_verification_no_official_info),
+    buildSourceValue: String = stringResource(R.string.settings_build_source_local),
+    buildSourceSubtitle: String = stringResource(R.string.about_build_source_unlinked),
+    buildFingerprintValue: String = stringResource(R.string.settings_build_fingerprint_unavailable),
+    buildFingerprintCopyValue: String = stringResource(R.string.settings_build_fingerprint_unavailable),
+    buildFingerprintSubtitle: String = stringResource(R.string.about_build_fingerprint_unscanned),
     versionClickCount: Int = 0,
     versionClickThreshold: Int = EasterEggs.VERSION_EASTER_EGG_THRESHOLD,
     onMiuixHeroHeightChanged: (Int) -> Unit = {},
@@ -2182,8 +2299,8 @@ fun AboutSection(
     val normalizedClickCount = versionClickCount.coerceAtLeast(0)
     val versionHint = when {
         normalizedClickCount <= 0 -> null
-        normalizedClickCount >= safeThreshold -> "彩蛋已解锁"
-        else -> "还差 ${safeThreshold - normalizedClickCount} 次"
+        normalizedClickCount >= safeThreshold -> stringResource(R.string.about_easter_egg_unlocked)
+        else -> stringResource(R.string.about_easter_egg_remaining, safeThreshold - normalizedClickCount)
     }
 
     detailDialogContent?.let { dialogContent ->
@@ -2227,7 +2344,7 @@ fun AboutSection(
             },
             dismissButton = {
                 AppDialogAction(onClick = { detailDialogContent = null }) {
-                    AppText("关闭")
+                    AppText(stringResource(R.string.common_close))
                 }
             }
         )
@@ -2255,7 +2372,7 @@ fun AboutSection(
 
     afterOverview?.invoke()
 
-    SettingsSectionTitle(title = "来源与验证")
+    SettingsSectionTitle(title = stringResource(R.string.about_group_source_verification))
     SettingsCardGroup {
         SettingClickableItem(
             icon = openSourceHomeVisual.icon,
@@ -2278,7 +2395,7 @@ fun AboutSection(
         SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = verificationIcon,
-            title = "安装包来源验证",
+            title = stringResource(R.string.about_apk_verification_title),
             subtitle = verificationSubtitle,
             value = verificationLabel,
             onClick = {
@@ -2288,15 +2405,15 @@ fun AboutSection(
                 )
             },
             iconTint = when (verificationLabel) {
-                "已验证" -> AppContentColors.success()
-                "基本可验证" -> AppContentColors.accent()
+                localizedString(R.string.w16a_verified, "已验证") -> AppContentColors.success()
+                localizedString(R.string.w16a_likely_verified, "基本可验证") -> AppContentColors.accent()
                 else -> AppContentColors.warning()
             }
         )
         SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = buildSourceIcon,
-            title = "版本来源",
+            title = stringResource(R.string.about_build_source_title),
             subtitle = buildSourceSubtitle,
             value = buildSourceValue,
             onClick = {
@@ -2330,12 +2447,12 @@ fun AboutSection(
     }
     Spacer(modifier = Modifier.height(12.dp))
 
-    SettingsSectionTitle(title = "更新")
+    SettingsSectionTitle(title = stringResource(R.string.about_group_updates))
     SettingsCardGroup {
         SettingClickableItem(
             icon = rememberSettingsSemanticIcon(SettingsIconRole.CURRENT_RELEASE_NOTES),
-            title = "本次更新",
-            subtitle = "查看当前版本的更新说明",
+            title = stringResource(R.string.about_current_release_title),
+            subtitle = stringResource(R.string.about_current_release_summary),
             value = "v$versionName",
             onClick = { showUpdateHighlights = true },
             iconTint = AppContentColors.accent(),
@@ -2345,7 +2462,11 @@ fun AboutSection(
             icon = checkUpdateVisual.icon,
             iconPainter = checkUpdateVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.CHECK_UPDATE).title,
-            value = if (isCheckingUpdate) "检查中…" else updateStatusText,
+            value = if (isCheckingUpdate) {
+                stringResource(R.string.settings_update_checking)
+            } else {
+                updateStatusText
+            },
             onClick = onCheckUpdateClick,
             iconTint = updateSiblingTints[1]
         )
@@ -2370,7 +2491,7 @@ fun AboutSection(
         }
         SettingsAdaptiveDivider()
         SettingsSingleChoicePreference(
-            title = "更新渠道",
+            title = stringResource(R.string.about_update_channel_title),
             subtitle = appUpdateChannel.description,
             options = SettingsManager.AppUpdateChannel.entries.map { channel ->
                 com.android.purebilibili.core.ui.components.AppSegmentOption(
@@ -2392,7 +2513,7 @@ fun AboutSection(
     }
     Spacer(modifier = Modifier.height(12.dp))
 
-    SettingsSectionTitle(title = "使用与反馈")
+    SettingsSectionTitle(title = stringResource(R.string.about_group_usage_feedback))
     SettingsCardGroup {
         SettingClickableItem(
             icon = replayOnboardingVisual.icon,
@@ -2407,7 +2528,7 @@ fun AboutSection(
             SettingSwitchItem(
                 icon = sparklesIcon,
                 title = settingItemTitle("help.easter_egg_enabled"),
-                subtitle = "刷新、点赞、投币、搜索时显示趣味提示",
+                subtitle = stringResource(R.string.about_easter_egg_summary),
                 checked = easterEggEnabled,
                 onCheckedChange = onEasterEggChange,
                 iconTint = easterEggTint
@@ -2441,7 +2562,7 @@ private fun AppUpdateMirrorPreferences(
     if (preference.enabled) {
         SettingsAdaptiveDivider()
         SettingsSingleChoicePreference(
-            title = "镜像源",
+            title = stringResource(R.string.about_mirror_source_title),
             options = AppUpdateMirror.entries.map { mirror ->
                 com.android.purebilibili.core.ui.components.AppSegmentOption(value = mirror, label = mirror.label)
             },
@@ -2460,8 +2581,9 @@ private fun AppUpdateMirrorPreferences(
             SettingsAdaptiveDivider()
             SettingClickableItem(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.UPDATE_MIRROR_ADDRESS),
-                title = "自定义源地址",
-                subtitle = preference.customPrefix.takeIf(String::isNotEmpty) ?: "点击填写 HTTPS 镜像前缀",
+                title = stringResource(R.string.about_mirror_custom_url_title),
+                subtitle = preference.customPrefix.takeIf(String::isNotEmpty)
+                    ?: stringResource(R.string.about_mirror_custom_url_hint),
                 iconTint = addressIconTint,
                 onClick = { editCustomMirror = true },
             )
@@ -2622,16 +2744,16 @@ internal fun AboutDeveloperItem(
             contentAlignment = Alignment.Center
         ) {
             developer.avatarUrl?.let { avatarUrl ->
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = avatarUrl,
-                    contentDescription = "${developer.name} 头像",
+                    contentDescription = stringResource(R.string.about_developer_avatar_desc, developer.name),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize()
                 )
             } ?: developer.avatarResId?.let { avatarResId ->
                 Image(
                     painter = painterResource(id = avatarResId),
-                    contentDescription = "${developer.name} 头像",
+                    contentDescription = stringResource(R.string.about_developer_avatar_desc, developer.name),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize()
                 )

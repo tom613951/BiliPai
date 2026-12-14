@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.audio.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.animation.AnimatedContent
@@ -114,12 +115,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import coil3.BitmapImage
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import com.android.purebilibili.feature.home.components.LiquidGlassTuning
@@ -132,11 +133,15 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.tanh
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 private const val NOW_PLAYING_CAPTURE_TIMEOUT_MILLIS = 500L
 
 internal data class AudioNowPlayingBarState(
     val bvid: String = "",
+    val cid: Long,
     val title: String,
     val artist: String,
     val artistAvatarUrl: String = "",
@@ -168,7 +173,7 @@ private fun AudioNowPlayingCoverImage(cover: AudioNowPlayingCover, modifier: Mod
     if (bitmap != null) {
         Image(bitmap, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
     } else {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = cover.request,
             contentDescription = null,
             modifier = modifier,
@@ -195,7 +200,7 @@ internal fun AudioNowPlayingBar(
     onSkipPrevious: () -> Unit,
     onCancelPlayback: () -> Unit,
     onDismiss: () -> Unit,
-    expandDestinationLabel: String = "听视频",
+    expandDestinationLabel: String = stringResource(R.string.w13_listen_video),
     sourceRoute: String,
     handoff: NowPlayingBarHandoffState = NowPlayingBarHandoffState.Idle,
     glassEnabled: Boolean = LocalSettingsLiquidGlassEnabled.current,
@@ -209,7 +214,9 @@ internal fun AudioNowPlayingBar(
     dockHosted: Boolean = false,
     dockMergeProgress: () -> Float = { 0f },
     iconOnlyProgress: () -> Float = { 0f },
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactClickActionLabel: String = stringResource(R.string.w13_aud_compact_click_label),
+    compactDiameterPx: (() -> Int)? = null,
 ) {
     com.android.purebilibili.core.ui.components.ProvideAppElasticFeedback {
         val configuration = LocalConfiguration.current
@@ -229,18 +236,21 @@ internal fun AudioNowPlayingBar(
             rememberNativeVideoCardLayer()
         } else null
         val sharedBarSource = if (nativeBarLayer != null && state.bvid.isNotBlank()) {
-            com.android.purebilibili.navigation3.rememberNavigationSharedContainerSource(state.bvid)
+            com.android.purebilibili.navigation3.rememberNavigationSharedContainerSource(
+                com.android.purebilibili.navigation3.NowPlayingSharedIdentity(state.bvid, state.cid),
+            )
         } else null
-        val snapshotScope = key(state.bvid, sourceRoute) { rememberCoroutineScope() }
+        val snapshotScope = key(state.bvid, state.cid, sourceRoute) { rememberCoroutineScope() }
         val latestLayoutStable by rememberUpdatedState(isLayoutStable)
-        var captureInProgress by remember(state.bvid, sourceRoute) { mutableStateOf(false) }
-        var freezeSourceLayer by remember(state.bvid, sourceRoute) { mutableStateOf(false) }
-        var pendingSourceFrame by remember(state.bvid, sourceRoute) {
+        var captureInProgress by remember(state.bvid, state.cid, sourceRoute) { mutableStateOf(false) }
+        var freezeSourceLayer by remember(state.bvid, state.cid, sourceRoute) { mutableStateOf(false) }
+        var pendingSourceFrame by remember(state.bvid, state.cid, sourceRoute) {
             mutableStateOf<CompletableDeferred<Unit>?>(null)
         }
         val barCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
         val closeCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
         val coverCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val coverCornerRadius = 6.dp
         val dissolveContext = LocalContext.current
         val artworkGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
         val reduceMotion = LocalSystemReduceMotion.current
@@ -249,8 +259,8 @@ internal fun AudioNowPlayingBar(
         // 从窗口已绘制的像素截取横条，避免离屏重绘实时模糊/旋转图层。
         // 点按取消立即暂停；粒子首帧隐藏本体，消散完成后再关闭会话。
         val dismissAfterCancel by rememberUpdatedState(onDismiss)
-        var cancelDissolving by remember(state.bvid) { mutableStateOf(false) }
-        var dissolveContentHidden by remember(state.bvid) { mutableStateOf(false) }
+        var cancelDissolving by remember(state.bvid, state.cid) { mutableStateOf(false) }
+        var dissolveContentHidden by remember(state.bvid, state.cid) { mutableStateOf(false) }
         var dissolveEffectView by remember { mutableStateOf<ThanosEffectView?>(null) }
 
         fun finishCancelDissolveCleanup() {
@@ -320,7 +330,7 @@ internal fun AudioNowPlayingBar(
             }
         }
 
-        LaunchedEffect(artworkGate.active, cancelDissolving, state.bvid) {
+        LaunchedEffect(artworkGate.active, cancelDissolving, state.bvid, state.cid) {
             // 关闭已开始而窗口不再呈现时，直接结束粒子和截图任务，不能在后台逐帧运行。
             if (!artworkGate.active && cancelDissolving) {
                 cancelCaptureJob[0]?.cancel()
@@ -328,7 +338,7 @@ internal fun AudioNowPlayingBar(
                 dismissAfterCancel()
             }
         }
-        DisposableEffect(state.bvid) {
+        DisposableEffect(state.bvid, state.cid) {
             onDispose {
                 cancelCaptureJob[0]?.cancel()
                 dissolveEffectView?.dispose()
@@ -398,6 +408,7 @@ internal fun AudioNowPlayingBar(
                 )
                 null
             }
+            if (!CardPositionManager.isActiveVideoCardPixelOwner(sourceOwner)) return
             if (sharedBarSource != null && capturedBitmap != null &&
                 capturedBitmap.width > 1 && capturedBitmap.height > 1
             ) {
@@ -407,9 +418,7 @@ internal fun AudioNowPlayingBar(
                 sharedBarSource.origin.capturedSourceLayerWidth = capturedBitmap.width.toFloat()
                 sharedBarSource.origin.capturedSourceLayerHeight = capturedBitmap.height.toFloat()
             }
-            if (CardPositionManager.isActiveVideoCardPixelOwner(sourceOwner)) {
-                onExpand(true)
-            }
+            onExpand(true)
         }
         val handleExpand = nowPlayingBarExpand@{
             if (onCompactClick != null) {
@@ -434,9 +443,16 @@ internal fun AudioNowPlayingBar(
                 }
             }
         }
-        val sourceInActiveReturn by remember(handoff, state.bvid) {
+        val landing = if (handoff is NowPlayingBarHandoffState.Landing) {
+            com.android.purebilibili.feature.video.ui.overlay.LocalVideoMiniPlayerMotion.current
+                ?.handoff?.nowPlayingLanding?.takeIf { it.bvid == state.bvid && it.cid == state.cid }
+        } else {
+            null
+        }
+        val sourceInActiveReturn by remember(handoff, landing, state.bvid) {
             derivedStateOf {
-                resolveNowPlayingBarReturnVisibility(handoff = handoff, currentBvid = state.bvid) <= 0f
+                landing != null ||
+                    resolveNowPlayingBarReturnVisibility(handoff = handoff, currentBvid = state.bvid) <= 0f
             }
         }
 
@@ -491,14 +507,13 @@ internal fun AudioNowPlayingBar(
                 translationX += swipeOffset.floatValue
             }
         }
+        val horizontalPadding = if (dockHosted) 0.dp else chrome.horizontalPaddingDp.dp
         Box(
             modifier = modifier
                 .then(artworkGate.modifier)
                 .fillMaxWidth()
                 .then(if (consumeNavigationBarsPadding) Modifier.navigationBarsPadding() else Modifier)
                 .padding(
-                    start = if (dockHosted) 0.dp else chrome.horizontalPaddingDp.dp,
-                    end = if (dockHosted) 0.dp else chrome.horizontalPaddingDp.dp,
                     bottom = when {
                         dockHosted -> 0.dp
                         liftAboveBottomBar -> 72.dp
@@ -507,6 +522,16 @@ internal fun AudioNowPlayingBar(
                         !glassActive && chrome.uiStyle == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3 -> 16.dp
                         else -> 8.dp
                     }
+                )
+                .then(
+                    if (compactDiameterPx == null) Modifier.padding(horizontal = horizontalPadding)
+                    else Modifier.layout { measurable, constraints ->
+                        val padding = (horizontalPadding * (1f - iconOnlyProgress().coerceIn(0f, 1f))).roundToPx()
+                        val bar = measurable.measure(constraints.offset(horizontal = -padding * 2))
+                        layout(bar.width + padding * 2, bar.height) {
+                            bar.placeRelative(padding, 0)
+                        }
+                    },
                 )
                 .videoCardSourceAnchor(
                     bvid = state.bvid,
@@ -553,14 +578,15 @@ internal fun AudioNowPlayingBar(
                     },
                 )
                 .semantics {
-                    customActions = listOf(CustomAccessibilityAction("删除听视频条") {
+                    val dismissCd = localizedString(R.string.w13_aud_remove_bar_cd, "删除听视频条")
+                    customActions = listOf(CustomAccessibilityAction(dismissCd) {
                         handleCancelClick()
                         true
                     })
                     contentDescription = if (onCompactClick != null) {
-                        "当前视频：${state.title}，收起搜索并展开视频小横条"
+                        localizedString(R.string.w13_aud_bar_compact_cd_fmt, "当前视频：${state.title}，$compactClickActionLabel", state.title, compactClickActionLabel)
                     } else {
-                        "当前视频：${state.title}，打开$expandDestinationLabel"
+                        localizedString(R.string.w13_aud_bar_expand_cd_fmt, "当前视频：${state.title}，打开$expandDestinationLabel", state.title, expandDestinationLabel)
                     }
                 }
                 .clickable(
@@ -609,6 +635,7 @@ internal fun AudioNowPlayingBar(
                         modifier = Modifier.clip(shape),
                         mergeProgress = dockMergeProgress,
                         searchProgress = iconOnlyProgress,
+                        compactDiameterPx = compactDiameterPx,
                         showDeleteButton = showDeleteButton,
                         cover = {
                             AudioNowPlayingCoverImage(
@@ -617,8 +644,12 @@ internal fun AudioNowPlayingBar(
                                     .fillMaxSize()
                                     .onGloballyPositioned { coordinates ->
                                         coverCoordsRef[0] = coordinates
+                                        landing?.recordArtwork(
+                                            coordinates,
+                                            cornerRadiusPx = with(density) { coverCornerRadius.toPx() },
+                                        )
                                     }
-                                    .clip(RoundedCornerShape(6.dp)),
+                                    .clip(RoundedCornerShape(coverCornerRadius)),
                             )
                         },
                         title = {
@@ -685,21 +716,12 @@ internal fun AudioNowPlayingBar(
                                     enabled = hostInteractive,
                                     modifier = Modifier.size(48.dp),
                                 ) {
-                                    AnimatedContent(
-                                        targetState = state.isPlaying,
-                                        transitionSpec = {
-                                            (fadeIn(tween(130)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150))) togetherWith
-                                                (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f, animationSpec = tween(110)))
-                                        },
-                                        label = "audio-bar-play-pause",
-                                    ) { playing ->
-                                        AppIcon(
-                                            imageVector = if (playing) MusicPlayerIcons.Pause else MusicPlayerIcons.Play,
-                                            modifier = Modifier.size(20.dp),
-                                            contentDescription = if (playing) "暂停" else "播放",
-                                            tint = immersiveContentColor ?: AppContentColors.primaryText()
-                                        )
-                                    }
+                                    com.android.purebilibili.core.ui.components.AppMorphingPlayPauseIcon(
+                                        isPlaying = state.isPlaying,
+                                        modifier = Modifier.size(20.dp),
+                                        contentDescription = stringResource(if (state.isPlaying) R.string.w13_pause else R.string.w13_play),
+                                        tint = immersiveContentColor ?: AppContentColors.primaryText(),
+                                    )
                                 }
                             }
                         },
@@ -730,7 +752,7 @@ internal fun AudioNowPlayingBar(
                                     AppIcon(
                                         MusicPlayerIcons.Next,
                                         modifier = Modifier.size(22.dp),
-                                        contentDescription = "下一首",
+                                        contentDescription = stringResource(R.string.w13_next_track),
                                         tint = immersiveContentColor ?: AppContentColors.primaryText(),
                                     )
                                 }
@@ -756,7 +778,7 @@ internal fun AudioNowPlayingBar(
                     ) {
                         AppIcon(
                             MusicPlayerIcons.Close,
-                            contentDescription = "删除听视频条",
+                            contentDescription = stringResource(R.string.w13_aud_remove_bar_cd),
                             modifier = Modifier.size(13.dp),
                             tint = immersiveContentColor ?: AppContentColors.secondaryText(),
                         )
@@ -819,6 +841,7 @@ private fun AudioNowPlayingBarContentRow(
     modifier: Modifier = Modifier,
     mergeProgress: () -> Float,
     searchProgress: () -> Float,
+    compactDiameterPx: (() -> Int)?,
     showDeleteButton: Boolean,
     cover: @Composable () -> Unit,
     title: @Composable () -> Unit,
@@ -844,7 +867,10 @@ private fun AudioNowPlayingBarContentRow(
             searchProgress = search,
             density = density,
         )
-        val rowHeight = constraints.constrainHeight(metrics.controlHeightPx)
+        val rowHeight = constraints.constrainHeight(
+            if (compactDiameterPx == null) metrics.controlHeightPx
+            else androidx.compose.ui.util.lerp(metrics.controlHeightPx, compactDiameterPx(), search.coerceIn(0f, 1f)),
+        )
         val coverPlaceable = measurables[0].measure(
             Constraints.fixed(metrics.coverPx, metrics.coverPx)
         )

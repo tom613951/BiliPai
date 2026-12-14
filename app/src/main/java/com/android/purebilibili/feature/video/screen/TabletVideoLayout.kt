@@ -1,7 +1,11 @@
 // 文件路径: feature/video/screen/TabletVideoLayout.kt
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.app.StatusBarScrollableContent
+import com.android.purebilibili.app.rememberStatusBarLazyListState
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
+import com.android.purebilibili.feature.video.ui.components.rememberCommentDockBackdrop
 import com.android.purebilibili.feature.video.ui.components.commentSectionNotice
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
@@ -9,6 +13,7 @@ import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
 import com.android.purebilibili.feature.video.ui.components.RelatedVideoList
+import com.android.purebilibili.feature.video.viewmodel.resolveReplyCount
 
 import androidx.compose.foundation.focusGroup
 import com.android.purebilibili.core.ui.AppContentColors
@@ -35,6 +40,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -54,6 +62,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import kotlin.math.roundToInt
 import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppSplitLayout
@@ -111,6 +125,7 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.adaptive.resolveDeviceUiProfile
+import com.android.purebilibili.core.ui.blur.rememberPagerChromeBackdropRecordingAllowed
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
 import androidx.compose.material.icons.Icons
@@ -119,6 +134,8 @@ import kotlinx.coroutines.launch
 
 //  共享元素过渡
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.android.purebilibili.core.ui.LocalSharedTransitionScope
 import com.android.purebilibili.core.ui.LocalAnimatedVisibilityScope
@@ -132,14 +149,19 @@ import com.android.purebilibili.core.ui.transition.videoSharedElementBoundsTrans
 import com.android.purebilibili.feature.video.viewmodel.withEngagementUiState
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
-internal enum class TabletSecondaryTab(val label: String) {
-    COMMENTS("评论"),
-    INTRO("简介"),
-    RELATED("相关推荐"),
-    COLLECTION("合集"),
-    QUEUE("播放列表"),
-    OWNER_UPLOADS("UP 投稿")
+internal enum class TabletSecondaryTab(val label: String, @androidx.annotation.StringRes val labelRes: Int) {
+    COMMENTS("评论", com.android.purebilibili.R.string.w10v_comments),
+    INTRO("简介", com.android.purebilibili.R.string.w10v_intro),
+    RELATED("相关推荐", com.android.purebilibili.R.string.w10v_related_videos),
+    COLLECTION("合集", com.android.purebilibili.R.string.w10v_collection),
+    QUEUE("播放列表", com.android.purebilibili.R.string.w10v_playlist),
+    OWNER_UPLOADS("UP 投稿", com.android.purebilibili.R.string.w10v_up_uploads);
+
+    @Composable
+    fun localizedLabel(): String = stringResource(labelRes)
 }
 
 
@@ -151,8 +173,9 @@ internal fun TabletSecondaryDanmakuActions(
     modifier: Modifier = Modifier,
 ) {
     val configuration = LocalConfiguration.current
-    val layoutPolicy = remember(configuration.screenWidthDp) {
-        resolveVideoContentTabBarDanmakuActionLayoutPolicy(widthDp = configuration.screenWidthDp)
+    val danmakuCtx = LocalContext.current
+    val layoutPolicy = remember(configuration.screenWidthDp, danmakuCtx) {
+        resolveVideoContentTabBarDanmakuActionLayoutPolicy(widthDp = configuration.screenWidthDp, context = danmakuCtx)
     }
     Row(
         modifier = modifier,
@@ -190,25 +213,43 @@ internal fun TabletSecondaryLiquidTabRow(
     indicatorPositionProvider: () -> Float,
     isScrollInProgressProvider: () -> Boolean,
     modifier: Modifier = Modifier,
+    measurementLabels: List<String>? = null,
 ) {
     val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+    val tabOptions = remember(labels, measurementLabels) {
+        labels.mapIndexed { index, label ->
+            val measurementLabel = measurementLabels?.getOrNull(index)
+            AppSegmentOption(
+                value = index,
+                label = label,
+                measurementLabel = measurementLabel,
+                fixedMeasurementLabelWidth = measurementLabel != null,
+            )
+        }
+    }
     AppThemeAdaptiveTabRow(
         // Glass indicator fills the measured slot; native geometry keeps its defaults.
         liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+        liquidGlassAnimateLabelWidthChanges = false,
+        liquidGlassIndicatorMeasurementLabels = measurementLabels,
         role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
         centerContent = false,
-        options = labels.mapIndexed { index, label -> AppSegmentOption(index, label) },
+        options = tabOptions,
         selectedValue = selectedIndex,
         onSelectionChange = onSelected,
-        // The weighted slot is the right pane's real viewport, after reserving
-        // the danmaku actions. Glass capture/press overflow must not escape it
-        // into the player or adjacent buttons. Keep native MD3/Miuix unchanged.
+        // The weighted slot sits inside 16dp pane padding and beside danmaku actions;
+        // allow end-tab bloom inside that safe margin without leaking into the player or buttons.
         modifier = modifier.then(
             if (liquidGlassEnabled) {
                 Modifier.drawWithContent {
+                    val isLtr = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr
+                    val startMarginPx = 16.dp.toPx()
+                    val endMarginPx = 12.dp.toPx()
+                    val leftOverflow = if (isLtr) startMarginPx else endMarginPx
+                    val rightOverflow = if (isLtr) endMarginPx else startMarginPx
                     clipRect(
-                        left = 0f,
-                        right = size.width,
+                        left = -leftOverflow,
+                        right = size.width + rightOverflow,
                         top = -size.height,
                         bottom = size.height * 2f,
                     ) { this@drawWithContent.drawContent() }
@@ -219,7 +260,7 @@ internal fun TabletSecondaryLiquidTabRow(
         compactMiuixWhenTwoOptions = false,
         height = AppChromeSizeTokens.BottomBarMatchedSegmentedControlHeightDp.dp,
         indicatorHeight = AppChromeSizeTokens.BottomBarMatchedSegmentedIndicatorHeightDp.dp,
-        labelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(),
+        labelFontSize = com.android.purebilibili.core.ui.appPrimaryTabLabelFontSize(),
         dragSelectionEnabled = true,
         tapPressRefractionEnabled = true,
         indicatorPositionProvider = indicatorPositionProvider,
@@ -294,12 +335,15 @@ internal fun TabletVideoLayout(
     videoNoteEnabled: Boolean = true,
     videoNoteDefaultCollapsed: Boolean = true,
     playerContent: (@Composable (Modifier) -> Unit)? = null,
-    externalQueueTitle: String = "播放列表",
+    externalQueueTitle: String = stringResource(R.string.w10v_playlist),
     externalQueueContent: (@Composable () -> Unit)? = null,
     transitionChromeAlphaProvider: () -> Float = { 1f },
     wallpaperCardBackingAlpha: (() -> Float)? = null,
 ) {
     val adaptiveInfo = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
+    val windowSizeClass = LocalWindowSizeClass.current
+    val effectiveWidthDp = windowSizeClass.widthDp.value.toInt().takeIf { it > 0 } ?: configuration.screenWidthDp
+    val effectiveHeightDp = windowSizeClass.heightDp.value.toInt().takeIf { it > 0 } ?: configuration.screenHeightDp
     val companionPane = LocalVideoCompanionPane.current
     val contentState = detailContentState ?: (uiState as? VideoPlaybackUiState.Success)
     val hasHingePartition = adaptiveInfo.shouldAvoidHinge
@@ -312,10 +356,11 @@ internal fun TabletVideoLayout(
             else -> adaptiveInfo.posture
         }
     } else adaptiveInfo.posture
-    val layoutPolicy = remember(configuration.screenWidthDp, layoutPosture) {
+    val layoutPolicy = remember(effectiveWidthDp, effectiveHeightDp, layoutPosture) {
         resolveTabletVideoLayoutPolicy(
-            widthDp = configuration.screenWidthDp,
+            widthDp = effectiveWidthDp,
             foldPosture = layoutPosture,
+            heightDp = effectiveHeightDp,
         )
     }
     var secondaryPaneModeName by rememberSaveable(bvid) {
@@ -344,9 +389,7 @@ internal fun TabletVideoLayout(
 
     // 🖥️ [修复] 使用 LocalContext 获取 Activity，而非 playerState.context
     val context = LocalContext.current
-    val secondaryDefaultTab by SettingsManager
-        .getTabletSecondaryDefaultTab(context)
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.TabletSecondaryDefaultTab.RELATED)
+    val (secondaryDefaultTab, secondaryDanmakuActionsEnabled) = rememberTabletPanePreferences()
     val theaterModePreferred by SettingsManager
         .getTabletTheaterModeEnabled(context)
         .collectAsStateWithLifecycle(initialValue = false)
@@ -392,13 +435,15 @@ internal fun TabletVideoLayout(
     CompositionLocalProvider(LocalTabletTheaterModeController provides theaterController) {
     AppSplitLayout(
         secondaryPaneVisible = !effectiveSecondaryPaneHidden,
+        allowCompactHeightTwoPane = true,
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         primaryContent = {
             Box(modifier = Modifier.fillMaxSize().focusGroup()) {
                 // 📹 左侧：播放器 + 视频信息（可滚动）
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top)))
                         .videoDetailBacking(MaterialTheme.colorScheme.background, wallpaperCardBackingAlpha)
                 ) {
                 // 视频播放器（固定高度，不参与滚动）
@@ -458,34 +503,48 @@ internal fun TabletVideoLayout(
                     Modifier
                 }
 
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (isTheaterMode) Modifier.background(Color.Black) else Modifier)
-                ) {
-                    val (resolvedWidthDp, resolvedHeightDp) = if (layoutPolicy.useTabletopLayout) {
-                        val width = minOf(maxWidth.value, maxHeight.value * 16f / 9f, layoutPolicy.playerMaxWidthDp.toFloat())
-                        width to (width * 9f / 16f)
-                    } else {
-                        resolveTabletTheaterPlayerSizeDp(
-                            availableWidthDp = maxWidth.value,
-                            screenHeightDp = configuration.screenHeightDp,
-                            isTheaterMode = isTheaterMode,
-                            useTabletopLayout = false,
-                            policyMaxWidthDp = layoutPolicy.playerMaxWidthDp,
+                        .then(
+                            if (isTheaterMode) {
+                                Modifier.videoDetailTransitionSurface(Color.Black, transitionChromeAlphaProvider)
+                            } else {
+                                Modifier
+                            }
                         )
-                    }
-                    val playerWidth = resolvedWidthDp.dp
-                    val videoHeight = if (forceCoverOnlyOnReturn) {
-                        playerWidth / VIDEO_SHARED_COVER_ASPECT_RATIO
-                    } else {
-                        resolvedHeightDp.dp
-                    }
+                ) {
                     PlayerAmbientLayout(
                         modifier = Modifier.fillMaxWidth().align(Alignment.Center),
                         playerModifier = playerContainerModifier
-                            .width(playerWidth)
-                            .height(videoHeight)
+                            .layout { measurable, constraints ->
+                                val availableWidthDp = constraints.maxWidth.toDp().value
+                                val (widthDp, heightDp) = if (layoutPolicy.useTabletopLayout) {
+                                    val width = minOf(
+                                        availableWidthDp,
+                                        constraints.maxHeight.toDp().value * 16f / 9f,
+                                        layoutPolicy.playerMaxWidthDp.toFloat(),
+                                    )
+                                    width to (width * 9f / 16f)
+                                } else {
+                                    resolveTabletTheaterPlayerSizeDp(
+                                        availableWidthDp = availableWidthDp,
+                                        screenHeightDp = effectiveHeightDp,
+                                        isTheaterMode = isTheaterMode,
+                                        useTabletopLayout = false,
+                                        policyMaxWidthDp = layoutPolicy.playerMaxWidthDp,
+                                    )
+                                }
+                                val displayHeightDp = if (forceCoverOnlyOnReturn) {
+                                    widthDp / VIDEO_SHARED_COVER_ASPECT_RATIO
+                                } else {
+                                    heightDp
+                                }
+                                val width = constraints.constrainWidth(widthDp.dp.roundToPx())
+                                val height = constraints.constrainHeight(displayHeightDp.dp.roundToPx())
+                                val placeable = measurable.measure(Constraints.fixed(width, height))
+                                layout(width, height) { placeable.place(0, 0) }
+                            }
                             .then(
                                 // The transition host owns the moving media backing. A fixed
                                 // black slot here remains visible after the player shrinks.
@@ -494,9 +553,10 @@ internal fun TabletVideoLayout(
                                 } else Modifier
                             )
                     ) {
+                        // 只有独立播放器需要在组合时读取视口宽度，可移动槽位直接沿用测量约束。
                         if (playerContent != null) {
                             playerContent(Modifier.fillMaxSize())
-                        } else {
+                        } else BoxWithConstraints {
                             VideoPlayerSection(
                                 state = VideoPlayerSectionState(
                                     playerState = playerState,
@@ -542,11 +602,12 @@ internal fun TabletVideoLayout(
                                     currentSecondCodec = currentSecondCodec,
                                     currentAudioQuality = currentAudioQuality,
                                     currentPlayMode = currentPlayMode,
-                                    viewportWidthDpOverride = playerWidth.value.toInt(),
+                                    viewportWidthDpOverride = maxWidth.value.toInt(),
                                 ),
                                 actions = VideoPlayerSectionActions(
                     resolveNextWatch = playbackActions.resolveNextWatch,
                     playNextWatch = playbackActions.playNextWatch,
+                    playbackEnds = playbackActions.playbackEnds,
                                     onSavePostcardToNote = playbackActions.openVideoNoteWithPostcard,
                                     onJumpToLastPlayedPart = playbackActions.jumpToLastPlayedPart,
                                     onDismissPartResumeNotice = playbackActions.dismissPartResumeNotice,
@@ -621,7 +682,7 @@ internal fun TabletVideoLayout(
                             color = AppSurfaceTokens.surfaceContainer(),
                         ) {
                             AppText(
-                                text = if (theaterSideCurtainOpen) "收起评论侧栏" else "展开评论侧栏",
+                                text = stringResource(if (theaterSideCurtainOpen) R.string.w10v_collapse_comment_drawer else R.string.w10v_expand_comment_drawer),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AppContentColors.primaryText(),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -633,7 +694,7 @@ internal fun TabletVideoLayout(
                             color = AppSurfaceTokens.surfaceContainer(),
                         ) {
                             AppText(
-                                text = "退出影院",
+                                text = stringResource(R.string.w10v_exit_theater),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AppContentColors.secondaryText(),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -660,6 +721,18 @@ internal fun TabletVideoLayout(
                         skeleton = { VideoDetailInfoPaneSkeleton(Modifier.fillMaxSize()) },
                     ) {
                         if (contentState != null) {
+                            val showSupportingInfoInPrimary =
+                                !layoutPolicy.useTabletopLayout && !companionPane
+                            val relatedTabFirstInSecondary = detailRelatedVisible &&
+                                secondaryDefaultTab ==
+                                com.android.purebilibili.core.store.TabletSecondaryDefaultTab.RELATED
+                            val introSecondaryStream = resolveLargeScreenIntroSecondaryStream(
+                                showSupportingInfo = showSupportingInfoInPrimary,
+                                showRelatedInIntro = companionPane && detailRelatedVisible,
+                                useThreePaneLayout = useThreePaneLayout,
+                                relatedTabFirstInSecondary = relatedTabFirstInSecondary,
+                                detailRelatedVisible = detailRelatedVisible,
+                            )
                             TabletVideoInfoPane(
                                 currentPositionMsProvider = { playerState.player.currentPosition },
                                 success = contentState,
@@ -685,6 +758,22 @@ internal fun TabletVideoLayout(
                                 videoNoteEnabled = videoNoteEnabled,
                                 videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                                 showRelatedVideos = companionPane && detailRelatedVisible,
+                                statusBarScrollEnabled = companionPane,
+                                showSupportingInfo = showSupportingInfoInPrimary,
+                                introSecondaryStream = introSecondaryStream,
+                                commentStateHandle = commentStateHandle,
+                                onOpenCommentsTab = {
+                                    requestedSecondaryTabName = TabletSecondaryTab.COMMENTS.name
+                                    secondaryPaneModeName = TabletSecondaryPaneMode.EXPANDED.name
+                                },
+                                onOpenRelatedTab = {
+                                    requestedSecondaryTabName = TabletSecondaryTab.RELATED.name
+                                    secondaryPaneModeName = TabletSecondaryPaneMode.EXPANDED.name
+                                },
+                                onOpenCollectionTab = {
+                                    requestedSecondaryTabName = TabletSecondaryTab.COLLECTION.name
+                                    secondaryPaneModeName = TabletSecondaryPaneMode.EXPANDED.name
+                                },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -707,6 +796,7 @@ internal fun TabletVideoLayout(
                     skeleton = {
                         VideoDetailSecondaryPaneSkeleton(
                             showComments = !showRelatedFirstSkeleton,
+                            showDanmakuActions = secondaryDanmakuActionsEnabled,
                             modifier = Modifier.fillMaxSize(),
                             showIntro = layoutPolicy.useTabletopLayout,
                         )
@@ -737,6 +827,7 @@ internal fun TabletVideoLayout(
                                 requestedTabName = requestedSecondaryTabName,
                                 onRequestedTabConsumed = { requestedSecondaryTabName = null },
                                 danmakuEnabled = danmakuChrome.enabled,
+                                showDanmakuActions = secondaryDanmakuActionsEnabled,
                                 onDanmakuSendClick = playbackActions.showDanmakuSendDialog,
                                 onDanmakuToggle = danmakuChrome.onToggle,
                                 fixedTab = if (useThreePaneLayout) TabletSecondaryTab.COMMENTS else null,
@@ -787,6 +878,7 @@ internal fun TabletVideoLayout(
                         skeleton = {
                             VideoDetailSecondaryPaneSkeleton(
                                 showComments = false,
+                                showDanmakuActions = false,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
@@ -812,6 +904,7 @@ internal fun TabletVideoLayout(
                                 requestedTabName = null,
                                 onRequestedTabConsumed = {},
                                 fixedTab = TabletSecondaryTab.RELATED,
+                                showDanmakuActions = false,
                                 introContent = null,
                             )
                         }
@@ -846,7 +939,13 @@ internal fun TabletVideoInfoPane(
     modifier: Modifier = Modifier,
     showRelatedVideos: Boolean = true,
     showSupportingInfo: Boolean = false,
+    introSecondaryStream: LargeScreenIntroSecondaryStream = LargeScreenIntroSecondaryStream.None,
+    commentStateHandle: androidx.compose.runtime.State<CommentUiState>? = null,
+    onOpenCommentsTab: (() -> Unit)? = null,
+    onOpenRelatedTab: (() -> Unit)? = null,
+    onOpenCollectionTab: (() -> Unit)? = null,
     onSearchKeywordClick: (String) -> Unit = {},
+    statusBarScrollEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     var confirmDeleteNote by rememberSaveable(success.info.bvid) { mutableStateOf(false) }
@@ -860,7 +959,7 @@ internal fun TabletVideoInfoPane(
                 document = document,
                 isDraft = isDraft
             ),
-            chooserTitle = "分享视频笔记"
+            chooserTitle = context.getString(R.string.w10v_share_video_note)
         )
     }
     val engagementSuccess = success.withEngagementUiState(engagementState)
@@ -903,10 +1002,20 @@ internal fun TabletVideoInfoPane(
         bgmInfo = success.bgmInfo,
         bgmInfoList = success.bgmInfoList,
         onBgmClick = onBgmClick,
-        relatedVideos = if (showRelatedVideos) success.related else emptyList(),
+        relatedVideos = if (
+            showRelatedVideos ||
+            introSecondaryStream == LargeScreenIntroSecondaryStream.RelatedPreview
+        ) success.related else emptyList(),
         relatedLoadState = success.relatedLoadState,
         showRelatedVideos = showRelatedVideos,
         showSupportingInfo = showSupportingInfo,
+        introSecondaryStream = introSecondaryStream,
+        statusBarScrollEnabled = statusBarScrollEnabled,
+        commentStateHandle = commentStateHandle,
+        commentEmoteMap = success.emoteMap,
+        onOpenCommentsTab = onOpenCommentsTab,
+        onOpenRelatedTab = onOpenRelatedTab,
+        onOpenCollectionTab = onOpenCollectionTab,
         onFollowClick = engagementActions.toggleFollow,
         onFavoriteClick = { engagementActions.onFavoriteAction(false) },
         onFavoriteLongClick = { engagementActions.onFavoriteAction(true) },
@@ -989,7 +1098,7 @@ internal fun TabletSecondaryContent(
     onOpenBilibiliLink: ((String) -> Unit)?,
     requestedTabName: String?,
     onRequestedTabConsumed: () -> Unit,
-    externalQueueTitle: String = "播放列表",
+    externalQueueTitle: String = stringResource(R.string.w10v_playlist),
     externalQueueContent: (@Composable () -> Unit)? = null,
     fixedTab: TabletSecondaryTab? = null,
     introContent: (@Composable () -> Unit)? = null,
@@ -998,6 +1107,7 @@ internal fun TabletSecondaryContent(
     includeOwnerUploadsTab: Boolean = true,
     relatedTabFirst: Boolean = false,
     danmakuEnabled: Boolean = true,
+    showDanmakuActions: Boolean = true,
     onDanmakuSendClick: () -> Unit = {},
     onDanmakuToggle: () -> Unit = {},
 ) {
@@ -1009,35 +1119,11 @@ internal fun TabletSecondaryContent(
         LocalConfiguration.current.screenHeightDp
     )
     var pendingVideoShare by remember { mutableStateOf<VideoSharePayload?>(null) }
-    val tabs = remember(
-        success.info.ugc_season,
-        success.info.owner.mid,
-        fixedTab,
-        introContent != null,
-        externalQueueContent != null,
-        includeRelatedTab,
-        includeOwnerUploadsTab,
-        relatedTabFirst,
-    ) {
-        if (fixedTab != null) {
-            buildList {
-                add(requireNotNull(fixedTab))
-                if (externalQueueContent != null) add(TabletSecondaryTab.QUEUE)
-            }
-        } else {
-            buildList {
-                if (relatedTabFirst && includeRelatedTab) add(TabletSecondaryTab.RELATED)
-                add(TabletSecondaryTab.COMMENTS)
-                if (externalQueueContent != null) add(TabletSecondaryTab.QUEUE)
-                if (introContent != null) add(TabletSecondaryTab.INTRO)
-                if (!relatedTabFirst && includeRelatedTab) add(TabletSecondaryTab.RELATED)
-                if (success.info.ugc_season != null) add(TabletSecondaryTab.COLLECTION)
-                if (includeOwnerUploadsTab && success.info.owner.mid > 0L) {
-                    add(TabletSecondaryTab.OWNER_UPLOADS)
-                }
-            }
-        }
-    }
+    val tabs = rememberSecondaryTabs(
+        fixedTab, introContent != null, externalQueueContent != null,
+        includeRelatedTab, relatedTabFirst, success.info.ugc_season != null,
+        includeOwnerUploadsTab && success.info.owner.mid > 0L,
+    )
     val relatedTabIndex = tabs.indexOf(TabletSecondaryTab.RELATED).coerceAtLeast(0)
     var selectedTab by rememberSaveable(success.info.bvid, fixedTab, relatedTabFirst) {
         mutableIntStateOf(
@@ -1063,6 +1149,7 @@ internal fun TabletSecondaryContent(
 
     val avatarPushEnabled = com.android.purebilibili.feature.video.ui.components.rememberCommentAvatarPushEnabled()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val secondaryTabLabels = rememberTabletTabLabels(tabs, externalQueueTitle, success, commentState)
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val latestOnRequestedTabConsumed by rememberUpdatedState(onRequestedTabConsumed)
@@ -1153,10 +1240,10 @@ internal fun TabletSecondaryContent(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AppTextButton(onClick = { onPaneModeChange(TabletSecondaryPaneMode.COMPACT) }) {
-                AppText("半开")
+                AppText(stringResource(R.string.w10v_half_open))
             }
             AppTextButton(onClick = { onPaneModeChange(TabletSecondaryPaneMode.EXPANDED) }) {
-                AppText("展开")
+                AppText(stringResource(R.string.w10v_expand))
             }
             Spacer(modifier = Modifier.height(8.dp))
             tabs.forEachIndexed { index, tab ->
@@ -1164,13 +1251,14 @@ internal fun TabletSecondaryContent(
                     selectSecondaryTab(index)
                     onPaneModeChange(TabletSecondaryPaneMode.COMPACT)
                 }) {
-                    AppText(if (tab == TabletSecondaryTab.QUEUE) externalQueueTitle else tab.label)
+                    AppText(if (tab == TabletSecondaryTab.QUEUE) externalQueueTitle else tab.localizedLabel())
                 }
             }
         }
         return
     }
 
+    val paneBackground = MaterialTheme.colorScheme.background
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1183,7 +1271,7 @@ internal fun TabletSecondaryContent(
                     Modifier
                 }
             )
-            .background(MaterialTheme.colorScheme.background)
+            .background(paneBackground)
     ) {
         if (tabs.size > 1) {
             Row(
@@ -1193,7 +1281,8 @@ internal fun TabletSecondaryContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TabletSecondaryLiquidTabRow(
-                    labels = tabs.map { if (it == TabletSecondaryTab.QUEUE) externalQueueTitle else it.label },
+                    labels = secondaryTabLabels.displayLabels,
+                    measurementLabels = secondaryTabLabels.measurementLabels,
                     selectedIndex = pagerState.tabSelectedPage,
                     onSelected = ::selectSecondaryTab,
                     indicatorPositionProvider = {
@@ -1202,7 +1291,7 @@ internal fun TabletSecondaryContent(
                     isScrollInProgressProvider = { pagerState.isScrollInProgress },
                     modifier = Modifier.weight(1f),
                 )
-                if (shouldShowTabletSecondaryDanmakuActions()) {
+                if (shouldShowTabletSecondaryDanmakuActions(showDanmakuActions)) {
                     Spacer(modifier = Modifier.width(8.dp))
                     TabletSecondaryDanmakuActions(
                         danmakuEnabled = danmakuEnabled,
@@ -1219,12 +1308,13 @@ internal fun TabletSecondaryContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppText(
-                    text = requireNotNull(fixedTab).label,
+                    text = secondaryTabLabels.displayLabels.firstOrNull()
+                        ?: requireNotNull(fixedTab).localizedLabel(),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                if (shouldShowTabletSecondaryDanmakuActions()) {
+                if (shouldShowTabletSecondaryDanmakuActions(showDanmakuActions)) {
                     Spacer(modifier = Modifier.width(8.dp))
                     TabletSecondaryDanmakuActions(
                         danmakuEnabled = danmakuEnabled,
@@ -1324,21 +1414,38 @@ internal fun TabletSecondaryContent(
                     } else {
                         val commentGlassEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
                         val commentBarGlassEnabled = rememberVideoCommentBarGlassEnabled()
-                        val commentListBottomPadding = if (commentBarGlassEnabled) {
-                            104.dp
-                        } else {
-                            resolveBottomInputBarContentBottomPadding(
-                                showBar = true,
-                                floatingLiquidGlass = false,
-                                showActionButtonsFallback = false,
-                                replyButtonBottomInset = commentReplyButtonBottomInset(),
-                            )
-                        }
+                        val commentListBottomPadding = resolveBottomInputBarContentBottomPadding(
+                            showBar = true,
+                            floatingLiquidGlass = commentBarGlassEnabled,
+                            showActionButtonsFallback = false,
+                            replyButtonBottomInset = commentReplyButtonBottomInset(),
+                            compactCommentButton = true,
+                        )
+                        var showCommentSearchSheet by remember { mutableStateOf(false) }
+                        StatusBarScrollableContent(listState, enabled = !showCommentSearchSheet && !showImagePreview)
+                        val commentDockVisibility = remember { MutableTransitionState(true) }
                         val commentChromeBackdropSource = if (commentGlassEnabled || commentBarGlassEnabled) {
-                            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+                            rememberCommentDockBackdrop(
+                                visibilityState = commentDockVisibility,
+                                contentReady = commentBarGlassEnabled,
+                                otherConsumerVisible = commentGlassEnabled && showCommentSearchSheet,
+                                recordingAllowed = rememberPagerChromeBackdropRecordingAllowed(pagerState, page),
+                                backdropBackground = paneBackground,
+                            )
                         } else null
                         val commentChromeBackdrop = commentChromeBackdropSource?.backdrop
-                        var showCommentSearchSheet by remember { mutableStateOf(false) }
+                        val hideSortHeader by remember(context) {
+                            SettingsManager.getVideoDetailChromeScrollHideEnabled(context)
+                        }.collectAsStateWithLifecycle(initialValue = false)
+                        val sortHeaderHeightPx = remember { mutableFloatStateOf(0f) }
+                        val sortHeaderCollapsePx = remember(listState) { mutableFloatStateOf(0f) }
+                        val sortHeaderScroll = rememberVideoCommentHeaderScrollConnection(
+                            listState = listState,
+                            collapsePx = sortHeaderCollapsePx,
+                            maxCollapsePx = { sortHeaderHeightPx.floatValue },
+                            enabled = hideSortHeader,
+                            pagerScrolling = { pagerState.isScrollInProgress },
+                        )
                         Column(modifier = Modifier.fillMaxSize()) {
                             CommentSortHeader(
                                 count = commentState.replyCount,
@@ -1352,6 +1459,23 @@ internal fun TabletSecondaryContent(
                                 },
                                 onSearchClick = { showCommentSearchSheet = true },
                                 compactTypography = true,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        clip = hideSortHeader && sortHeaderCollapsePx.floatValue > 0f
+                                    }
+                                    .layout { measurable, constraints ->
+                                        val header = measurable.measure(constraints)
+                                        val height = if (hideSortHeader) {
+                                            (header.height - sortHeaderCollapsePx.floatValue)
+                                                .roundToInt().coerceAtLeast(0)
+                                        } else {
+                                            header.height
+                                        }
+                                        layout(header.width, height) {
+                                            header.placeRelative(0, 0)
+                                        }
+                                    }
+                                    .onSizeChanged { sortHeaderHeightPx.floatValue = it.height.toFloat() },
                             )
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             AdaptivePullToRefreshBox(
@@ -1363,6 +1487,7 @@ internal fun TabletSecondaryContent(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .nestedScroll(sortHeaderScroll)
                                     .then(commentChromeBackdropSource?.modifier ?: Modifier),
                                 contentPadding = PaddingValues(
                                     start = 8.dp,
@@ -1489,14 +1614,14 @@ internal fun TabletSecondaryContent(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 AppText(
-                                    text = commentState.pageControl?.emptyMessage()?.takeIf { it.isNotBlank() } ?: "暂无评论",
+                                    text = commentState.pageControl?.emptyMessage()?.takeIf { it.isNotBlank() } ?: stringResource(R.string.w10v_no_comments),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = commentAppearance.secondaryTextColor
                                 )
                                 if (includeRelatedTab) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     AppText(
-                                        text = "先看看相关推荐",
+                                        text = stringResource(R.string.w10v_check_related_first),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = commentAppearance.secondaryTextColor
                                     )
@@ -1506,7 +1631,7 @@ internal fun TabletSecondaryContent(
                                             animatePagerSelection(pagerState, relatedTabIndex)
                                         }
                                     }) {
-                                        AppText("切换到相关推荐")
+                                        AppText(stringResource(R.string.w10v_switch_to_related))
                                     }
                                 }
                             }
@@ -1515,6 +1640,7 @@ internal fun TabletSecondaryContent(
                         BottomInputBar(
                             modifier = Modifier.align(Alignment.BottomCenter),
                             floatingLiquidGlass = commentBarGlassEnabled,
+                            glassVisibilityState = commentDockVisibility,
                             isLiked = engagementState.isLiked,
                             likeStatusKnown = engagementState.likeStatusKnown,
                             isFavorited = engagementState.isFavorited,
@@ -1543,6 +1669,7 @@ internal fun TabletSecondaryContent(
                                 listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
                             },
                             showActionButtons = false,
+                            compactCommentButton = true,
                         )
 
                         VideoShareSheetHost(
@@ -1576,6 +1703,13 @@ internal fun TabletSecondaryContent(
                     val visibleRelatedVideos = success.related
                     val relatedVideoCardLayout = rememberRelatedVideoCardLayout()
                     val relatedListState = rememberLazyListState()
+                    val relatedReveal = androidx.compose.runtime.key(success.info.bvid) {
+                        rememberVideoDetailLateContentReveal(
+                            animateOnMount = false,
+                            contentVisible = visibleRelatedVideos.isNotEmpty(),
+                        )
+                    }
+                    StatusBarScrollableContent(relatedListState)
                     RelatedVideoList(
                         cardLayout = relatedVideoCardLayout,
                         modifier = Modifier.fillMaxSize(),
@@ -1597,7 +1731,7 @@ internal fun TabletSecondaryContent(
                             } else if (visibleRelatedVideos.isEmpty()) {
                                 item(key = "tablet_related_empty") {
                                     AppText(
-                                        if (success.relatedLoadState == VideoPlaybackUiState.RelatedLoadState.FAILED) "相关推荐加载失败" else "暂无相关推荐",
+                                        stringResource(if (success.relatedLoadState == VideoPlaybackUiState.RelatedLoadState.FAILED) R.string.w10v_related_load_failed else R.string.w10v_no_related),
                                         modifier = Modifier.padding(16.dp),
                                     )
                                 }
@@ -1622,21 +1756,28 @@ internal fun TabletSecondaryContent(
                                             LocalVideoCardSharedElementSourceRoute.current, success.info.bvid,
                                         )
                                 ) {
-                                    RelatedVideoGridRow(
-                                        videos = row,
+                                    com.android.purebilibili.feature.video.ui.components.RelatedVideoRowHandoff(
                                         cardLayout = relatedVideoCardLayout,
                                         cardPresentation = cardPresentation,
-                                        followingMids = success.followingMids,
-                                        showUpBadge = showUpBadge,
-                                        onVideoClick = { video ->
-                                            val navOptions = buildVideoNavigationOptions(
-                                                targetCid = video.cid,
-                                                coverUrl = video.pic,
-                                            ) ?: android.os.Bundle.EMPTY
-                                            onRelatedVideoClick(video.bvid, navOptions)
-                                        },
-                                        onUpClick = onUpClick,
-                                    )
+                                        reveal = relatedReveal,
+                                    ) {
+                                        RelatedVideoGridRow(
+                                            videos = row,
+                                            cardLayout = relatedVideoCardLayout,
+                                            cardPresentation = cardPresentation,
+                                            followingMids = success.followingMids,
+                                            showUpBadge = showUpBadge,
+                                            onVideoClick = { video ->
+                                                val navOptions = buildVideoNavigationOptions(
+                                                    targetCid = video.cid,
+                                                    coverUrl = video.pic,
+                                                    fromRecommendation = true,
+                                                ) ?: android.os.Bundle.EMPTY
+                                                onRelatedVideoClick(video.bvid, navOptions)
+                                            },
+                                            onUpClick = onUpClick,
+                                        )
+                                    }
                                 }
                             }
                     }
@@ -1686,6 +1827,7 @@ private fun TabletCollectionPane(
     val selectionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.MENUS)
     val episodes = remember(ugcSeason.sections) { ugcSeason.sections.flatMap { it.episodes } }
     LazyColumn(
+        state = rememberStatusBarLazyListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1702,7 +1844,7 @@ private fun TabletCollectionPane(
                         color = AppContentColors.primaryText(),
                     )
                     AppText(
-                        text = "共 ${episodes.size} 个视频",
+                        text = stringResource(R.string.w10v_videos_count_fmt, episodes.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText(),
                     )
@@ -1714,7 +1856,7 @@ private fun TabletCollectionPane(
                 )
             }
         }
-        items(episodes, key = { it.id }) { episode ->
+        items(episodes, key = { it.id }, contentType = { "ugc_episode_row" }) { episode ->
             val isCurrent = isCurrentUgcEpisode(currentBvid, currentCid, episode)
             AppSingleChoiceRow(
                 selected = isCurrent,
@@ -1727,17 +1869,18 @@ private fun TabletCollectionPane(
                 shape = AppShapes.container(ContainerLevel.Card),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
                 Box(
                     modifier = Modifier
                         .width(112.dp)
-                        .aspectRatio(16f / 9f)
+                        .aspectRatio(coverAspectRatio)
                         .clip(AppShapes.container(ContainerLevel.Chip)),
                 ) {
-                    coil3.compose.AsyncImage(
+                    PageAwareAsyncImage(
                         colorFilter = rememberContentImageDimFilter(),
                         model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(episode.arc?.pic.orEmpty()),
                         contentDescription = episode.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
                         modifier = Modifier.fillMaxSize()
                     )
                     com.android.purebilibili.feature.video.ui.components.CollectionAccessBadge(
@@ -1753,7 +1896,7 @@ private fun TabletCollectionPane(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         color = AppContentColors.primaryText()
                     )
-                    if (isCurrent) AppText(text = "正在播放", style = MaterialTheme.typography.labelSmall)
+                    if (isCurrent) AppText(text = stringResource(R.string.w10v_playing_now), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -1820,6 +1963,13 @@ private fun ScrollableVideoInfoSection(
     relatedLoadState: VideoPlaybackUiState.RelatedLoadState = VideoPlaybackUiState.RelatedLoadState.READY,
     showRelatedVideos: Boolean = true,
     showSupportingInfo: Boolean = false,
+    introSecondaryStream: LargeScreenIntroSecondaryStream = LargeScreenIntroSecondaryStream.None,
+    statusBarScrollEnabled: Boolean = true,
+    commentStateHandle: androidx.compose.runtime.State<CommentUiState>? = null,
+    commentEmoteMap: Map<String, String>,
+    onOpenCommentsTab: (() -> Unit)? = null,
+    onOpenRelatedTab: (() -> Unit)? = null,
+    onOpenCollectionTab: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     ownerTrailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -1844,23 +1994,52 @@ private fun ScrollableVideoInfoSection(
     LaunchedEffect(info.bvid) {
         entranceVisible = true
     }
-    val defaultInfoExpanded by SettingsManager.getVideoInfoDefaultExpanded(context)
-        .collectAsStateWithLifecycle(initialValue = false)
-    var supportingInfoExpanded by rememberSaveable(info.bvid, defaultInfoExpanded) {
-        mutableStateOf(defaultInfoExpanded)
-    }
+    val defaultInfoExpanded by remember(context) {
+        SettingsManager.getVideoInfoDefaultExpanded(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val supportingInfoExpansion = key(info.bvid) { rememberSaveable { mutableStateOf<Boolean?>(null) } }
+    val supportingInfoExpanded = supportingInfoExpansion.value ?: defaultInfoExpanded
     var showAiSummarySheet by remember(info.bvid) { mutableStateOf(false) }
     var showNoteListSheet by remember(info.bvid) { mutableStateOf(false) }
+    val introListState = rememberLazyListState()
+    StatusBarScrollableContent(
+        introListState,
+        enabled = statusBarScrollEnabled && !showAiSummarySheet && !showNoteListSheet,
+    )
 
     LazyColumn(
+        state = introListState,
         modifier = modifier,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 12.dp)
     ) {
-        // 1. 视频标题
+        // 1. UP主信息
         item {
             TabletVideoInfoStaggeredItem(
                 visible = entranceVisible,
                 index = 0,
+                spec = entranceSpec,
+            ) {
+                UpInfoSection(
+                    info = info,
+                    onOpenLiveRoom = onOpenBilibiliLink,
+                    isFollowing = isFollowing,
+                    followStatusKnown = followStatusKnown,
+                    onFollowClick = onFollowClick,
+                    onUpClick = onUpClick,
+                    followerCount = ownerFollowerCount,
+                    videoCount = ownerVideoCount,
+                    horizontalPadding = 0.dp,
+                    trailingContent = ownerTrailingContent,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+
+        // 2. 视频标题
+        item {
+            TabletVideoInfoStaggeredItem(
+                visible = entranceVisible,
+                index = 1,
                 spec = entranceSpec,
             ) {
                 VideoTitleWithDesc(
@@ -1868,7 +2047,7 @@ private fun ScrollableVideoInfoSection(
                     showDescriptionAndTags = !showSupportingInfo,
                     expandedOverride = if (showSupportingInfo) supportingInfoExpanded else null,
                     onExpandedChange = if (showSupportingInfo) {
-                        { value: Boolean -> supportingInfoExpanded = value }
+                        { value: Boolean -> supportingInfoExpansion.value = value }
                     } else null,
                     videoTags = videoTags,
                     bgmList = com.android.purebilibili.feature.video.ui.section.resolveDisplayBgmList(
@@ -1888,29 +2067,6 @@ private fun ScrollableVideoInfoSection(
                     onBgmClick = onBgmClick,
                     onDescriptionUrlClick = onOpenBilibiliLink,
                     onTagClick = onSearchKeywordClick
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-        }
-
-        // 2. UP主信息
-        item {
-            TabletVideoInfoStaggeredItem(
-                visible = entranceVisible,
-                index = 1,
-                spec = entranceSpec,
-            ) {
-                UpInfoSection(
-                    info = info,
-                    onOpenLiveRoom = onOpenBilibiliLink,
-                    isFollowing = isFollowing,
-                    followStatusKnown = followStatusKnown,
-                    onFollowClick = onFollowClick,
-                    onUpClick = onUpClick,
-                    followerCount = ownerFollowerCount,
-                    videoCount = ownerVideoCount,
-                    horizontalPadding = 0.dp,
-                    trailingContent = ownerTrailingContent,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }
@@ -1956,9 +2112,9 @@ private fun ScrollableVideoInfoSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        AppText("视频简介", style = MaterialTheme.typography.titleSmall)
-                        AppTextButton(onClick = { supportingInfoExpanded = !supportingInfoExpanded }) {
-                            AppText(if (supportingInfoExpanded) "收起" else "展开")
+                        AppText(stringResource(R.string.w10v_video_description), style = MaterialTheme.typography.titleSmall)
+                        AppTextButton(onClick = { supportingInfoExpansion.value = !supportingInfoExpanded }) {
+                            AppText(stringResource(if (supportingInfoExpanded) R.string.w10v_collapse else R.string.w10v_expand))
                         }
                     }
                     com.android.purebilibili.feature.video.ui.section.VideoDescriptionAndTags(
@@ -1975,7 +2131,58 @@ private fun ScrollableVideoInfoSection(
             }
         }
 
-        // 6. 分P选择器（合集已移到右侧内容栏）
+        if (showSupportingInfo &&
+            videoAiSummaryEntryEnabled &&
+            com.android.purebilibili.feature.video.ui.section.hasAiSummaryContent(aiSummary)
+        ) {
+            val summaryPreview = aiSummary?.modelResult?.summary?.trim().orEmpty().ifBlank {
+                aiSummary?.modelResult?.outline?.firstOrNull()?.title?.trim().orEmpty()
+            }
+            if (summaryPreview.isNotBlank()) {
+                item(key = "tablet_intro_ai_summary_preview") {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    com.android.purebilibili.core.ui.components.AppSurface(
+                        onClick = { showAiSummarySheet = true },
+                        shape = AppShapes.container(ContainerLevel.Card),
+                        color = AppSurfaceTokens.surfaceContainer(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppText(
+                                    text = stringResource(R.string.w10v_ai_video_summary),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = AppContentColors.primaryText(),
+                                )
+                                AppText(
+                                    text = stringResource(R.string.w10v_view_details),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppContentColors.accent(),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            AppText(
+                                text = summaryPreview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                                maxLines = 3,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. 分P选择器
         item {
             if (info.pages.size > 1) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1988,6 +2195,54 @@ private fun ScrollableVideoInfoSection(
             }
         }
 
+        // 合集快捷选集条：大屏左栏直接可点切换剧集，不必先到右栏切 Tab。
+        val collectionSeason = info.ugc_season
+        if (showSupportingInfo && collectionSeason != null && collectionSeason.sections.isNotEmpty()) {
+            item(key = "tablet_intro_collection_strip") {
+                TabletIntroCollectionStrip(
+                    ugcSeason = collectionSeason,
+                    currentBvid = info.bvid,
+                    currentCid = info.cid,
+                    onEpisodeClick = { episode ->
+                        onRelatedVideoClick(
+                            episode.bvid,
+                            buildVideoNavigationOptions(targetCid = episode.cid),
+                        )
+                    },
+                    onOpenCollectionTab = onOpenCollectionTab,
+                )
+            }
+        }
+
+        // 互补次级流：右栏默认推荐时左栏展示热门评论精选；右栏默认评论时左栏展示推荐预览。
+        when (introSecondaryStream) {
+            LargeScreenIntroSecondaryStream.HotComments -> {
+                if (commentStateHandle != null) {
+                    item(key = "tablet_intro_hot_comments_preview", contentType = "tablet_intro_hot_comments_preview") {
+                        TabletIntroHotCommentsPreview(
+                            commentStateHandle = commentStateHandle,
+                            emoteMap = commentEmoteMap,
+                            fallbackCommentCount = info.stat.reply,
+                            onOpenCommentsTab = onOpenCommentsTab,
+                        )
+                    }
+                }
+            }
+            LargeScreenIntroSecondaryStream.RelatedPreview -> {
+                if (detailRelatedSectionVisible(relatedLoadState, relatedVideos)) {
+                    item(key = "tablet_intro_related_preview") {
+                        TabletIntroRelatedSection(
+                            title = stringResource(R.string.w10v_more_recommendations),
+                            relatedVideos = relatedVideos,
+                            relatedLoadState = relatedLoadState,
+                            onRelatedVideoClick = onRelatedVideoClick,
+                            onViewAllClick = onOpenRelatedTab,
+                        )
+                    }
+                }
+            }
+            LargeScreenIntroSecondaryStream.None -> Unit
+        }
 
         if (showRelatedVideos && relatedLoadState == VideoPlaybackUiState.RelatedLoadState.LOADING) {
             item(key = "tablet_intro_related_loading") {
@@ -1996,7 +2251,7 @@ private fun ScrollableVideoInfoSection(
         } else if (showRelatedVideos && relatedVideos.isEmpty()) {
             item(key = "tablet_intro_related_empty") {
                 AppText(
-                    if (relatedLoadState == VideoPlaybackUiState.RelatedLoadState.FAILED) "相关推荐加载失败" else "暂无相关推荐",
+                    stringResource(if (relatedLoadState == VideoPlaybackUiState.RelatedLoadState.FAILED) R.string.w10v_related_load_failed else R.string.w10v_no_related),
                     modifier = Modifier.padding(16.dp),
                 )
             }
@@ -2004,111 +2259,17 @@ private fun ScrollableVideoInfoSection(
 
         // 6. 更多推荐 (水平滚动)。大屏右栏已有相关推荐 Tab 时不再重复。
         if (showRelatedVideos && relatedVideos.isNotEmpty()) {
-        item {
-            Spacer(modifier = Modifier.height(24.dp))
-            AppText(
-                text = "更多推荐",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                color = AppContentColors.primaryText()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (relatedVideos.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(end = 4.dp)
-                ) {
-                    itemsIndexed(
-                        items = relatedVideos.take(10),
-                        key = { index, video ->
-                            resolveIndexedVideoLazyKey(
-                                namespace = "tablet_related_video",
-                                index = index,
-                                bvid = video.bvid,
-                                aid = video.aid,
-                                cid = video.cid,
-                            )
-                        },
-                    ) { _, video ->
-                        Column(
-                            modifier = Modifier
-                                .width(160.dp)
-                                .clickable {
-                                    val activity = (context as? android.app.Activity) ?: (context as? android.content.ContextWrapper)?.baseContext as? android.app.Activity
-                                    val options = activity?.let {
-                                        android.app.ActivityOptions.makeSceneTransitionAnimation(it).toBundle()
-                                    }
-                                    val navOptions = android.os.Bundle(options ?: android.os.Bundle.EMPTY)
-                                    if (video.cid > 0L) {
-                                        navOptions.putLong(VIDEO_NAV_TARGET_CID_KEY, video.cid)
-                                    }
-                                    onRelatedVideoClick(video.bvid, navOptions)
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1.6f)
-                                    .clip(AppShapes.container(ContainerLevel.Chip))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            ) {
-                                coil3.compose.AsyncImage(
-                                    colorFilter = rememberContentImageDimFilter(),
-                                    model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(video.pic),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                com.android.purebilibili.feature.home.components.cards.VideoCardCoverDurationText(
-                                    text = com.android.purebilibili.core.util.FormatUtils.formatDuration(video.duration),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(4.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            AppText(
-                                text = video.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.primaryText(),
-                                maxLines = 2,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            AppText(
-                                text = video.owner.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AppContentColors.secondaryText(),
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.3f),
-                            shape = AppShapes.container(ContainerLevel.Chip)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppText(
-                        text = "暂无更多推荐",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
+            item {
+                TabletIntroRelatedSection(
+                    title = stringResource(R.string.w10v_more_recommendations),
+                    relatedVideos = relatedVideos,
+                    relatedLoadState = relatedLoadState,
+                    onRelatedVideoClick = onRelatedVideoClick,
+                    onViewAllClick = null,
+                )
+                // 底部留白，防止被圆角遮挡
+                Spacer(modifier = Modifier.height(24.dp))
             }
-            // 底部留白，防止被圆角遮挡
-            Spacer(modifier = Modifier.height(24.dp))
-        }
         }
     }
 
@@ -2192,7 +2353,9 @@ private fun TabletVideoInfoStaggeredItem(
 
 @Composable
 private fun TabletRelatedCarouselSkeleton(modifier: Modifier = Modifier) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
+    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+        respectComponentMotion = false,
+    )
     val color = com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonBlockColor(
         com.android.purebilibili.core.ui.skeleton.rememberSkeletonSweepState(
             animated = animationGate.active,
@@ -2203,7 +2366,7 @@ private fun TabletRelatedCarouselSkeleton(modifier: Modifier = Modifier) {
     Column(modifier = modifier.then(animationGate.modifier)) {
         Spacer(Modifier.height(24.dp))
         AppText(
-            text = "更多推荐",
+            text = stringResource(R.string.w10v_more_recommendations),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             color = AppContentColors.primaryText(),
@@ -2215,28 +2378,483 @@ private fun TabletRelatedCarouselSkeleton(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(end = 4.dp),
             userScrollEnabled = false,
         ) {
-            items(3) {
+            items(
+                count = 3,
+                key = { index -> "related_skeleton_$index" },
+                contentType = { "related_skeleton_card" },
+            ) {
                 Column(Modifier.width(160.dp)) {
                     com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock(
                         color = color,
                         shape = AppShapes.container(ContainerLevel.Chip),
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1.6f),
+                        modifier = Modifier.fillMaxWidth().aspectRatio(com.android.purebilibili.core.ui.videoCardCoverAspectRatio()),
                     )
                     Spacer(Modifier.height(6.dp))
                     com.android.purebilibili.core.ui.skeleton.ContentSkeletonText(
-                        text = "推荐视频标题占位\n第二行标题占位",
+                        text = stringResource(R.string.w10v_skeleton_title),
                         style = MaterialTheme.typography.bodySmall,
                         colorProvider = color,
                         maxLines = 2,
                     )
                     Spacer(Modifier.height(2.dp))
                     com.android.purebilibili.core.ui.skeleton.ContentSkeletonText(
-                        text = "UP 主名称",
+                        text = stringResource(R.string.w10v_skeleton_up),
                         style = MaterialTheme.typography.labelSmall,
                         colorProvider = color,
                     )
                 }
             }
         }
+    }
+}
+
+private fun detailRelatedSectionVisible(
+    relatedLoadState: VideoPlaybackUiState.RelatedLoadState,
+    relatedVideos: List<com.android.purebilibili.data.model.response.RelatedVideo>,
+): Boolean = relatedVideos.isNotEmpty() || relatedLoadState == VideoPlaybackUiState.RelatedLoadState.LOADING
+
+@Composable
+private fun TabletIntroRelatedSection(
+    title: String,
+    relatedVideos: List<com.android.purebilibili.data.model.response.RelatedVideo>,
+    relatedLoadState: VideoPlaybackUiState.RelatedLoadState,
+    onRelatedVideoClick: (String, android.os.Bundle?) -> Unit,
+    onViewAllClick: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 20.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppText(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                color = AppContentColors.primaryText(),
+            )
+            if (onViewAllClick != null) {
+                AppTextButton(onClick = onViewAllClick) {
+                    AppText(stringResource(R.string.w10v_view_all_chevron))
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        if (relatedLoadState == VideoPlaybackUiState.RelatedLoadState.LOADING && relatedVideos.isEmpty()) {
+            TabletRelatedCarouselSkeleton()
+        } else if (relatedVideos.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(end = 4.dp),
+            ) {
+                itemsIndexed(
+                    items = relatedVideos.take(10),
+                    key = { index, video ->
+                        resolveIndexedVideoLazyKey(
+                            namespace = "tablet_related_video",
+                            index = index,
+                            bvid = video.bvid,
+                            aid = video.aid,
+                            cid = video.cid,
+                        )
+                    },
+                ) { _, video ->
+                    Column(
+                        modifier = Modifier
+                            .width(156.dp)
+                            .clickable {
+                                val activity = (context as? android.app.Activity)
+                                    ?: (context as? android.content.ContextWrapper)?.baseContext as? android.app.Activity
+                                val options = activity?.let {
+                                    android.app.ActivityOptions.makeSceneTransitionAnimation(it).toBundle()
+                                }
+                                val navOptions = buildVideoNavigationOptions(
+                                    base = options,
+                                    targetCid = video.cid,
+                                    coverUrl = video.pic,
+                                    fromRecommendation = true,
+                                )
+                                onRelatedVideoClick(video.bvid, navOptions)
+                            },
+                    ) {
+                        val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(coverAspectRatio)
+                                .clip(AppShapes.container(ContainerLevel.Chip))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            PageAwareAsyncImage(
+                                colorFilter = rememberContentImageDimFilter(),
+                                model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(video.pic),
+                                contentDescription = null,
+                                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            com.android.purebilibili.core.ui.components.VideoStatusBadges(
+                                labels = video.statusLabels,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp),
+                            )
+                            com.android.purebilibili.feature.home.components.cards.VideoCardCoverDurationText(
+                                text = com.android.purebilibili.core.util.FormatUtils.formatDuration(video.duration),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        AppText(
+                            text = video.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.primaryText(),
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        AppText(
+                            text = video.owner.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppContentColors.secondaryText(),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletIntroCollectionStrip(
+    ugcSeason: com.android.purebilibili.data.model.response.UgcSeason,
+    currentBvid: String,
+    currentCid: Long,
+    onEpisodeClick: (com.android.purebilibili.data.model.response.UgcEpisode) -> Unit,
+    onOpenCollectionTab: (() -> Unit)?,
+) {
+    val episodes = remember(ugcSeason.sections) { ugcSeason.sections.flatMap { it.episodes } }
+    if (episodes.isEmpty()) return
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AppText(
+                text = stringResource(R.string.w10v_collection_title_fmt, ugcSeason.title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                color = AppContentColors.primaryText(),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onOpenCollectionTab != null) {
+                AppTextButton(onClick = onOpenCollectionTab) {
+                    AppText(stringResource(R.string.w10v_episodes_count_chevron_fmt, episodes.size))
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(end = 4.dp),
+        ) {
+            items(episodes, key = { it.id }, contentType = { "ugc_episode_chip" }) { episode ->
+                val isCurrent = isCurrentUgcEpisode(currentBvid, currentCid, episode)
+                AppSurface(
+                    onClick = { if (!isCurrent) onEpisodeClick(episode) },
+                    shape = AppShapes.container(ContainerLevel.Card),
+                    color = if (isCurrent) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        AppSurfaceTokens.surfaceContainer()
+                    },
+                    border = if (isCurrent) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                    } else null,
+                    modifier = Modifier.width(142.dp),
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(coverAspectRatio)
+                                .clip(AppShapes.container(ContainerLevel.Chip))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            PageAwareAsyncImage(
+                                colorFilter = rememberContentImageDimFilter(),
+                                model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(
+                                    episode.arc?.pic.orEmpty(),
+                                ),
+                                contentDescription = episode.title,
+                                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            com.android.purebilibili.feature.video.ui.components.CollectionAccessBadge(
+                                episode = episode,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp),
+                            )
+                            if (isCurrent) {
+                                AppText(
+                                    text = stringResource(R.string.w10v_playing_short),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                            AppShapes.container(ContainerLevel.Chip),
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        AppText(
+                            text = episode.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary else AppContentColors.primaryText(),
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletIntroHotCommentsPreview(
+    commentStateHandle: androidx.compose.runtime.State<CommentUiState>,
+    emoteMap: Map<String, String>,
+    fallbackCommentCount: Int,
+    onOpenCommentsTab: (() -> Unit)?,
+) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
+    val commentState by commentStateHandle
+    val previewComments = remember(commentState.replies) {
+        commentState.replies.filter { it.content.message.isNotBlank() }.take(3)
+    }
+    val totalCount = when {
+        commentState.replyCountIsAuthoritative -> commentState.replyCount
+        commentState.replyCount > 0 -> commentState.replyCount
+        else -> fallbackCommentCount
+    }
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(
+                    text = stringResource(R.string.w10v_hot_comments),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = AppContentColors.primaryText(),
+                )
+                if (totalCount > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AppText(
+                        text = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, totalCount.toLong()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AppContentColors.secondaryText(),
+                    )
+                }
+            }
+            if (onOpenCommentsTab != null) {
+                AppTextButton(onClick = onOpenCommentsTab) {
+                    AppText(stringResource(R.string.w10v_view_all_chevron))
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        if (previewComments.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                previewComments.forEach { reply ->
+                    AppSurface(
+                        onClick = { onOpenCommentsTab?.invoke() },
+                        shape = AppShapes.container(ContainerLevel.Card),
+                        color = AppSurfaceTokens.surfaceContainer(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PageAwareAsyncImage(
+                                    model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(reply.member.avatar),
+                                    contentDescription = reply.member.uname,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                AppText(
+                                    text = reply.member.uname.ifBlank { stringResource(R.string.w10v_user_fallback) },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppContentColors.primaryText(),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (reply.like > 0) {
+                                    AppText(
+                                        text = stringResource(R.string.w10v_likes_count_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, reply.like.toLong())),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AppContentColors.secondaryText(),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            CommentEmotePreviewText(
+                                content = reply.content,
+                                emoteMap = emoteMap,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                                maxLines = 3,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (onOpenCommentsTab != null) {
+            AppSurface(
+                onClick = onOpenCommentsTab,
+                shape = AppShapes.container(ContainerLevel.Card),
+                color = AppSurfaceTokens.surfaceContainer(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(
+                        text = stringResource(if (commentState.isRepliesLoading) R.string.w10v_loading_hot_comments else R.string.w10v_tap_open_comments),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText(),
+                    )
+                    AppText(
+                        text = stringResource(R.string.w10v_enter_chevron),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AppContentColors.accent(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberTabletPanePreferences(): Pair<com.android.purebilibili.core.store.TabletSecondaryDefaultTab, Boolean> {
+    val context = LocalContext.current
+    val secondaryDefaultTab by remember(context) {
+        SettingsManager.getTabletSecondaryDefaultTab(context)
+    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.TabletSecondaryDefaultTab.RELATED)
+    val secondaryDanmakuActionsEnabled by remember(context) {
+        SettingsManager.getTabletSecondaryDanmakuActionsEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    return remember(secondaryDefaultTab, secondaryDanmakuActionsEnabled) {
+        secondaryDefaultTab to secondaryDanmakuActionsEnabled
+    }
+}
+
+@Composable
+private fun rememberTabletTabLabels(
+    tabs: List<TabletSecondaryTab>,
+    externalQueueTitle: String,
+    success: VideoPlaybackUiState.Success,
+    commentState: CommentUiState,
+): TabletSecondaryTabLabelSet {
+    val context = LocalContext.current
+    val showVideoDetailCommentCount by remember(context) {
+        SettingsManager.getShowVideoDetailCommentCount(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val commentReplyCount = commentState.resolveReplyCount(
+        subject = com.android.purebilibili.feature.video.viewmodel.CommentSubjectKey(success.info.aid),
+        detailCount = success.info.stat.reply,
+    )
+    val formattedCommentCount = remember(commentReplyCount, showVideoDetailCommentCount, context) {
+        if (showVideoDetailCommentCount && commentReplyCount != null) {
+            com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(
+                context,
+                commentReplyCount.coerceAtLeast(0).toLong(),
+            )
+        } else {
+            null
+        }
+    }
+    val commentCountPattern = stringResource(R.string.w10v_comments_count_fmt, "8888")
+    return remember(
+        tabs,
+        externalQueueTitle,
+        showVideoDetailCommentCount,
+        formattedCommentCount,
+        commentCountPattern,
+        context,
+    ) {
+        resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = externalQueueTitle,
+            showCommentCount = showVideoDetailCommentCount,
+            formattedCommentCount = formattedCommentCount,
+            commentCountPattern = commentCountPattern,
+            resolveBaseLabel = { tab -> context.getString(tab.labelRes) },
+            formatCommentLabelWithCount = { countText ->
+                context.getString(R.string.w10v_comments_count_fmt, countText)
+            },
+        )
+    }
+}
+
+@Composable
+private fun rememberSecondaryTabs(
+    fixedTab: TabletSecondaryTab?,
+    hasIntro: Boolean,
+    hasQueue: Boolean,
+    includeRelated: Boolean,
+    relatedFirst: Boolean,
+    hasCollection: Boolean,
+    hasOwnerUploads: Boolean,
+): List<TabletSecondaryTab> = remember(
+    fixedTab, hasIntro, hasQueue, includeRelated, relatedFirst, hasCollection, hasOwnerUploads,
+) {
+    buildList {
+        if (fixedTab != null) {
+            add(fixedTab)
+            if (hasQueue) add(TabletSecondaryTab.QUEUE)
+            return@buildList
+        }
+        if (includeRelated && relatedFirst) add(TabletSecondaryTab.RELATED)
+        add(TabletSecondaryTab.COMMENTS)
+        if (hasQueue) add(TabletSecondaryTab.QUEUE)
+        if (hasIntro) add(TabletSecondaryTab.INTRO)
+        if (includeRelated && !relatedFirst) add(TabletSecondaryTab.RELATED)
+        if (hasCollection) add(TabletSecondaryTab.COLLECTION)
+        if (hasOwnerUploads) add(TabletSecondaryTab.OWNER_UPLOADS)
     }
 }

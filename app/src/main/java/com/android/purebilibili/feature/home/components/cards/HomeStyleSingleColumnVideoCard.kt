@@ -1,10 +1,12 @@
 package com.android.purebilibili.feature.home.components.cards
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
 import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
 import com.android.purebilibili.core.ui.adaptive.adaptiveExternalTextDragSource
 import com.android.purebilibili.core.ui.adaptive.buildVideoDragShareText
-import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.components.wallpaperAwareMediaCardBackground
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
@@ -47,7 +50,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -56,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.LocalAnimatedVisibilityScope
 import com.android.purebilibili.core.ui.LocalSharedTransitionScope
@@ -84,8 +85,6 @@ import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.data.model.response.VideoItem
-import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
-import com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale
 import com.android.purebilibili.feature.home.resolveHomeCoverRequestSpec
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
@@ -97,7 +96,6 @@ import kotlin.math.roundToInt
 internal fun HomeStyleSingleColumnVideoCard(
     video: VideoItem,
     sourceRoute: String,
-    coverAspectRatio: Float,
     transitionEnabled: Boolean,
     sharedTransitionEnabled: Boolean = transitionEnabled,
     sourceCaptureEnabled: Boolean = sharedTransitionEnabled,
@@ -106,6 +104,7 @@ internal fun HomeStyleSingleColumnVideoCard(
     durationStyle: com.android.purebilibili.core.store.HomeDurationStyle =
         com.android.purebilibili.core.store.HomeDurationStyle.OVERLAY_TEXT_ONLY,
     showPublishTime: Boolean = false,
+    replaceOwnerWithPublishTime: Boolean = false,
     useLowQualityCover: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -115,11 +114,35 @@ internal fun HomeStyleSingleColumnVideoCard(
     trailingContent: (@Composable () -> Unit)? = null,
     transparentCardBackground: Boolean = false,
     compactPartition: Boolean = false,
+    cardCornerRadiusDp: Int? = null,
+    coverAspectRatio: Float = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
-    val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
-    var cardVisibleInWindow by remember(video.bvid, video.aid) { mutableStateOf(false) }
-    val publishTimeText = rememberVideoCardPublishTimeText(video, showPublishTime, cardVisibleInWindow)
+    val premiumBadgeLabel = remember(
+        video.rights, video.isChargingArc, video.isUpowerExclusive,
+        video.isUpowerExclusiveWithQa, video.elecArcType, video.chargingPay,
+    ) {
+        resolveVideoPremiumBadgeLabel(video)
+    }
+    val historyProgressState = remember(video.bvid, video.cid, video.view_at, video.duration, video.progress) {
+        val localPositionMs = if (video.bvid.isNotBlank()) {
+            com.android.purebilibili.core.player.PlaybackProgressManager.getInstance(context)
+                .getCachedPosition(video.bvid, video.cid)
+        } else 0L
+        resolveVideoCardHistoryProgressState(
+            viewAt = video.view_at,
+            durationSec = video.duration,
+            progressSec = video.progress,
+            localPositionMs = localPositionMs,
+        )
+    }
+    val cardVisibility = rememberVideoCardVisibility(video.bvid, video.cid)
+    val publishTimeText = rememberVideoCardPublishTimeText(
+        video,
+        showPublishTime || replaceOwnerWithPublishTime,
+        rememberCardImageWorkAllowed(cardVisibility),
+    )
     val isLongPressEnabled = com.android.purebilibili.core.ui.LocalVideoCardLongPressEnabled.current
     val contentTypography = horizontalVideoCardTypography()
     val configuration = LocalConfiguration.current
@@ -164,18 +187,18 @@ internal fun HomeStyleSingleColumnVideoCard(
         video.bvid, enabled = sourceCaptureEnabled,
     )
     // 透明横卡的圆角属于封面，不能再叠加整行外框裁剪；有底板的紧凑卡保留原形状。
-    val cardShape = if (compactPartition) AppShapes.container(ContainerLevel.Card)
+    val overrideShape = cardCornerRadiusDp?.let { AppShapes.customContainer(it.dp) }
+    val cardShape = if (compactPartition) overrideShape ?: AppShapes.container(ContainerLevel.Card)
         else androidx.compose.ui.graphics.RectangleShape
-    val cardCornerDp = if (compactPartition) AppShapes.containerCornerDp(ContainerLevel.Card) else 0.dp
-    val coverCornerDp = AppShapes.mediaCoverCornerDp(
+    val cardCornerDp = if (compactPartition) cardCornerRadiusDp?.dp ?: AppShapes.containerCornerDp(ContainerLevel.Card) else 0.dp
+    val coverCornerDp = cardCornerRadiusDp?.dp ?: AppShapes.mediaCoverCornerDp(
         if (compactPartition) ContainerLevel.Card else ContainerLevel.MediaCover,
     )
     val useCardShellSharedBounds = shouldUseVideoCardShellSharedBounds(
         sourceRoute = sourceRoute,
         transitionEnabled = sharedReady,
     )
-    val coverContentScale = resolveHomeFeedCoverContentScale(coverAspectRatio)
-    val coverRequestSpec = remember(densityValue, coverAspectRatio, useLowQualityCover) {
+    val coverRequestSpec = remember(densityValue, useLowQualityCover, coverAspectRatio) {
         resolveHomeCoverRequestSpec(
             cardWidthDp = HORIZONTAL_VIDEO_CARD_COVER_WIDTH_DP.toFloat(),
             density = densityValue,
@@ -183,8 +206,13 @@ internal fun HomeStyleSingleColumnVideoCard(
             coverAspectRatio = coverAspectRatio,
         )
     }
-    val stationaryCoverUrl = remember(video.pic, coverRequestSpec) {
-        coverRequestSpec.resolveUrl(video.pic)
+    val stationaryCoverUrl = remember(video.pic, video.pic43, coverRequestSpec) {
+        val rawCoverUrl = if (coverRequestSpec.preferOfficial43Cover && video.pic43.isNotBlank()) {
+            video.pic43
+        } else {
+            video.pic
+        }
+        coverRequestSpec.resolveUrl(rawCoverUrl)
     }
     val stationaryCoverCacheKey = remember(stationaryCoverUrl, coverRequestSpec) {
         "${stationaryCoverUrl}_${coverRequestSpec.cacheKeySuffix}"
@@ -237,23 +265,22 @@ internal fun HomeStyleSingleColumnVideoCard(
             infoBounds = infoCoordinates.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot(),
             sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
                 title = video.title,
-                ownerName = video.owner.name,
+                ownerName = if (replaceOwnerWithPublishTime) publishTimeText else video.owner.name,
                 ownerFaceUrl = video.owner.face,
                 recommendationReason = video.recommendationReason,
-                viewText = FormatUtils.formatStat(video.stat.view.toLong()),
-                danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
+                viewText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.view.toLong()),
+                danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.danmaku.toLong()),
                 durationText = FormatUtils.formatDuration(video.duration),
                 followed = isFollowing || video.isFollowed,
                 // Single-column paints play/danmaku in the info column (not on cover only).
                 infoPresentation = com.android.purebilibili.core.ui.transition
                     .resolveVideoCardSourceInfoPresentation(
-                        publishTimeText = publishTimeText,
+                        publishTimeText = if (replaceOwnerWithPublishTime) "" else publishTimeText,
                         showStatsInInfo = true,
                         showOverflowMenu = onMoreClick != null || trailingContent != null,
                     ),
                 coverPresentation = VideoCardSourceCoverPresentation(
                     cornerRadiusDp = coverCornerDp.value,
-                    fitImage = coverContentScale == ContentScale.Fit,
                     showDurationOnCover = durationStyle !=
                         com.android.purebilibili.core.store.HomeDurationStyle.HIDDEN,
                 ),
@@ -269,13 +296,12 @@ internal fun HomeStyleSingleColumnVideoCard(
     HorizontalVideoCardFrame(
         plainHorizontal = !compactPartition,
         fillInfoHeight = true,
-        coverAspectRatio = coverAspectRatio,
         compactPartition = compactPartition,
+        coverAspectRatio = coverAspectRatio,
+        coverShapeOverride = overrideShape,
         modifier = modifier
-            .padding(vertical = if (compactPartition) 0.dp else 5.dp)
-            .onVisibilityChanged(minFractionVisible = 0.01f, minDurationMs = 0L) {
-                cardVisibleInWindow = it
-            }
+            .padding(vertical = if (compactPartition) 0.dp else HORIZONTAL_VIDEO_CARD_VERTICAL_PADDING_DP.dp)
+            .then(cardVisibility.observerModifier)
             .adaptiveCardHoverEffect(shape = cardShape)
             .onPlaced { coordinates ->
                 cardCoordinates.value = coordinates
@@ -320,21 +346,46 @@ internal fun HomeStyleSingleColumnVideoCard(
                     ?: com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed.current,
                 model = coverRequest,
                 contentDescription = null,
-                contentScale = coverContentScale,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
                 modifier = Modifier.fillMaxSize(),
             )
         },
         coverOverlayContent = {
-            VideoStatusBadges(
-                labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
+            VideoCardStatusBadges(
+                video = video,
+                premiumBadgeLabel = premiumBadgeLabel,
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
             )
+            if (historyProgressState.showProgressBar) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(MediaContrastPalette.Foreground.copy(alpha = 0.24f)),
+                )
+                if (historyProgressState.progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(historyProgressState.progressFraction)
+                            .height(2.dp)
+                            .background(resolveVideoCardHistoryProgressBarColor(AppContentColors.accent())),
+                    )
+                }
+            }
             if (durationStyle == com.android.purebilibili.core.store.HomeDurationStyle.HIDDEN) {
                 return@HorizontalVideoCardFrame
             }
             VideoCardCoverDurationText(
                 text = FormatUtils.formatDuration(video.duration),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        start = 6.dp,
+                        end = 6.dp,
+                        bottom = if (historyProgressState.showProgressBar) 8.dp else 6.dp,
+                    ),
             )
         },
         infoContent = {
@@ -349,7 +400,16 @@ internal fun HomeStyleSingleColumnVideoCard(
             )
         },
         supportingContent = {
-            if (compactPartition) {
+            if (replaceOwnerWithPublishTime) {
+                AppText(
+                    text = publishTimeText.ifBlank { " " },
+                    style = contentTypography.author,
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (compactPartition) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     if (publishTimeText.isNotBlank()) {
                         AppText(
@@ -357,14 +417,24 @@ internal fun HomeStyleSingleColumnVideoCard(
                             style = contentTypography.author,
                             color = AppContentColors.secondaryText(),
                             maxLines = 1,
-                            modifier = Modifier.weight(1f, fill = false),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 96.dp),
                         )
                     }
                     UpBadgeName(
                         name = video.owner.name,
+                        nameLeadingContent = if (isFollowing || video.isFollowed || video.recommendationReason.isNotBlank()) {
+                            {
+                                VideoOwnerInlineBadges(
+                                    recommendationReason = video.recommendationReason,
+                                    followed = isFollowing || video.isFollowed,
+                                    textStyle = contentTypography.coverBadge,
+                                )
+                            }
+                        } else null,
                         leadingContent = if (com.android.purebilibili.core.ui.LocalUpBadgeVisibility.current.showAvatars && video.owner.face.isNotBlank()) {
                             {
-                                AsyncImage(
+                                PageAwareAsyncImage(
                                     model = ImageRequest.Builder(context).data(FormatUtils.fixImageUrl(
                                         video.owner.face
                                     )).crossfade(false).build(),
@@ -390,7 +460,8 @@ internal fun HomeStyleSingleColumnVideoCard(
                         style = contentTypography.author,
                         color = AppContentColors.secondaryText(),
                         maxLines = 1,
-                        modifier = Modifier.weight(1f, fill = false),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 96.dp),
                     )
                 }
                 UpBadgeName(
@@ -400,7 +471,7 @@ internal fun HomeStyleSingleColumnVideoCard(
                         video.owner.face.isNotBlank()
                     ) {
                         {
-                            AsyncImage(
+                            PageAwareAsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(FormatUtils.fixImageUrl(
                                         video.owner.face
@@ -420,19 +491,11 @@ internal fun HomeStyleSingleColumnVideoCard(
                     },
                     nameLeadingContent = if (isFollowing || video.isFollowed || video.recommendationReason.isNotBlank()) {
                         {
-                            Row(
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                VideoRecommendationBadge(video.recommendationReason)
-                                if (isFollowing || video.isFollowed) {
-                                    AppText(
-                                        text = "已关注",
-                                        style = contentTypography.coverBadge,
-                                        color = AppContentColors.accent(),
-                                    )
-                                }
-                            }
+                            VideoOwnerInlineBadges(
+                                recommendationReason = video.recommendationReason,
+                                followed = isFollowing || video.isFollowed,
+                                textStyle = contentTypography.coverBadge,
+                            )
                         }
                     } else {
                         null
@@ -452,8 +515,8 @@ internal fun HomeStyleSingleColumnVideoCard(
             }
 
             HorizontalVideoStatRow(
-                playText = FormatUtils.formatStat(video.stat.view.toLong()),
-                danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
+                playText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.view.toLong()),
+                danmakuText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.danmaku.toLong()),
             )
         },
         trailingContent = when {
@@ -468,7 +531,10 @@ internal fun HomeStyleSingleColumnVideoCard(
                         modifier = Modifier
                             .size(29.dp)
                             .clip(CircleShape)
-                            .semantics { contentDescription = "更多操作" }
+                            .let { mod ->
+                                val moreActionsDesc = stringResource(R.string.w8h_more_actions)
+                                mod.semantics { contentDescription = moreActionsDesc }
+                            }
                             .appActionClickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,

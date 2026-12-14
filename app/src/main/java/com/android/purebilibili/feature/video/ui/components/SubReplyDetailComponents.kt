@@ -1,6 +1,7 @@
 package com.android.purebilibili.feature.video.ui.components
 
-import android.widget.Toast
+import com.android.purebilibili.app.StatusBarScrollableContent
+import com.android.purebilibili.core.ui.appScrollDrivenBottomHairline
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -67,6 +69,9 @@ import com.android.purebilibili.feature.video.viewmodel.SubReplySortMode
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
 import com.android.purebilibili.feature.video.viewmodel.resolveVideoCommentSkeletonSlotCount
 import kotlinx.coroutines.delay
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 const val SUB_REPLY_DETAIL_HEADER_TAG = "subreply_detail_header"
 const val SUB_REPLY_DETAIL_CLOSE_TAG = "subreply_detail_close"
@@ -145,9 +150,9 @@ internal fun resolveSubReplyDetailSectionTitle(
     val total = replyCount.coerceAtLeast(0)
     val loaded = loadedReplyCount.coerceAtLeast(0)
     return if (showLoadedReplyCount && total > loaded) {
-        "相关回复共${total}条（已加载${loaded}条）"
+        com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_related_replies_loaded_fmt, total, loaded) ?: "相关回复共${total}条（已加载${loaded}条）"
     } else {
-        "相关回复共${total}条"
+        com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_related_replies_fmt, total) ?: "相关回复共${total}条"
     }
 }
 
@@ -204,7 +209,7 @@ internal fun resolveSubReplyDetailDisplayCount(
 }
 
 internal fun resolveSubReplyConversationSectionTitle(replyCount: Int): String {
-    return "对话共${replyCount.coerceAtLeast(0)}条"
+    return com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_conversation_count_fmt, replyCount.coerceAtLeast(0)) ?: "对话共${replyCount.coerceAtLeast(0)}条"
 }
 
 
@@ -289,12 +294,12 @@ internal fun SubReplyInitialContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AppText(
-                text = "评论详情",
+                text = stringResource(R.string.w10v_comment_detail),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.weight(1f),
             )
             AppIconButton(onClick = onDismiss, modifier = Modifier.testTag(SUB_REPLY_DETAIL_CLOSE_TAG)) {
-                AppIcon(Icons.Outlined.Close, contentDescription = "关闭评论详情")
+                AppIcon(Icons.Outlined.Close, contentDescription = stringResource(R.string.w10v_close_comment_detail))
             }
         }
         AppHorizontalDivider(thickness = 0.5.dp, color = appearance.dividerColor)
@@ -307,11 +312,11 @@ internal fun SubReplyInitialContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     AppText(
-                        text = error ?: "回复加载失败",
+                        text = error ?: stringResource(R.string.w10v_replies_load_failed),
                         textAlign = TextAlign.Center,
                         color = appearance.secondaryTextColor,
                     )
-                    AppTextButton(onClick = onRetry) { AppText("重试") }
+                    AppTextButton(onClick = onRetry) { AppText(stringResource(R.string.w10v_retry)) }
                 }
             }
         }
@@ -438,6 +443,7 @@ private data class SubReplyDetailPage(
     val rootReply: ReplyItem?,
     val replies: List<ReplyItem>,
     val threadRows: List<SubReplyThreadRow>,
+    val connectsRoot: Boolean,
     val collapsedBranches: Set<Long>,
     val conversationMode: Boolean,
     val listState: LazyListState,
@@ -449,6 +455,34 @@ private data class SubReplyDetailPage(
     val replyDisplayCount: Int,
     val sortMode: SubReplySortMode,
 )
+
+private class SubReplyPagingViewport(var page: Int)
+
+private fun preserveSubReplyPagingAnchor(
+    listState: LazyListState,
+    visibleRows: List<SubReplyThreadRow>,
+    allRows: List<SubReplyThreadRow>,
+    collapsedBranches: Set<Long>,
+) {
+    val firstIndex = listState.firstVisibleItemIndex
+    if (firstIndex == 0) return
+    val layoutInfo = listState.layoutInfo
+    val firstReplyId = layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstIndex }?.key as? Long
+        ?: return
+    // A late parent can move a reply outside LazyColumn's nearby key lookup window.
+    val newIndex = visibleRows.indexOfFirst { it.replyId == firstReplyId } + 1
+    if (newIndex > 0) {
+        if (newIndex != firstIndex) {
+            listState.requestScrollToItem(newIndex, listState.firstVisibleItemScrollOffset)
+        }
+        return
+    }
+
+    // A newly attached reply can be hidden by a branch the reader already collapsed.
+    val visibleBranch = allRows.collapsedBranchesHiding(firstReplyId, collapsedBranches).firstOrNull()
+    val branchIndex = visibleRows.indexOfFirst { it.replyId == visibleBranch } + 1
+    if (branchIndex > 0) listState.requestScrollToItem(branchIndex)
+}
 
 @Composable
 internal fun SubReplyDetailContent(
@@ -499,6 +533,7 @@ internal fun SubReplyDetailContent(
     listModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
     paginationPage: Int = 1,
+    statusBarScrollEnabled: Boolean = true,
 ) {
     val layoutPolicy = remember {
         resolveSubReplyDetailLayoutPolicy()
@@ -519,7 +554,7 @@ internal fun SubReplyDetailContent(
     var wasRefreshing by remember(threadRootId) { mutableStateOf(false) }
     LaunchedEffect(isRefreshing, error) {
         if (wasRefreshing && !isRefreshing && error != null) {
-            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, error)
         }
         wasRefreshing = isRefreshing
     }
@@ -555,6 +590,7 @@ internal fun SubReplyDetailContent(
     val effectiveConversationMode = isConversationMode || localConversationMode
     val activeConversationId = conversationAnchor?.rpid ?: conversationAnchorId
     val showThreadedReplies = threadedRepliesEnabled && rootReply != null && !effectiveConversationMode
+    val threadConnectorColor = remember(appearance) { appearance.resolveThreadConnectorColor() }
     var collapsedBranches by remember(threadRootId, rootReply?.oid, targetReplyId) {
         mutableStateOf(emptySet<Long>())
     }
@@ -573,12 +609,23 @@ internal fun SubReplyDetailContent(
     val displayedThreadRows = remember(threadRows, displayedCollapsedBranches) {
         threadRows.visibleThreadRows(displayedCollapsedBranches)
     }
-    // A collapsed branch can keep the footer in view while its next pages arrive.
     val hasHiddenThreadReplies = displayedThreadRows.size < threadRows.size
+    val connectsRoot = remember(threadRows) {
+        threadRows.any { it.depth == 1 && it.showsParentElbow }
+    }
     val allRepliesListState = key(threadRootId) { rememberLazyListState() }
     val conversationListState = key(threadRootId, activeConversationId) { rememberLazyListState() }
     // Keep separate states: the outgoing list must not jump when the next level resets.
     val listState = if (effectiveConversationMode) conversationListState else allRepliesListState
+    val pagingViewport = remember(listState, sortMode) { SubReplyPagingViewport(paginationPage) }
+    SideEffect {
+        val pageAppended = paginationPage > pagingViewport.page
+        pagingViewport.page = paginationPage
+        if (pageAppended && showThreadedReplies && (targetReplyId <= 0L || targetReplyHandled)) {
+            preserveSubReplyPagingAnchor(listState, displayedThreadRows, threadRows, displayedCollapsedBranches)
+        }
+    }
+    StatusBarScrollableContent(listState, enabled = statusBarScrollEnabled, overlay = true)
     val detailReplyDisplayCount = remember(rootReply, subReplies.size, remoteReplyCount) {
         resolveSubReplyDetailDisplayCount(
             rootReply = rootReply,
@@ -613,29 +660,36 @@ internal fun SubReplyDetailContent(
             )
         }
     }
-    val shouldLoadMore by remember(listState, isLoading, isEnd, error, localConversationMode, hasHiddenThreadReplies) {
+    val locatingThreadTarget = targetReplyId > 0L && !targetReplyHandled && !effectiveConversationMode && rootReply != null
+    val paginationAllowed = !isLoading && !isRefreshing && !isEnd && error == null &&
+        !localConversationMode && !locatingThreadTarget
+    val shouldLoadMore by remember(listState, canScrollForwardState, hasHiddenThreadReplies, paginationAllowed) {
         derivedStateOf {
+            if (!paginationAllowed) return@derivedStateOf false
             val layoutInfo = listState.layoutInfo
-            error == null && !localConversationMode && !hasHiddenThreadReplies &&
+            if (layoutInfo.totalItemsCount == 0) return@derivedStateOf false
+            if (hasHiddenThreadReplies) {
+                // A collapsed list can keep the footer visible for several page responses.
+                !canScrollForwardState.value
+            } else {
                 shouldLoadMoreSubReplyList(
                     lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
                     totalItemsCount = layoutInfo.totalItemsCount,
-                    isLoading = isLoading,
-                    isEnd = isEnd
+                    isLoading = false,
+                    isEnd = false,
+                ) || shouldPrefetchSubRepliesWhenListNotScrollable(
+                    isLoading = false,
+                    isEnd = false,
+                    canScrollForward = canScrollForwardState.value,
                 )
+            }
         }
     }
-    val shouldPrefetchShortList by remember(
-        canScrollForwardState, isLoading, isEnd, error, localConversationMode, hasHiddenThreadReplies
-    ) {
-        derivedStateOf {
-            error == null && !localConversationMode && !hasHiddenThreadReplies &&
-                shouldPrefetchSubRepliesWhenListNotScrollable(
-                    isLoading = isLoading,
-                    isEnd = isEnd,
-                    canScrollForward = canScrollForwardState.value
-                )
-        }
+    val collapsedPagingTail = if (hasHiddenThreadReplies) {
+        displayedThreadRows.size to displayedThreadRows.last().replyId
+    } else null
+    var lastCollapsedPagingTail by remember(listState, sortMode, displayedCollapsedBranches, isRefreshing) {
+        mutableStateOf<Pair<Int, Long>?>(null)
     }
     val showManualLoadMore = remember(
         visibleReplies.size,
@@ -650,11 +704,11 @@ internal fun SubReplyDetailContent(
                 isEnd = isEnd
             )
     }
-    LaunchedEffect(shouldLoadMore, paginationPage) {
-        if (shouldLoadMore) onLoadMore()
-    }
-    LaunchedEffect(shouldPrefetchShortList, visibleReplies.size, detailReplyDisplayCount, paginationPage) {
-        if (shouldPrefetchShortList) onLoadMore()
+    LaunchedEffect(listState, shouldLoadMore, paginationPage, visibleReplies.size, collapsedPagingTail) {
+        if (shouldLoadMore && (collapsedPagingTail == null || collapsedPagingTail != lastCollapsedPagingTail)) {
+            lastCollapsedPagingTail = collapsedPagingTail
+            onLoadMore()
+        }
     }
     LaunchedEffect(threadRootId, effectiveConversationMode, activeConversationId, sortMode) {
         val previousMode = previousConversationMode
@@ -737,6 +791,12 @@ internal fun SubReplyDetailContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .appScrollDrivenBottomHairline(
+                    scrollOffsetPxProvider = {
+                        if (listState.firstVisibleItemIndex > 0) 100f
+                        else listState.firstVisibleItemScrollOffset.toFloat()
+                    },
+                )
                 .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .padding(
                     start = 16.dp,
@@ -762,23 +822,23 @@ internal fun SubReplyDetailContent(
                         isDeeper = { it },
                     ) { conversationMode ->
                         AppText(
-                            text = if (conversationMode) "对话详情" else "评论详情",
+                            text = stringResource(if (conversationMode) R.string.w10v_conversation_detail else R.string.w10v_comment_detail),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = appearance.primaryTextColor,
                         )
                     }
                     if (rootReply == null && (!isLoading || effectiveConversationMode)) {
+                        val partialCd = stringResource(
+                            if (effectiveConversationMode) R.string.w10v_subreply_fallback_conv
+                            else R.string.w10v_subreply_fallback_target
+                        )
                         AppText(
-                            text = "部分结果",
+                            text = stringResource(R.string.w10v_partial_results),
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .testTag(SUB_REPLY_DETAIL_PARTIAL_TAG)
                                 .clearAndSetSemantics {
-                                    contentDescription = if (effectiveConversationMode) {
-                                        "完整楼层暂不可用，当前显示目标回复所在对话；下拉刷新可重试完整楼层"
-                                    } else {
-                                        "完整楼层暂不可用，当前仅显示已读取的目标回复；下拉刷新可重试完整楼层"
-                                    }
+                                    contentDescription = partialCd
                                 },
                             color = appearance.secondaryTextColor,
                             style = MaterialTheme.typography.bodySmall,
@@ -799,10 +859,9 @@ internal fun SubReplyDetailContent(
                 }
             }
         }
-        AppHorizontalDivider(thickness = 0.5.dp, color = appearance.dividerColor)
         if (targetReplyMissing && !effectiveConversationMode) {
             AppText(
-                text = "未找到目标回复，可能已删除或不可见",
+                text = stringResource(R.string.w10v_target_reply_missing),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 color = appearance.secondaryTextColor,
                 style = MaterialTheme.typography.bodySmall,
@@ -816,6 +875,7 @@ internal fun SubReplyDetailContent(
                 rootReply = rootReply,
                 replies = visibleReplies,
                 threadRows = displayedThreadRows,
+                connectsRoot = connectsRoot,
                 collapsedBranches = displayedCollapsedBranches,
                 conversationMode = effectiveConversationMode,
                 listState = listState,
@@ -856,8 +916,9 @@ internal fun SubReplyDetailContent(
                     contentPadding = PaddingValues(bottom = layoutPolicy.listBottomPaddingDp.dp)
                 ) {
                     item(key = "root_reply") {
-                        val connectRoot = page.threadRows.isNotEmpty()
-                        val sectionStartPadding = if (connectRoot) {
+                        val threaded = page.threadRows.isNotEmpty()
+                        val connectRoot = page.connectsRoot
+                        val sectionStartPadding = if (threaded) {
                             resolveReplyItemLayoutPolicy().dividerStartPaddingDp.dp
                         } else {
                             16.dp
@@ -877,13 +938,13 @@ internal fun SubReplyDetailContent(
                             Box(
                                 modifier = Modifier.testTag(SUB_REPLY_DETAIL_ROOT_TAG).then(
                                     if (connectRoot) Modifier.subReplyRootConnector(
-                                        color = appearance.dividerColor,
+                                        color = threadConnectorColor,
                                         startBelowAvatar = true,
                                     ) else Modifier,
                                 ),
                             ) {
                                 ReplyItemView(
-                                    avatarListState = listState.takeIf { avatarPushEnabled && !connectRoot },
+                                    avatarListState = listState.takeIf { avatarPushEnabled && !threaded },
                                     avatarItemKey = "root_reply",
                                     item = rootReply,
                                     isPinned = rootMenuBindings.isPinned,
@@ -916,7 +977,7 @@ internal fun SubReplyDetailContent(
                             }
                         }
                         Column(
-                            modifier = if (connectRoot) Modifier.subReplyRootConnector(appearance.dividerColor)
+                            modifier = if (connectRoot) Modifier.subReplyRootConnector(threadConnectorColor)
                             else Modifier,
                         ) {
                             AppHorizontalDivider(
@@ -936,11 +997,11 @@ internal fun SubReplyDetailContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 AppText(
-                                    modifier = if (connectRoot) Modifier.weight(1f) else Modifier,
+                                    modifier = if (threaded) Modifier.weight(1f) else Modifier,
                                     text = when {
                                         effectiveConversationMode ->
                                             resolveSubReplyConversationSectionTitle(replyCount = visibleReplies.size)
-                                        rootReply == null && !isLoading -> "目标回复"
+                                        rootReply == null && !isLoading -> stringResource(R.string.w10v_target_reply)
                                         else -> resolveSubReplyDetailSectionTitle(
                                             replyCount = detailReplyDisplayCount,
                                             loadedReplyCount = visibleReplies.size,
@@ -950,10 +1011,10 @@ internal fun SubReplyDetailContent(
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     color = appearance.primaryTextColor
                                 )
-                                if (!connectRoot) Spacer(modifier = Modifier.weight(1f))
+                                if (!threaded) Spacer(modifier = Modifier.weight(1f))
                                 if (effectiveConversationMode && rootReply != null) {
                                     AppText(
-                                        text = "返回全部回复",
+                                        text = stringResource(R.string.w10v_back_all_replies),
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                         color = appearance.sortTint,
                                         modifier = Modifier
@@ -980,7 +1041,7 @@ internal fun SubReplyDetailContent(
                                     ) {
                                         AppIcon(
                                             imageVector = Icons.AutoMirrored.Outlined.Sort,
-                                            contentDescription = "切换楼中楼排序",
+                                            contentDescription = stringResource(R.string.w10v_switch_subreply_sort),
                                             tint = appearance.sortTint,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -1029,7 +1090,7 @@ internal fun SubReplyDetailContent(
                             SubReplyThreadRowContent(
                                 row = threadRow,
                                 collapsed = item.rpid in page.collapsedBranches,
-                                lineColor = appearance.dividerColor,
+                                lineColor = threadConnectorColor,
                                 actionColor = appearance.actionTint,
                                 onToggle = {
                                     collapsedBranches = if (item.rpid in page.collapsedBranches) {
@@ -1084,6 +1145,9 @@ internal fun SubReplyDetailContent(
                                     onToggleTopClick = itemMenuBindings.onToggleTopClick,
                                     onAvatarClick = { onAvatarClick?.invoke(it) ?: Unit },
                                     enableAiFeedback = true,
+                                    threadReplyToName = threadRow?.takeIf { it.depth > MAX_SUB_REPLY_THREAD_INDENT }
+                                        ?.parentSourceIndex?.let { visibleReplies[it].member.uname },
+                                    threadParentUnavailable = threadRow?.parentUnavailable == true,
                                     onConversationClick = if (shouldRenderSubReplyConversationAction(item, true)) {
                                         {
                                             captureListScrollForConversation()
@@ -1112,7 +1176,7 @@ internal fun SubReplyDetailContent(
                         when {
                             error != null && !isLoading -> {
                                 AppText(
-                                    text = "$error，点击重试",
+                                    text = stringResource(R.string.w10v_error_tap_retry_fmt, error),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(onClick = if (rootReply == null && !effectiveConversationMode) onRefresh else onLoadMore)
@@ -1134,7 +1198,7 @@ internal fun SubReplyDetailContent(
                             }
                             showManualLoadMore -> {
                                 AppText(
-                                    text = "加载更多回复",
+                                    text = stringResource(R.string.w10v_load_more_replies),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(onClick = onLoadMore)
@@ -1152,7 +1216,7 @@ internal fun SubReplyDetailContent(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AppText(
-                                        text = "没有更多了",
+                                        text = stringResource(R.string.w10v_no_more_replies),
                                         color = appearance.secondaryTextColor,
                                         style = MaterialTheme.typography.bodySmall,
                                     )

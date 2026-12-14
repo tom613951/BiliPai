@@ -1,15 +1,26 @@
 package com.android.purebilibili.feature.video.ui.section
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import com.android.purebilibili.core.ui.blur.ChromeBackdropSource
+import com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed
+import com.android.purebilibili.core.ui.blur.LocalFoldableChromeBackdropPaused
 import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
+import com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier
+import com.android.purebilibili.core.ui.motion.continuityTween
 import com.android.purebilibili.feature.home.components.liquid.rememberCombinedBackdrop
+import com.android.purebilibili.feature.video.ui.overlay.PLAYER_GLASS_VISIBILITY_DURATION_MS
 import top.yukonga.miuix.kmp.blur.Backdrop
 
 /**
@@ -28,9 +39,13 @@ internal class PlayerPageBackdrop(
 
 @Composable
 internal fun rememberPlayerPageBackdrop(
-    recordingEnabled: Boolean = com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+    recordingEnabled: Boolean = LocalChromeBackdropRecordingAllowed.current,
+    drawVideoDirectly: Boolean = false,
 ): PlayerPageBackdrop {
-    val video = rememberChromeBackdropSource(recordingEnabled = recordingEnabled)
+    val video = rememberChromeBackdropSource(
+        recordingEnabled = recordingEnabled,
+        drawScreenContentDirectly = drawVideoDirectly,
+    )
     val cover = rememberChromeBackdropSource(recordingEnabled = recordingEnabled)
     val danmaku = rememberChromeBackdropSource(recordingEnabled = recordingEnabled)
     val subtitles = rememberChromeBackdropSource(recordingEnabled = recordingEnabled)
@@ -42,11 +57,80 @@ internal fun rememberPlayerPageBackdrop(
     }
 }
 
+@Stable
+internal class PlayerPageBackdropCapture {
+    var activePage by mutableStateOf<PlayerPageBackdrop?>(null)
+
+    // Resolve the recording modifier in its own scope. Showing chrome must not
+    // invalidate the composition that owns the PlayerView and its first-frame state.
+    val videoModifier = Modifier.composed { activePage?.video?.modifier ?: Modifier }
+    val coverModifier = Modifier.composed { activePage?.cover?.modifier ?: Modifier }
+    val danmakuModifier = Modifier.composed { activePage?.danmaku?.modifier ?: Modifier }
+    val subtitlesModifier = Modifier.composed { activePage?.subtitles?.modifier ?: Modifier }
+
+    val readyBackdrop: Backdrop?
+        get() = activePage?.takeIf { it.video.isReady }?.backdrop
+}
+
+@Composable
+internal fun PlayerPageBackdropCaptureEffect(
+    capture: PlayerPageBackdropCapture,
+    glassSupported: Boolean,
+    visualWorkActive: Boolean,
+    miniMode: Boolean,
+    overlaysSuppressed: Boolean,
+    requestCapture: () -> Boolean,
+    hasTextureView: () -> Boolean,
+    drawVideoDirectly: Boolean = false,
+) {
+    val outlet = LocalStagePageBackdropOutlet.current
+    // 舞台按钮显隐独立于材质，降级或无采样能力时仍能操作。
+    val requested = (glassSupported || outlet != null) && visualWorkActive &&
+        !overlaysSuppressed && requestCapture()
+    val recordingAllowed = glassSupported && playerBackdropRecordingAllowed()
+    val visibility = if (recordingAllowed && visualWorkActive && !miniMode && !overlaysSuppressed) {
+        animateFloatAsState(
+            targetValue = if (requested) 1f else 0f,
+            animationSpec = continuityTween(PLAYER_GLASS_VISIBILITY_DURATION_MS),
+            label = "playerPageCaptureVisibility",
+        )
+    } else null
+    val exitVisible by remember(visibility) { derivedStateOf { (visibility?.value ?: 0f) > 0f } }
+    val capturing = shouldCapturePlayerPageBackdrop(
+        glassSupported = glassSupported,
+        controlsRequestCapture = requested,
+        controlsExitVisible = exitVisible,
+        visualWorkActive = visualWorkActive,
+        miniMode = miniMode,
+        overlaysSuppressed = overlaysSuppressed,
+        recordingAllowed = recordingAllowed,
+    )
+    // 同一播放器的控件反复显隐时复用图层，原生路径无需创建四组背景源。
+    val page = if (glassSupported) {
+        rememberPlayerPageBackdrop(recordingEnabled = capturing, drawVideoDirectly = drawVideoDirectly)
+    } else null
+    SideEffect { capture.activePage = page.takeIf { capturing } }
+
+    if (outlet != null) {
+        val backdrop = if (capturing && page != null && page.video.isReady && hasTextureView()) page.backdrop else null
+        DisposableEffect(outlet) {
+            onDispose {
+                outlet.backdrop = null
+                outlet.visible = false
+            }
+        }
+        SideEffect {
+            outlet.backdrop = backdrop
+            outlet.visible = requested
+        }
+    }
+}
+
 /**
  * 大屏竖屏舞台互动 dock 的播放页 backdrop 出口：VideoPlayerSection 在控制条
  * 显隐变化时写入（见 LocalStagePageBackdropOutlet），舞台层据此消费真实折射。
  * [visible] 跟随控制条显隐请求，dock 与控制条同起同落；[backdrop] 是当前
- * 采样窗口内的活体捕获，采样停止后即为 null。
+ * 采样窗口内的实时画面，采样停止后即为 null。
  */
 @Stable
 internal class PlayerPageBackdropOutlet {
@@ -73,7 +157,17 @@ internal fun shouldUsePlayerPageTexture(
     retainedGlassTexture: Boolean,
     hdr: Boolean,
     existingTextureRequest: Boolean,
-): Boolean = !hdr && (glassSupported || retainedGlassTexture || existingTextureRequest)
+    inWindowFullscreenHost: Boolean = false,
+): Boolean = !hdr &&
+    (inWindowFullscreenHost || glassSupported || retainedGlassTexture || existingTextureRequest)
+
+/** 只在是否允许录制发生变化时更新采样层。画质切档不改变视频输出面。 */
+@Composable
+internal fun playerBackdropRecordingAllowed(): Boolean {
+    if (!LocalChromeBackdropRecordingAllowed.current || LocalFoldableChromeBackdropPaused.current) return false
+    val tier = LocalGlassQualityTier.current
+    return remember(tier) { derivedStateOf { tier.value.allowsRealtimeBackdrop } }.value
+}
 
 /** 采样只服务活跃页面的可见控制层；视觉许可与后台音频播放许可分别控制。 */
 internal fun shouldCapturePlayerPageBackdrop(
@@ -83,5 +177,6 @@ internal fun shouldCapturePlayerPageBackdrop(
     visualWorkActive: Boolean,
     miniMode: Boolean,
     overlaysSuppressed: Boolean,
-): Boolean = glassSupported && visualWorkActive && !miniMode && !overlaysSuppressed &&
+    recordingAllowed: Boolean = true,
+): Boolean = glassSupported && recordingAllowed && visualWorkActive && !miniMode && !overlaysSuppressed &&
     (controlsRequestCapture || controlsExitVisible)

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -35,14 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.android.purebilibili.R
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.request.ImageRequest
@@ -59,7 +61,10 @@ import com.android.purebilibili.core.ui.components.AppWindowActionMenu
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppLinearProgressIndicator
+import com.android.purebilibili.core.ui.LocalUpBadgeVisibility
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.UpBadgeName
+import com.android.purebilibili.core.util.LocalizedFormatUtils
 import com.android.purebilibili.core.ui.feedContentTypography
 import com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock
 import com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonBlockColor
@@ -81,18 +86,31 @@ import com.android.purebilibili.feature.home.components.cards.resolveVideoCardCo
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoCardFrame
 import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
 import com.android.purebilibili.feature.personal.PersonalCardSelectMask
+import com.android.purebilibili.core.util.localizedString
 
 internal fun resolveHistoryKindLabel(business: HistoryBusiness): String = when (business) {
-    HistoryBusiness.ARCHIVE -> "视频"
-    HistoryBusiness.PGC -> "番剧"
-    HistoryBusiness.CHEESE -> "课堂"
-    HistoryBusiness.LIVE -> "直播"
-    HistoryBusiness.ARTICLE -> "专栏"
-    HistoryBusiness.UNKNOWN -> "未知"
+    HistoryBusiness.ARCHIVE -> localizedString(R.string.w13_video, "视频")
+    HistoryBusiness.PGC -> localizedString(R.string.w13_bangumi, "番剧")
+    HistoryBusiness.CHEESE -> localizedString(R.string.w13_classroom, "课堂")
+    HistoryBusiness.LIVE -> localizedString(R.string.w13_live, "直播")
+    HistoryBusiness.ARTICLE -> localizedString(R.string.w13_article, "专栏")
+    HistoryBusiness.UNKNOWN -> localizedString(R.string.w13_unknown, "未知")
 }
 
 internal fun resolveHistoryProgressLabel(progress: Int, duration: Int): String =
     com.android.purebilibili.data.model.resolveHistoryProgressLabel(progress, duration)
+
+/** 收藏和稍后再看的统计位置跟随首页封面统计设置。 */
+internal enum class PersonalCardPlaybackStatPlacement { HIDDEN, INFO, COVER }
+
+internal fun resolvePersonalCardPlaybackStatPlacement(
+    enabled: Boolean,
+    compactOnCover: Boolean,
+): PersonalCardPlaybackStatPlacement = when {
+    !enabled -> PersonalCardPlaybackStatPlacement.HIDDEN
+    compactOnCover -> PersonalCardPlaybackStatPlacement.COVER
+    else -> PersonalCardPlaybackStatPlacement.INFO
+}
 
 internal fun canAddHistoryToWatchLater(item: HistoryItem): Boolean =
     item.business == HistoryBusiness.ARCHIVE && item.videoItem.id > 0L
@@ -103,16 +121,24 @@ internal fun HistoryPersonalCardSkeleton(
     blockColor: (() -> Color)? = null,
     stacked: Boolean = false,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColor != null) {
+        gateModifier = Modifier
+        color = blockColor
+    } else {
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+    }
     val blockShape = AppShapes.container(ContainerLevel.Card)
 
     HorizontalVideoCardFrame(
         stacked = stacked,
         fillInfoHeight = !stacked,
-        modifier = modifier.then(animationGate.modifier)
+        modifier = modifier.then(gateModifier)
             .fillMaxWidth(),
         coverContent = {
             ContentSkeletonBlock(
@@ -170,7 +196,10 @@ internal fun HistoryPersonalCard(
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
     matchRowHeight: Boolean = false,
+    deleteActionLabel: String = "删除记录",
+    @StringRes deleteActionLabelRes: Int? = null,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val video = item.videoItem
     val context = LocalContext.current
     val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
@@ -208,20 +237,18 @@ internal fun HistoryPersonalCard(
                 chrome = VideoCardSourceChromeSnapshot(
                     title = video.title,
                     ownerName = video.owner.name.takeIf { it.isNotBlank() }
-                        ?: if (item.business == HistoryBusiness.PGC) "番剧" else "未知作者",
+                        ?: context.getString(if (item.business == HistoryBusiness.PGC) R.string.w9u_history_kind_pgc else R.string.w9u_unknown_author),
                     ownerFaceUrl = video.owner.face,
-                    viewText = FormatUtils.formatStat(video.stat.view.toLong()),
-                    danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
-                    durationText = FormatUtils.formatDuration(video.duration),
+                    durationText = resolveHistoryProgressLabel(progressState.progressSec, video.duration),
                     infoPresentation = com.android.purebilibili.core.ui.transition
                         .resolveVideoCardSourceInfoPresentation(
-                            publishTimeText = FormatUtils.formatHistoryViewTime(video.view_at),
-                            // History cards show owner + viewed time, not play/danmaku stats.
+                            publishTimeText = LocalizedFormatUtils.formatHistoryViewTime(lfmtContext, video.view_at),
                             showStatsInInfo = false,
                             ownerBeforePublish = true,
                             showOverflowMenu = !batchMode,
                         ),
                     coverPresentation = VideoCardSourceCoverPresentation(
+                        usePersonalCoverMetadata = true,
                         showDurationOnCover = true,
                         showHistoryProgressBar = progressState.showProgressBar,
                         historyProgressFraction = progressState.progressFraction,
@@ -250,12 +277,15 @@ internal fun HistoryPersonalCard(
     }
     val contentTypography = com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography()
     val owner = video.owner.name.takeIf { it.isNotBlank() }
-        ?: if (item.business == HistoryBusiness.PGC) "番剧" else "未知作者"
-    val viewedAt = FormatUtils.formatHistoryViewTime(video.view_at)
+        ?: stringResource(if (item.business == HistoryBusiness.PGC) R.string.w9u_history_kind_pgc else R.string.w9u_unknown_author)
+    val viewedAt = LocalizedFormatUtils.formatHistoryViewTime(lfmtContext, video.view_at)
     val titleMaxLines = com.android.purebilibili.core.ui.videoCardTitleMaxLines()
-
     val actionContent: (@Composable () -> Unit)? = if (batchMode) null else {
         {
+            val visitUpLabel = stringResource(R.string.w9u_visit_up)
+            val addWatchLaterLabel = stringResource(R.string.w9u_add_watch_later)
+            val resolvedDeleteLabel = deleteActionLabelRes?.let { stringResource(it) }
+                ?: if (deleteActionLabel == "删除记录") stringResource(R.string.w9u_delete_record) else deleteActionLabel
             Box(
                 contentAlignment = Alignment.BottomCenter,
             ) {
@@ -264,14 +294,14 @@ internal fun HistoryPersonalCard(
                         buildList {
                             if (onUpClick != null) {
                                 add(AppWindowAction(
-                                    label = "访问UP主",
+                                    label = visitUpLabel,
                                     icon = Icons.Outlined.PersonOutline,
                                     onClick = onUpClick,
                                 ))
                             }
                             if (onAddToWatchLater != null) {
                                 add(AppWindowAction(
-                                    label = "加入稍后再看",
+                                    label = addWatchLaterLabel,
                                     icon = Icons.Outlined.WatchLater,
                                     onClick = onAddToWatchLater,
                                 ))
@@ -279,7 +309,7 @@ internal fun HistoryPersonalCard(
                         },
                         listOf(
                             AppWindowAction(
-                                label = "删除记录",
+                                label = resolvedDeleteLabel,
                                 icon = Icons.Outlined.DeleteOutline,
                                 iconTint = AppContentColors.error(),
                                 onClick = onDelete,
@@ -295,7 +325,7 @@ internal fun HistoryPersonalCard(
                 }
                 AppIcon(
                     Icons.Outlined.MoreVert,
-                    contentDescription = "历史记录操作",
+                    contentDescription = stringResource(R.string.w9u_history_actions_cd),
                     tint = AppContentColors.secondaryText(),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -312,24 +342,28 @@ internal fun HistoryPersonalCard(
             selected = selected,
             modifier = modifier
                 .then(contentContainer?.modifier ?: transition.shellModifier)
-                .onGloballyPositioned { transition.bounds.cardBounds = it.videoCardSourceBoundsInRoot() },
+                .then(transition.bounds.cardModifier),
             nativeSnapshotModifier = transition.nativeCardSnapshot.modifier,
             coverOverlayModifier = transition.nativeCardSnapshot.coverOverlayModifier,
-            coverModifier = Modifier.onGloballyPositioned {
-                transition.bounds.coverBounds = it.videoCardSourceBoundsInRoot()
-            },
+            coverModifier = transition.bounds.coverModifier,
             headlineContent = {
                 AppText(text = video.title, style = contentTypography.title, maxLines = titleMaxLines, overflow = com.android.purebilibili.core.ui.videoCardTitleOverflow())
             },
             supportingContent = {
-                AppText(text = owner, style = contentTypography.author, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                AppText(text = viewedAt, style = contentTypography.author)
+                HistoryOwnerMetadata(
+                    ownerName = owner,
+                    ownerFaceUrl = video.owner.face,
+                    viewedAt = viewedAt,
+                    nameStyle = contentTypography.author,
+                )
             },
             coverContent = {
                 PageAwareAsyncImage(
                     model = stationaryCoverRequest,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(
+                        com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                    ),
                     modifier = Modifier.fillMaxSize(),
                     dimInDarkTheme = true,
                 )
@@ -339,11 +373,14 @@ internal fun HistoryPersonalCard(
                     labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                     modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
                 )
-                AppText(
-                    text = resolveHistoryProgressLabel(item.progress, video.duration),
-                    color = MediaContrastPalette.Foreground,
-                    style = contentTypography.coverBadge.merge(coverOverlayTextStyle),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                HistoryCoverMetadata(
+                    progressText = resolveHistoryProgressLabel(progressState.progressSec, video.duration),
+                    textStyle = contentTypography.coverBadge.merge(coverOverlayTextStyle),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(
+                        start = 6.dp,
+                        end = 6.dp,
+                        bottom = if (progressState.showProgressBar) 10.dp else 6.dp,
+                    ),
                 )
                 if (progressState.showProgressBar) {
                     AppLinearProgressIndicator(progress = { progressState.progressFraction },
@@ -370,18 +407,17 @@ internal fun HistoryPersonalCard(
                 onClick = triggerClick,
                 onLongClick = onLongClick,
             )
-            .onGloballyPositioned { transition.bounds.cardBounds = it.videoCardSourceBoundsInRoot() },
-        coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
-        coverModifier = Modifier.onGloballyPositioned {
-            transition.bounds.coverBounds = it.videoCardSourceBoundsInRoot()
-        },
+            .then(transition.bounds.cardModifier),
+        coverModifier = transition.bounds.coverModifier,
         coverOverlayModifier = transition.nativeCardSnapshot.coverOverlayModifier,
         coverContent = {
             PageAwareAsyncImage(
                 dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = video.title,
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(
+                    com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
+                ),
                 modifier = Modifier.fillMaxSize(),
             )
         },
@@ -390,17 +426,16 @@ internal fun HistoryPersonalCard(
                 labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
             )
-            AppText(
-                text = resolveHistoryProgressLabel(progressState.progressSec, video.duration),
-                color = MediaContrastPalette.Foreground,
-                style = feedContentTypography().coverBadge
+            HistoryCoverMetadata(
+                progressText = resolveHistoryProgressLabel(progressState.progressSec, video.duration),
+                textStyle = feedContentTypography().coverBadge
                     .copy(fontWeight = FontWeight.Medium)
                     .merge(coverOverlayTextStyle),
-                maxLines = 1,
-                tapToCopyEnabled = false,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(
+                    start = 6.dp,
+                    end = 6.dp,
+                    bottom = if (progressState.showProgressBar) 10.dp else 8.dp,
+                ),
             )
             if (progressState.showProgressBar) {
                 AppLinearProgressIndicator(
@@ -423,25 +458,83 @@ internal fun HistoryPersonalCard(
             )
         },
         supportingContent = {
-            AppText(
-                text = owner,
-                style = contentTypography.author,
-                color = AppContentColors.secondaryText(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                tapToCopyEnabled = false,
+            HistoryOwnerMetadata(
+                ownerName = owner,
+                ownerFaceUrl = video.owner.face,
+                viewedAt = viewedAt,
+                nameStyle = contentTypography.author,
             )
-            if (viewedAt.isNotBlank()) {
-                AppText(
-                    text = viewedAt,
-                    style = contentTypography.author,
-                    color = AppContentColors.secondaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    tapToCopyEnabled = false,
-                )
-            }
         },
         trailingContent = actionContent?.let { action -> { action() } },
+    )
+}
+
+@Composable
+private fun HistoryOwnerMetadata(
+    ownerName: String,
+    ownerFaceUrl: String,
+    viewedAt: String,
+    nameStyle: TextStyle,
+) {
+    val showAvatar = LocalUpBadgeVisibility.current.showAvatars && ownerFaceUrl.isNotBlank()
+    UpBadgeName(
+        name = ownerName,
+        nameStyle = nameStyle,
+        nameColor = AppContentColors.secondaryText(),
+        spacing = 2.dp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
+        leadingContent = if (showAvatar) {
+            { PersonalCardOwnerFace(ownerFaceUrl) }
+        } else {
+            null
+        },
+    )
+    if (viewedAt.isNotBlank()) {
+        AppText(
+            text = viewedAt,
+            style = nameStyle,
+            color = AppContentColors.secondaryText(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            tapToCopyEnabled = false,
+        )
+    }
+}
+
+@Composable
+private fun HistoryCoverMetadata(
+    progressText: String,
+    textStyle: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    AppText(
+        text = progressText,
+        modifier = modifier,
+        color = MediaContrastPalette.Foreground,
+        style = textStyle,
+        maxLines = 1,
+        tapToCopyEnabled = false,
+    )
+}
+
+@Composable
+internal fun PersonalCardOwnerFace(faceUrl: String) {
+    val context = LocalContext.current
+    val request = remember(faceUrl) {
+        ImageRequest.Builder(context)
+            .data(FormatUtils.fixImageUrl(faceUrl))
+            .crossfade(false)
+            .build()
+    }
+    PageAwareAsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
     )
 }

@@ -15,6 +15,8 @@ import kotlin.math.roundToInt
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 private const val APP_FONT_DIR_NAME = "app_fonts"
 private const val APP_FONT_FILE_PREFIX = "custom_app_font"
@@ -30,7 +32,7 @@ data class ImportedAppFontFile(
 
 /** 缺少中文字形时的用户提示;覆盖完整时返回 null,便于纯 JVM 断言。 */
 internal fun resolveAppFontCoverageNotice(coversCjk: Boolean): String? =
-    if (coversCjk) null else "该字体缺少中文字形，中文将回退系统字体"
+    if (coversCjk) null else localizedString(R.string.w17_font_no_cjk, "该字体缺少中文字形，中文将回退系统字体")
 
 /**
  * 探测导入字体的 CJK 覆盖情况;接口化以便策略测试不依赖 android.graphics。
@@ -43,12 +45,12 @@ fun interface AppFontGlyphProbe {
 val DefaultAppFontGlyphProbe = AppFontGlyphProbe { typeface ->
     val paint = android.graphics.Paint()
     paint.typeface = typeface
-    "哔哩".all { paint.hasGlyph(it.toString()) }
+    localizedString(R.string.w17_font_sample_cjk, "哔哩").all { paint.hasGlyph(it.toString()) }
 }
 
 internal fun sanitizeAppFontDisplayName(name: String?): String {
     val trimmed = name?.trim().orEmpty()
-    return trimmed.ifBlank { "本地字体" }
+    return trimmed.ifBlank { localizedString(R.string.w17_local_font, "本地字体") }
 }
 
 internal fun resolveAppFontExtension(displayName: String?): String {
@@ -61,6 +63,13 @@ internal fun resolveAppFontExtension(displayName: String?): String {
 
 internal fun buildStoredAppFontFileName(displayName: String?): String {
     return "$APP_FONT_FILE_PREFIX.${resolveAppFontExtension(displayName)}"
+}
+
+internal fun buildVersionedStoredAppFontFileName(
+    displayName: String?,
+    versionToken: Long = System.currentTimeMillis(),
+): String {
+    return "${APP_FONT_FILE_PREFIX}_${versionToken}.${resolveAppFontExtension(displayName)}"
 }
 
 fun resolveStoredAppFontFile(context: Context, fileName: String): File? {
@@ -117,23 +126,35 @@ fun importAppFontFromUri(
 ): Result<ImportedAppFontFile> {
     return runCatching {
         val displayName = sanitizeAppFontDisplayName(queryDisplayName(context, uri))
-        val storedFileName = buildStoredAppFontFileName(displayName)
+        val storedFileName = buildVersionedStoredAppFontFileName(displayName)
         val fontDir = File(context.filesDir, APP_FONT_DIR_NAME).apply { mkdirs() }
         val targetFile = File(fontDir, storedFileName)
-        context.contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "无法读取字体文件" }
-            targetFile.outputStream().use { output -> input.copyTo(output) }
-        }
+        try {
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { localizedString(R.string.w10b_font_read_err, "无法读取字体文件") }
+                targetFile.outputStream().use { output -> input.copyTo(output) }
+            }
 
-        // 先加载一次，避免把非字体文件保存为全局字体后导致后续启动回退。
-        val typeface = Typeface.createFromFile(targetFile)
-        storedAppFontFamilyCache.remove(storedFileName)
-        val coversCjk = runCatching { glyphProbe.coversCjk(typeface) }.getOrDefault(true)
-        ImportedAppFontFile(
-            fileName = storedFileName,
-            displayName = displayName,
-            coversCjk = coversCjk,
-        )
+            // 先加载一次，避免把非字体文件保存为全局字体后导致后续启动回退。
+            val typeface = Typeface.createFromFile(targetFile)
+            val coversCjk = runCatching { glyphProbe.coversCjk(typeface) }.getOrDefault(true)
+            // 验证通过后再清理历史字体文件与缓存，避免损坏文件覆盖原有可用字体。
+            fontDir.listFiles()?.forEach { existing ->
+                if (existing.name != storedFileName && existing.isFile) {
+                    storedAppFontFamilyCache.remove(existing.name)
+                    existing.delete()
+                }
+            }
+            storedAppFontFamilyCache.remove(storedFileName)
+            ImportedAppFontFile(
+                fileName = storedFileName,
+                displayName = displayName,
+                coversCjk = coversCjk,
+            )
+        } catch (t: Throwable) {
+            targetFile.delete()
+            throw t
+        }
     }
 }
 

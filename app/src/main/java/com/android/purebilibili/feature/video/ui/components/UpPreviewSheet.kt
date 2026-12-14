@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.components.rememberFollowActionWithConfirmation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -66,7 +69,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.network.WbiUtils
 import com.android.purebilibili.core.ui.AppDialogBackState
@@ -90,6 +92,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  * 竖屏详情点 UP 头像：半屏预览（关注 / 进入空间 / 近期投稿网格）。
@@ -387,6 +391,14 @@ fun UpPreviewSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // key 与行分组必须在这里按当前 videos 计算：该 lambda 由 LazyGrid 的派生状态
+                    // 执行，可能早于重组读到新的 videos，组合阶段缓存的旧 key 列表会与条目数错位。
+                    val videoKeys = videos.mapIndexed { index, item ->
+                        resolveIndexedVideoLazyKey(namespace = "up_preview_video", index = index, bvid = item.bvid)
+                    }
+                    val alignedRows = if (alignVideos) {
+                        com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(videos.size, 2)
+                    } else emptyList()
                     item(
                         key = "up_preview_header",
                         span = { GridItemSpan(maxLineSpan) },
@@ -437,7 +449,7 @@ fun UpPreviewSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AppText(
-                                        text = "暂无投稿",
+                                        text = stringResource(R.string.w10v_no_uploads_yet),
                                         color = colors.supportingColor,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -445,15 +457,13 @@ fun UpPreviewSheet(
                             }
                         }
                         else -> {
-                            val videoKeys = videos.mapIndexed { index, item ->
-                                resolveIndexedVideoLazyKey(namespace = "up_preview_video", index = index, bvid = item.bvid)
-                            }
                             val renderVideo: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                                 val video = videos[index]
                                 UpPreviewVideoCard(
                                     item = video,
                                     modifier = cardModifier,
                                     colors = colors,
+                                    bottomAligned = alignVideos,
                                     onClick = {
                                         resolveUpPreviewVideoClickTarget(video.bvid)?.let {
                                             onVideoClick(it.first, it.second)
@@ -462,10 +472,10 @@ fun UpPreviewSheet(
                                 )
                             }
                             if (!alignVideos) {
-                                itemsIndexed(videos, key = { index, _ -> videoKeys[index] }) { index, _ -> renderVideo(index, Modifier) }
+                                itemsIndexed(videos, key = { index, _ -> videoKeys[index] }, contentType = { _, _ -> "up_preview_video" }) { index, _ -> renderVideo(index, Modifier) }
                             } else {
-                                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(videos.size, 2).forEach { row ->
-                                    item(key = "up_preview_row_${videoKeys[row.first]}", span = { GridItemSpan(maxLineSpan) }) {
+                                alignedRows.forEach { row ->
+                                    item(key = "up_preview_row_${videoKeys[row.first]}", contentType = "up_preview_row", span = { GridItemSpan(maxLineSpan) }) {
                                         com.android.purebilibili.feature.home.HomeAlignedVideoRow(
                                             indices = row,
                                             itemKeys = videoKeys,
@@ -527,7 +537,7 @@ private fun UpPreviewSheetHeader(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = FormatUtils.fixImageUrl(owner.face),
                 contentDescription = null,
                 modifier = Modifier
@@ -538,7 +548,7 @@ private fun UpPreviewSheetHeader(
             )
             Spacer(Modifier.width(12.dp))
             AppText(
-                text = owner.name.ifBlank { "UP主" },
+                text = owner.name.ifBlank { stringResource(R.string.w10v_up_short) },
                 color = colors.titleColor,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -552,22 +562,23 @@ private fun UpPreviewSheetHeader(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            UpPreviewStat("粉丝", followerCount, colors, Modifier.weight(1f))
-            UpPreviewStat("投稿", videoCount, colors, Modifier.weight(1f))
-            UpPreviewStat("获赞", likeCount, colors, Modifier.weight(1f))
+            UpPreviewStat(stringResource(R.string.w10v_followers), followerCount, colors, Modifier.weight(1f))
+            UpPreviewStat(stringResource(R.string.w10v_uploads), videoCount, colors, Modifier.weight(1f))
+            UpPreviewStat(stringResource(R.string.w10v_likes_received), likeCount, colors, Modifier.weight(1f))
         }
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val recheckFollowLabel = stringResource(R.string.w10v_follow_recheck_follow)
             AppButton(
                 onClick = followClick,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .semantics {
-                        if (!followStatusKnown) onClick(label = "重新确认状态并关注", action = null)
+                        if (!followStatusKnown) onClick(label = recheckFollowLabel, action = null)
                     },
                 shape = CircleShape,
                 containerColor = if (useNeutralFollow) colors.followingFillColor else colors.followFillColor,
@@ -576,9 +587,9 @@ private fun UpPreviewSheetHeader(
             ) {
                 AppText(
                     text = when {
-                        !followStatusKnown -> "待确认"
-                        isFollowing -> "已关注"
-                        else -> "+ 关注"
+                        !followStatusKnown -> stringResource(R.string.w10v_follow_pending)
+                        isFollowing -> stringResource(R.string.w10v_followed)
+                        else -> stringResource(R.string.w10v_follow_plus)
                     },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
@@ -595,7 +606,7 @@ private fun UpPreviewSheetHeader(
                 contentPadding = actionPadding,
             ) {
                 AppText(
-                    text = "进入空间",
+                    text = stringResource(R.string.w10v_enter_space),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     tapToCopyEnabled = false,
@@ -623,10 +634,11 @@ private fun UpPreviewStat(
         modifier = modifier.semantics(mergeDescendants = true) {},
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val lfmtUpStatCtx = androidx.compose.ui.platform.LocalContext.current
         AppText(
-            text = formatUpPreviewStat(count),
+            text = formatUpPreviewStat(count) { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtUpStatCtx, it) },
             color = colors.titleColor,
-            style = MaterialTheme.typography.labelLarge,
+            style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -646,25 +658,34 @@ private fun UpPreviewVideoCard(
     colors: UpPreviewSheetSurfaceColors,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomAligned: Boolean = false,
 ) {
+    val contentTypography = com.android.purebilibili.core.ui.feedContentTypography()
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Field))
             .clickable(onClick = onClick)
     ) {
+        val coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(coverAspectRatio)
                 .clip(AppShapes.container(ContainerLevel.Field))
                 .background(colors.coverPlaceholderColor)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = FormatUtils.fixImageUrl(item.coverUrl),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
+            )
+            com.android.purebilibili.core.ui.components.VideoStatusBadges(
+                labels = item.statusLabels,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(AppSpacingTokens.ExtraSmall),
             )
             // 左下播放量 / 右下时长
             Row(
@@ -680,8 +701,9 @@ private fun UpPreviewVideoCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val lfmtUpPlayCtx = androidx.compose.ui.platform.LocalContext.current
                 AppText(
-                    text = formatUpPreviewCount(item.playCount),
+                    text = formatUpPreviewCount(item.playCount) { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtUpPlayCtx, it) },
                     color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -700,17 +722,17 @@ private fun UpPreviewVideoCard(
         AppText(
             text = item.title,
             color = colors.titleColor,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
+            style = contentTypography.title,
             maxLines = videoCardTitleMaxLines(),
             overflow = videoCardTitleOverflow(),
         )
+        if (bottomAligned) Spacer(Modifier.weight(1f))
         if (item.createdAtSeconds > 0L) {
             Spacer(Modifier.height(2.dp))
             AppText(
-                text = formatUpPreviewRelativeDate(item.createdAtSeconds),
+                text = formatUpPreviewRelativeDate(item.createdAtSeconds, LocalContext.current),
                 color = colors.supportingColor,
-                style = MaterialTheme.typography.labelSmall,
+                style = contentTypography.statistic,
                 maxLines = 1,
             )
         }
@@ -726,6 +748,7 @@ private fun RelatedVideo.toUpPreviewVideoItem(): UpPreviewVideoItem? {
         playCount = stat.view,
         durationText = FormatUtils.formatDuration(duration),
         createdAtSeconds = 0L,
+        statusLabels = statusLabels,
     )
 }
 
@@ -737,19 +760,20 @@ private fun SpaceVideoItem.toUpPreviewVideoItem(): UpPreviewVideoItem {
         playCount = play,
         durationText = length,
         createdAtSeconds = created,
+        statusLabels = statusLabels,
     )
 }
 
-private fun formatUpPreviewRelativeDate(createdAtSeconds: Long): String {
+private fun formatUpPreviewRelativeDate(createdAtSeconds: Long, context: android.content.Context? = null): String {
     if (createdAtSeconds <= 0L) return ""
     val nowSec = System.currentTimeMillis() / 1000L
     val delta = (nowSec - createdAtSeconds).coerceAtLeast(0L)
     val days = TimeUnit.SECONDS.toDays(delta)
     return when {
-        days <= 0L -> "今天"
-        days == 1L -> "昨天"
-        days < 30L -> "${days}天前"
-        days < 365L -> "${days / 30}个月前"
-        else -> "${days / 365}年前"
+        days <= 0L -> context?.getString(R.string.w10v_today) ?: "今天"
+        days == 1L -> context?.getString(R.string.w10v_yesterday) ?: "昨天"
+        days < 30L -> context?.getString(R.string.w10v_days_ago_fmt, days.toInt()) ?: "${days}天前"
+        days < 365L -> context?.getString(R.string.w10v_months_ago_fmt, (days / 30).toInt()) ?: "${days / 30}个月前"
+        else -> context?.getString(R.string.w10v_years_ago_fmt, (days / 365).toInt()) ?: "${days / 365}年前"
     }
 }

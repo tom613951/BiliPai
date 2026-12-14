@@ -107,10 +107,10 @@ class SettingsSearchPolicyTest {
     }
 
     @Test
-    fun queryByGlassKeyword_hitsAppearanceEntry() {
+    fun queryByGlassKeyword_hitsAnimationOrAppearanceEntry() {
         val results = resolveSettingsSearchResults("玻璃")
 
-        assertTrue(results.any { it.target == SettingsSearchTarget.APPEARANCE })
+        assertTrue(results.any { it.target == SettingsSearchTarget.ANIMATION || it.target == SettingsSearchTarget.APPEARANCE })
     }
 
     @Test
@@ -530,6 +530,119 @@ class SettingsSearchPolicyTest {
             },
             "Expected query '隐藏底部显示键位' to hit gamepad.hide_bottom_key_hints",
         )
+    }
+
+    @Test
+    fun playbackSettingsPathsDeduplicateRepeatedOwnerAndPageSegments() {
+        val result = resolveSettingsSearchResults("全屏")
+            .first { it.settingId == "playback.fullscreen_action_counts" }
+        assertEquals("设置 / 播放设置 / 全屏与手势", result.path)
+    }
+
+    @Test
+    fun unifiedEndScreenNextPromptMatchesLegacyAliasesAndRemovesRetiredId() {
+        listOf(
+            "片尾下一集提示",
+            "接下来观看",
+            "接下来观看卡片",
+            "片尾即将播放倒计时",
+            "片尾推荐",
+            "即将播放浮卡",
+            "连播倒计时",
+        ).forEach { query ->
+            val results = resolveSettingsSearchResults(query, Int.MAX_VALUE)
+            assertTrue(
+                results.any {
+                    it.settingId == "playback.next_watch_hint_enabled" &&
+                        it.focusId == SettingsSearchFocusIds.PLAYBACK_INTERACTION
+                },
+                "Expected '$query' to resolve to playback.next_watch_hint_enabled, got $results",
+            )
+            assertTrue(
+                results.none { it.settingId == "playback.end_screen_next_countdown_enabled" },
+                "Retired settingId should not appear for '$query'",
+            )
+        }
+    }
+
+    @Test
+    fun completionKeepsakePromptSettingIsSearchableByTitleAndAliases() {
+        listOf("完结纪念弹窗", "完结短评", "完结撒花", "播完弹窗", "合集完结", "追番完结").forEach { query ->
+            val results = resolveSettingsSearchResults(query, Int.MAX_VALUE)
+            assertTrue(
+                results.any {
+                    it.settingId == "playback.completion_keepsake_prompt_enabled" &&
+                        it.focusId == SettingsSearchFocusIds.PLAYBACK_INTERACTION
+                },
+                "Expected '$query' to match playback.completion_keepsake_prompt_enabled, got $results",
+            )
+        }
+    }
+
+    @Test
+    fun sceneSearchEntriesWithoutDetailFocusNavigateToOwningCategory() {
+        val backup = resolveSettingsSearchResults("下载与备份").first { it.target == SettingsSearchTarget.DATA_BACKUP }
+        assertEquals(
+            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.STORAGE_BACKUP),
+            resolveSettingsSearchNavigation(backup),
+        )
+
+        val privacy = resolveSettingsSearchResults("隐私与权限").first { it.target == SettingsSearchTarget.PRIVACY_PERMISSION }
+        assertEquals(
+            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.PRIVACY_PERMISSION),
+            resolveSettingsSearchNavigation(privacy),
+        )
+
+        val diagnostics = resolveSettingsSearchResults("诊断与日志").first { it.settingId == "legacy.011" }
+        assertEquals(
+            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.SYSTEM_ABOUT),
+            resolveSettingsSearchNavigation(diagnostics),
+        )
+
+        val blockedList = resolveSettingsSearchResults("黑名单管理").first { it.target == SettingsSearchTarget.BLOCKED_LIST }
+        assertEquals(
+            com.android.purebilibili.navigation3.BiliPaiNavKey.BlockedListSettings,
+            resolveSettingsSearchNavigation(blockedList),
+        )
+
+        val commentCheckHistory = resolveSettingsSearchResults("评论检查记录").first { it.settingId == "privacy.comment_fraud_history" }
+        assertEquals(
+            com.android.purebilibili.navigation3.BiliPaiNavKey.CommentFraudHistorySettings,
+            resolveSettingsSearchNavigation(commentCheckHistory),
+        )
+    }
+
+    @Test
+    fun multilingualQuickTopicQueriesMatchInEnglishAndTraditionalChinese() {
+        val expectedTargets = listOf(
+            "Liquid Glass" to SettingsSearchTarget.ANIMATION,
+            "液態玻璃" to SettingsSearchTarget.ANIMATION,
+            "Ambient Light" to SettingsSearchTarget.PLAYBACK,
+            "動態環境光" to SettingsSearchTarget.PLAYBACK,
+            "Loudness" to SettingsSearchTarget.PLAYBACK,
+            "響度均衡" to SettingsSearchTarget.PLAYBACK,
+            "Speed Lock" to SettingsSearchTarget.PLAYBACK,
+            "長按鎖倍速" to SettingsSearchTarget.PLAYBACK,
+            "App Icon" to SettingsSearchTarget.APPEARANCE,
+            "應用圖示" to SettingsSearchTarget.APPEARANCE,
+            "Mini Player" to SettingsSearchTarget.PLAYBACK,
+            "Background Play" to SettingsSearchTarget.PLAYBACK,
+            "SponsorBlock" to SettingsSearchTarget.PLUGINS,
+            "Quality" to SettingsSearchTarget.PLAYBACK,
+            "畫質" to SettingsSearchTarget.PLAYBACK,
+            "Danmaku" to SettingsSearchTarget.PLAYBACK,
+            "彈幕" to SettingsSearchTarget.PLAYBACK,
+            "Bottom Bar" to SettingsSearchTarget.BOTTOM_BAR,
+            "Theme Color" to SettingsSearchTarget.APPEARANCE,
+            "主題色" to SettingsSearchTarget.APPEARANCE,
+        )
+        expectedTargets.forEach { (query, expectedTarget) ->
+            val results = resolveSettingsSearchResults(query, Int.MAX_VALUE)
+            assertTrue(
+                results.any { it.target == expectedTarget },
+                "Expected '$query' to return $expectedTarget, got $results",
+            )
+        }
     }
 
 }

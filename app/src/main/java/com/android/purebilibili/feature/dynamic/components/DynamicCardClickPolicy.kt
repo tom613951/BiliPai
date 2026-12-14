@@ -35,7 +35,6 @@ internal sealed interface DynamicCardMediaAction {
         val initialIndex: Int
     ) : DynamicCardMediaAction
 
-    data class OpenDynamicDetail(val dynamicId: String) : DynamicCardMediaAction
 
     data object None : DynamicCardMediaAction
 }
@@ -423,7 +422,7 @@ internal fun resolveDynamicCardPrimaryAction(item: DynamicItem): DynamicCardPrim
     live?.id?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { roomId ->
         return DynamicCardPrimaryAction.OpenLive(
             roomId = roomId,
-            title = live.title.ifBlank { "直播间" },
+            title = live.title.ifBlank { com.android.purebilibili.feature.dynamic.w11DynStr(com.android.purebilibili.R.string.w11_live_room, "直播间") },
             uname = target.modules.module_author?.name.orEmpty()
         )
     }
@@ -443,19 +442,10 @@ internal fun resolveDynamicCardPrimaryAction(item: DynamicItem): DynamicCardPrim
 internal fun resolveDynamicCardMediaAction(
     item: DynamicItem,
     clickedIndex: Int,
-    isDetail: Boolean = true
 ): DynamicCardMediaAction {
     val target = item.orig ?: item
     val major = target.modules.module_dynamic?.major
     if (major == null) return DynamicCardMediaAction.None
-    if (!isDetail && major.opus != null) {
-        val dynamicId = target.id_str.trim()
-        return if (dynamicId.isNotEmpty()) {
-            DynamicCardMediaAction.OpenDynamicDetail(dynamicId)
-        } else {
-            DynamicCardMediaAction.None
-        }
-    }
     val opusImages = major.opus?.let { resolveRenderableOpusPics(it.pics) }.orEmpty()
     val drawImages = major.draw?.let { resolveRenderableDrawItems(it.items) }.orEmpty()
     val images = when {
@@ -551,7 +541,7 @@ private fun resolveLivePrimaryAction(
     val uname = fallbackName.ifBlank { liveInfo.uid.takeIf { it > 0 }?.toString().orEmpty() }
     return DynamicCardPrimaryAction.OpenLive(
         roomId = roomId,
-        title = title.ifBlank { "直播间" },
+        title = title.ifBlank { com.android.purebilibili.feature.dynamic.w11DynStr(com.android.purebilibili.R.string.w11_live_room, "直播间") },
         uname = uname
     )
 }

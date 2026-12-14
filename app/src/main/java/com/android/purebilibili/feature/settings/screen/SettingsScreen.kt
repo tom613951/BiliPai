@@ -9,7 +9,6 @@ import com.android.purebilibili.core.ui.components.AppText
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
@@ -40,7 +39,6 @@ import com.android.purebilibili.core.util.CacheClearTarget
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.purebilibili.core.store.DEFAULT_ANALYTICS_ENABLED
 import com.android.purebilibili.core.store.DEFAULT_CRASH_TRACKING_ENABLED
-import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.theme.LocalSettingsLiquidGlassEnabled
 import com.android.purebilibili.core.ui.LocalBottomBarVisible
 import com.android.purebilibili.core.ui.animation.LocalAppNavigationEntranceReady
@@ -73,7 +71,12 @@ import com.android.purebilibili.feature.download.DownloadManager
 import com.android.purebilibili.feature.dynamic.defaultDynamicTabVisibleIds
 import com.android.purebilibili.feature.dynamic.resolveDynamicVisibleTabIdsAfterToggle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.android.purebilibili.feature.settings.screen.CommentFraudHistoryScreen
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.feature.privacy.authenticatePrivacyAccess
+import com.android.purebilibili.feature.privacy.PrivacyAuthenticationRequest
+import com.android.purebilibili.feature.privacy.PrivacyAuthenticationReason
+import com.android.purebilibili.feature.privacy.PrivacyAuthenticationResult
 
 const val GITHUB_URL = OFFICIAL_GITHUB_URL
 
@@ -97,6 +100,8 @@ fun SettingsScreen(
     onNavigateToBottomBarSettings: () -> Unit = {},
     onTipsClick: () -> Unit = {},
     onKeyboardShortcutsClick: () -> Unit = {},
+    onBlockedListClick: () -> Unit = {},
+    onCommentFraudHistoryClick: () -> Unit = {},
     onProcessMemoryClick: () -> Unit = {},
     onPerformanceHistoryClick: () -> Unit = {},
     onReplayOnboardingClick: () -> Unit = {},
@@ -141,7 +146,8 @@ fun SettingsScreen(
         .collectAsStateWithLifecycle(
             initialValue = SettingsManager.DEFAULT_AUTO_CACHE_CLEAR_THRESHOLD_GB
         )
-    val feedApiType by remember(context) { SettingsManager.getFeedApiType(context) }.collectAsStateWithLifecycle(initialValue = SettingsManager.FeedApiType.WEB
+    val feedSources by remember(context) { SettingsManager.getFeedSources(context) }.collectAsStateWithLifecycle(
+        initialValue = remember(context) { SettingsManager.getFeedSourcesSync(context) }
     )
     val autoCheckUpdateEnabled by remember(context) { SettingsManager.getAutoCheckAppUpdate(context) }
         .collectAsStateWithLifecycle(initialValue = true)
@@ -195,10 +201,6 @@ fun SettingsScreen(
     val currentReleaseEvidence = state.currentReleaseEvidence
     val installedApkSha256 = state.installedApkSha256
 
-    // [新增] 黑名单页面状态
-    var showBlockedList by remember { mutableStateOf(false) }
-    // [新增] 发评反诈页面状态
-    var showCommentFraudHistory by remember { mutableStateOf(false) }
     val installedBuildProvenance = remember { readInstalledAppBuildProvenance() }
 
     // Effects
@@ -263,36 +265,8 @@ fun SettingsScreen(
     }
 
     // Directory Picker - 使用文件系统 API
-    val defaultPath = remember { SettingsManager.getDefaultDownloadPath(context) }
-    val downloadFolderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-
-        scope.launch {
-            val message = if (DownloadManager.configureExportDirectory(context, uri)) {
-                R.string.settings_download_folder_set
-            } else {
-                R.string.settings_download_folder_permission_failed
-            }
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        }
-    }
-    val imageSaveFolderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-
-        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, takeFlags)
-        }
-
-        scope.launch {
-            SettingsManager.setImageSaveTreeUri(context, uri.toString())
-        }
-        Toast.makeText(context, context.getString(R.string.settings_image_folder_set), Toast.LENGTH_SHORT).show()
-    }
+    val openDownloadFolder = rememberDownloadFolderPicker()
+    val openImageSaveFolder = rememberImageFolderPicker()
 
     // Callbacks
     val onClearCacheAction = {
@@ -315,9 +289,7 @@ fun SettingsScreen(
     val onPrivacyModeChange: (Boolean) -> Unit = { enabled ->
         scope.launch { SettingsManager.setPrivacyModeEnabled(context, enabled) }
     }
-    val onPrivacyContentAuthenticationChange: (Boolean) -> Unit = { enabled ->
-        scope.launch { SettingsManager.setPrivacyContentAuthenticationEnabled(context, enabled) }
-    }
+    val onPrivacyContentAuthenticationChange = rememberPrivacyLockChange()
     val onCrashTrackingChange: (Boolean) -> Unit = { enabled ->
         scope.launch {
             SettingsManager.setCrashTrackingEnabled(context, enabled)
@@ -363,26 +335,31 @@ fun SettingsScreen(
 
         if (EasterEggs.isVersionEasterEggTriggered(versionClickCount, versionClickThreshold)) {
             showEasterEggDialog = true
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, message)
         } else if (versionClickCount >= 2 || remainingClicks <= 3) {
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, message)
         }
     }
 
+    val openExternalUri: (String) -> Unit = { url ->
+        runCatching { uriHandler.openUri(url) }.onFailure {
+            AppStatusPillBus.showOrToast(context, it.toUserFriendlyMessage(url))
+        }
+    }
     val onExportLogsAction: () -> Unit = { showLogExportDialog = true }
-    val onTelegramClick: () -> Unit = { uriHandler.openUri(OFFICIAL_TELEGRAM_CHANNEL_URL) }
-    val onTelegramGroupClick: () -> Unit = { uriHandler.openUri(OFFICIAL_TELEGRAM_GROUP_URL) }
-    val onTwitterClick: () -> Unit = { uriHandler.openUri("https://x.com/YangY_0x00") }
-    val onGithubClick: () -> Unit = { uriHandler.openUri(OFFICIAL_GITHUB_URL) }
+    val onTelegramClick: () -> Unit = { openExternalUri(OFFICIAL_TELEGRAM_CHANNEL_URL) }
+    val onTelegramGroupClick: () -> Unit = { openExternalUri(OFFICIAL_TELEGRAM_GROUP_URL) }
+    val onTwitterClick: () -> Unit = { openExternalUri("https://x.com/YangY_0x00") }
+    val onGithubClick: () -> Unit = { openExternalUri(OFFICIAL_GITHUB_URL) }
     val onVerificationClick: () -> Unit = {
-        uriHandler.openUri(
+        openExternalUri(
             currentReleaseEvidence?.verificationMetadata?.attestationUrl
                 ?: currentReleaseEvidence?.releaseUrl
                 ?: OFFICIAL_GITHUB_URL
         )
     }
     val onBuildSourceClick: () -> Unit = {
-        uriHandler.openUri(
+        openExternalUri(
             buildVerificationState.workflowRunUrl
                 ?: installedBuildProvenance.workflowRunUrl
                     .takeIf { it.isNotBlank() }
@@ -390,15 +367,13 @@ fun SettingsScreen(
         )
     }
     val onBuildFingerprintClick: () -> Unit = {
-        uriHandler.openUri(
+        openExternalUri(
             currentReleaseEvidence?.verificationMetadata?.attestationUrl
                 ?: currentReleaseEvidence?.releaseUrl
                 ?: OFFICIAL_GITHUB_URL
         )
     }
     val onDisclaimerClick: () -> Unit = { showReleaseDisclaimerDialog = true }
-    val onBlockedListClickAction: () -> Unit = { showBlockedList = true }
-    val onCommentFraudHistoryClickAction: () -> Unit = { showCommentFraudHistory = true }
     suspend fun runUpdateCheck(
         silent: Boolean,
         shouldOpenReleaseNotes: Boolean = false
@@ -407,38 +382,64 @@ fun SettingsScreen(
         if (!silent) {
             updateStatusText = context.getString(R.string.settings_update_checking)
         }
-        val result = AppUpdateChecker.check(
-            currentVersion = com.android.purebilibili.BuildConfig.VERSION_NAME,
-            currentVersionCode = com.android.purebilibili.BuildConfig.VERSION_CODE,
-            includePrerelease = appUpdateChannel == SettingsManager.AppUpdateChannel.BETA
-        )
-        result.onSuccess { info ->
-            viewModel.recordReleaseEvidence(info)
-            updateStatusText = info.message
-            when (resolveAppUpdateDialogMode(info.isUpdateAvailable, shouldOpenReleaseNotes)) {
-                AppUpdateDialogMode.UPDATE_AVAILABLE -> {
-                    updateCheckResult = info
-                }
-                AppUpdateDialogMode.CHANGELOG -> {
-                    changelogCheckResult = info
-                }
-                AppUpdateDialogMode.NONE -> {
-                    if (!silent) {
-                        Toast.makeText(context, info.message, Toast.LENGTH_SHORT).show()
+        val showUpdatePill = !silent || shouldOpenReleaseNotes
+        if (showUpdatePill) {
+            AppStatusPillBus.loading(
+                message = context.getString(R.string.settings_update_in_progress),
+                replaceKey = "settings_update_check",
+            )
+        }
+        var pillResolved = false
+        try {
+            val result = AppUpdateChecker.check(
+                currentVersion = com.android.purebilibili.BuildConfig.VERSION_NAME,
+                currentVersionCode = com.android.purebilibili.BuildConfig.VERSION_CODE,
+                includePrerelease = appUpdateChannel == SettingsManager.AppUpdateChannel.BETA
+            )
+            result.onSuccess { info ->
+                viewModel.recordReleaseEvidence(info)
+                updateStatusText = info.message
+                when (resolveAppUpdateDialogMode(info.isUpdateAvailable, shouldOpenReleaseNotes)) {
+                    AppUpdateDialogMode.UPDATE_AVAILABLE -> {
+                        if (showUpdatePill) AppStatusPillBus.dismiss()
+                        pillResolved = true
+                        updateCheckResult = info
+                    }
+                    AppUpdateDialogMode.CHANGELOG -> {
+                        if (showUpdatePill) AppStatusPillBus.dismiss()
+                        pillResolved = true
+                        changelogCheckResult = info
+                    }
+                    AppUpdateDialogMode.NONE -> {
+                        if (!silent) {
+                            AppStatusPillBus.showOrToast(
+                                context = context,
+                                message = info.message,
+                                replaceKey = "settings_update_check",
+                            )
+                            pillResolved = true
+                        }
                     }
                 }
+            }.onFailure { error ->
+                if (showUpdatePill) {
+                    updateStatusText = context.getString(R.string.settings_update_failed)
+                    AppStatusPillBus.showOrToast(
+                        context = context,
+                        message = error.toUserFriendlyMessage(context.getString(R.string.settings_update_error)),
+                        replaceKey = "settings_update_check",
+                    )
+                    pillResolved = true
+                }
             }
-        }.onFailure { error ->
-            if (!silent || shouldOpenReleaseNotes) {
-                updateStatusText = context.getString(R.string.settings_update_failed)
-                Toast.makeText(context, error.toUserFriendlyMessage(context.getString(R.string.settings_update_error)), Toast.LENGTH_SHORT).show()
-            }
+        } finally {
+            if (showUpdatePill && !pillResolved) AppStatusPillBus.dismiss()
+            isCheckingUpdate = false
         }
-        isCheckingUpdate = false
     }
     val onCheckUpdateAction: () -> Unit = {
         if (isCheckingUpdate) {
-            Toast.makeText(context, context.getString(R.string.settings_update_in_progress), Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_update_in_progress))
         } else {
             scope.launch {
                 runUpdateCheck(
@@ -450,7 +451,7 @@ fun SettingsScreen(
     }
     val onViewReleaseNotesAction: () -> Unit = {
         if (isCheckingUpdate) {
-            Toast.makeText(context, context.getString(R.string.settings_update_in_progress), Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_update_in_progress))
         } else {
             scope.launch {
                 runUpdateCheck(
@@ -580,7 +581,7 @@ fun SettingsScreen(
             },
             onConfirm = {
                 if (selectedCacheClearTargets.isEmpty()) {
-                    Toast.makeText(context, context.getString(R.string.settings_cache_select_at_least_one), Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_cache_select_at_least_one))
                 } else {
                     pendingCacheClearTargets = selectedCacheClearTargets
                     cacheDialogStage = CacheClearDialogStage.CLEARING
@@ -607,48 +608,64 @@ fun SettingsScreen(
     }
 
     if (showPathDialog) {
+        val defaultPath by androidx.compose.runtime.produceState("", context) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SettingsManager.getDefaultDownloadPath(context).substringAfterLast("Android/")
+            }
+        }
+        val currentExportDisplay = remember(downloadExportTreeUri, customDownloadPath) {
+            formatSavedDirectoryDisplayName(downloadExportTreeUri)
+                ?: customDownloadPath?.takeIf { it.isNotBlank() }
+        }
         com.android.purebilibili.core.ui.AppAlertDialog(
             onDismissRequest = { showPathDialog = false },
             title = { AppText(stringResource(R.string.settings_download_location_title), color = AppContentColors.primaryText()) },
             text = {
                 Column {
                     AppText(stringResource(R.string.settings_download_location_default), style = MaterialTheme.typography.labelMedium, color = AppContentColors.secondaryText())
-                    AppText(defaultPath.substringAfterLast("Android/"), style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
+                    AppText(defaultPath, style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
                     Spacer(modifier = Modifier.height(8.dp))
                     AppText(
                         stringResource(R.string.settings_download_location_export_help),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.warning()
                     )
-                    if (!downloadExportTreeUri.isNullOrBlank()) {
+                    if (!currentExportDisplay.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         AppText(
-                            stringResource(R.string.settings_download_location_export_set),
+                            "${stringResource(R.string.settings_download_location_export_set)} ($currentExportDisplay)",
                             style = MaterialTheme.typography.bodySmall,
                             color = AppContentColors.secondaryText()
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        com.android.purebilibili.core.ui.AppDialogAction(onClick = {
+                            scope.launch {
+                                SettingsManager.setDownloadPath(context, null)
+                                SettingsManager.setDownloadExportTreeUri(context, null)
+                            }
+                            showPathDialog = false
+                            AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_download_location_reset_toast))
+                        }) { AppText(stringResource(R.string.common_reset_default), color = AppContentColors.error()) }
                     }
                 }
             },
             confirmButton = {
                 com.android.purebilibili.core.ui.AppDialogAction(onClick = {
                     showPathDialog = false
-                    downloadFolderPicker.launch(null)
+                    openDownloadFolder()
                 }) { AppText(stringResource(R.string.settings_download_location_choose_export)) }
             },
             dismissButton = {
-                com.android.purebilibili.core.ui.AppDialogAction(onClick = {
-                    scope.launch {
-                        SettingsManager.setDownloadPath(context, null)
-                        SettingsManager.setDownloadExportTreeUri(context, null)
-                    }
-                    showPathDialog = false
-                    Toast.makeText(context, context.getString(R.string.settings_download_location_reset_toast), Toast.LENGTH_SHORT).show()
-                }) { AppText(stringResource(R.string.common_reset_default)) }
+                com.android.purebilibili.core.ui.AppDialogAction(
+                    onClick = { showPathDialog = false }
+                ) { AppText(stringResource(R.string.common_cancel)) }
             }
         )
     }
     if (showImageSavePathDialog) {
+        val currentImageDisplay = remember(imageSaveTreeUri) {
+            formatSavedDirectoryDisplayName(imageSaveTreeUri)
+        }
         com.android.purebilibili.core.ui.AppAlertDialog(
             onDismissRequest = { showImageSavePathDialog = false },
             title = { AppText(stringResource(R.string.settings_image_location_title), color = AppContentColors.primaryText()) },
@@ -665,30 +682,34 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.warning()
                     )
-                    if (!imageSaveTreeUri.isNullOrBlank()) {
+                    if (!currentImageDisplay.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         AppText(
-                            stringResource(R.string.settings_image_location_custom_set),
+                            "${stringResource(R.string.settings_image_location_custom_set)} ($currentImageDisplay)",
                             style = MaterialTheme.typography.bodySmall,
                             color = AppContentColors.secondaryText()
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        com.android.purebilibili.core.ui.AppDialogAction(onClick = {
+                            scope.launch {
+                                SettingsManager.setImageSaveTreeUri(context, null)
+                            }
+                            showImageSavePathDialog = false
+                            AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_image_location_reset_toast))
+                        }) { AppText(stringResource(R.string.common_reset_default), color = AppContentColors.error()) }
                     }
                 }
             },
             confirmButton = {
                 com.android.purebilibili.core.ui.AppDialogAction(onClick = {
                     showImageSavePathDialog = false
-                    imageSaveFolderPicker.launch(null)
+                    openImageSaveFolder()
                 }) { AppText(stringResource(R.string.settings_image_location_choose)) }
             },
             dismissButton = {
-                com.android.purebilibili.core.ui.AppDialogAction(onClick = {
-                    scope.launch {
-                        SettingsManager.setImageSaveTreeUri(context, null)
-                    }
-                    showImageSavePathDialog = false
-                    Toast.makeText(context, context.getString(R.string.settings_image_location_reset_toast), Toast.LENGTH_SHORT).show()
-                }) { AppText(stringResource(R.string.common_reset_default)) }
+                com.android.purebilibili.core.ui.AppDialogAction(
+                    onClick = { showImageSavePathDialog = false }
+                ) { AppText(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -740,7 +761,7 @@ fun SettingsScreen(
             }
             context.startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(context, context.getString(R.string.settings_open_system_settings_failed), Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.settings_open_system_settings_failed))
         }
     }
     val settingsBackTarget = resolveSettingsBackTarget(
@@ -753,8 +774,6 @@ fun SettingsScreen(
         showReleaseDisclaimerDialog = showReleaseDisclaimerDialog,
         showUpdateResult = updateCheckResult != null,
         showChangelogResult = changelogCheckResult != null,
-        showBlockedList = showBlockedList,
-        showCommentFraudHistory = showCommentFraudHistory,
     )
     SettingsLocalBackHandler(enabled = settingsBackTarget != SettingsBackTarget.NONE) {
         when (settingsBackTarget) {
@@ -775,8 +794,6 @@ fun SettingsScreen(
             SettingsBackTarget.RELEASE_DISCLAIMER_DIALOG -> showReleaseDisclaimerDialog = false
             SettingsBackTarget.UPDATE_RESULT -> updateCheckResult = null
             SettingsBackTarget.CHANGELOG_RESULT -> changelogCheckResult = null
-            SettingsBackTarget.BLOCKED_LIST -> showBlockedList = false
-            SettingsBackTarget.COMMENT_FRAUD_HISTORY -> showCommentFraudHistory = false
         }
     }
 
@@ -785,11 +802,6 @@ fun SettingsScreen(
         LocalSettingsLiquidGlassEnabled provides com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
         LocalDonationDialogOrigin provides donationOrigin,
     ) {
-        if (showBlockedList) {
-            BlockedListScreen(onBack = { showBlockedList = false })
-        } else if (showCommentFraudHistory) {
-            CommentFraudHistoryScreen(onBack = { showCommentFraudHistory = false })
-        } else {
         // Layout Switching
         // 底栏从导航内容层采样，顶栏由设置脚手架提供自己的来源。
         Box(modifier = Modifier.fillMaxSize()) {
@@ -848,8 +860,8 @@ fun SettingsScreen(
                     },
                     onDonateClick = { showDonateDialog = true },
                     onOpenLinksClick = onOpenLinksAction,
-                    onBlockedListClick = onBlockedListClickAction,
-                    onCommentFraudHistoryClick = onCommentFraudHistoryClickAction,
+                    onBlockedListClick = onBlockedListClick,
+                    onCommentFraudHistoryClick = onCommentFraudHistoryClick,
                     onPrivacyModeChange = onPrivacyModeChange,
                     onSearchSuggestionsChange = onSearchSuggestionsChange,
                     onPrivacyContentAuthenticationChange = onPrivacyContentAuthenticationChange,
@@ -890,15 +902,17 @@ fun SettingsScreen(
                     cardAnimationEnabled = state.cardAnimationEnabled,
                     isBottomBarFloating = state.isBottomBarFloating,
                     bottomBarLabelMode = state.bottomBarLabelMode,
-                    feedApiType = feedApiType,
-                    onFeedApiTypeChange = { type ->
+                    feedSources = feedSources,
+                    onFeedSourcesChange = { sources ->
                         scope.launch {
-                            SettingsManager.setFeedApiType(context, type)
-                            android.widget.Toast.makeText(
+                            SettingsManager.setFeedSources(context, sources)
+                            AppStatusPillBus.showOrToast(
                                 context,
-                                context.getString(R.string.settings_feed_api_changed, localizedFeedApiTypeLabel(context, type)),
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                context.getString(
+                                    R.string.settings_feed_api_changed,
+                                    com.android.purebilibili.feature.settings.localizedFeedSourcesSummary(context, sources),
+                                ),
+                            )
                         }
                     },
                     incrementalTimelineRefreshEnabled = incrementalTimelineRefreshEnabled,
@@ -956,7 +970,6 @@ fun SettingsScreen(
                 )
             }
         }
-        }
     }
 
 
@@ -964,33 +977,21 @@ fun SettingsScreen(
 
 internal fun shouldMarkCacheClearAnimationComplete(clearSucceeded: Boolean): Boolean = clearSucceeded
 
-internal fun resolveCacheClearFailureMessage(
-    error: Throwable?,
-    fallbackMessage: String = "清理缓存失败，请稍后重试",
-): String {
-    return error?.message?.takeIf { it.isNotBlank() } ?: fallbackMessage
+internal fun formatSavedDirectoryDisplayName(rawUri: String?): String? {
+    val trimmed = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val decoded = android.net.Uri.decode(trimmed)
+    val treePart = decoded.substringAfter("/tree/", missingDelimiterValue = decoded)
+    return treePart.substringAfter(':', missingDelimiterValue = treePart)
+        .trim('/')
+        .takeIf { it.isNotBlank() }
+        ?: treePart
 }
 
-private fun localizedFeedApiTypeLabel(
-    context: android.content.Context,
-    type: SettingsManager.FeedApiType,
-): String = context.getString(
-    when (type) {
-        SettingsManager.FeedApiType.WEB -> R.string.settings_feed_api_web
-        SettingsManager.FeedApiType.MOBILE -> R.string.settings_feed_api_mobile
-        SettingsManager.FeedApiType.MERGED -> R.string.settings_feed_api_merged
-    }
-)
-
-@Composable
-internal fun SettingsCategoryHeader(title: String) {
-    AppText(
-        text = title,
-        color = AppContentColors.secondaryText(),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = AppSpacingTokens.Small)
-    )
+internal fun resolveCacheClearFailureMessage(
+    error: Throwable?,
+    fallbackMessage: String = localizedString(R.string.settings_cache_clear_failed, "清理缓存失败，请稍后重试"),
+): String {
+    return error?.message?.takeIf { it.isNotBlank() } ?: fallbackMessage
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1081,8 +1082,8 @@ private fun MobileSettingsNavLayout(
     cardAnimationEnabled: Boolean,
     isBottomBarFloating: Boolean,
     bottomBarLabelMode: Int,
-    feedApiType: SettingsManager.FeedApiType,
-    onFeedApiTypeChange: (SettingsManager.FeedApiType) -> Unit,
+    feedSources: List<SettingsManager.FeedSource>,
+    onFeedSourcesChange: (List<SettingsManager.FeedSource>) -> Unit,
     incrementalTimelineRefreshEnabled: Boolean,
     onIncrementalTimelineRefreshChange: (Boolean) -> Unit,
     dynamicImagePreviewTextVisible: Boolean,
@@ -1160,7 +1161,7 @@ private fun MobileSettingsNavLayout(
         onEasterEggChange = onEasterEggChange,
         onAutoCheckUpdateChange = onAutoCheckUpdateChange,
         onAppUpdateChannelChange = onAppUpdateChannelChange,
-        onFeedApiTypeChange = onFeedApiTypeChange,
+        onFeedSourcesChange = onFeedSourcesChange,
         onIncrementalTimelineRefreshChange = onIncrementalTimelineRefreshChange,
         onDynamicImagePreviewTextVisibleChange = onDynamicImagePreviewTextVisibleChange,
         onDynamicCommentPreviewVisibleChange = onDynamicCommentPreviewVisibleChange,
@@ -1199,7 +1200,7 @@ private fun MobileSettingsNavLayout(
         buildFingerprintSubtitle = buildFingerprintSubtitle,
         versionClickCount = versionClickCount,
         versionClickThreshold = versionClickThreshold,
-        feedApiType = feedApiType,
+        feedSources = feedSources,
         incrementalTimelineRefreshEnabled = incrementalTimelineRefreshEnabled,
         dynamicImagePreviewTextVisible = dynamicImagePreviewTextVisible,
         dynamicCommentPreviewVisible = dynamicCommentPreviewVisible,
@@ -1326,5 +1327,77 @@ private fun MobileSettingsNavLayout(
         }
     } else {
         SettingsPage()
+    }
+}
+
+@Composable
+private fun rememberDownloadFolderPicker(): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+
+        scope.launch {
+            val message = if (DownloadManager.configureExportDirectory(context, uri)) {
+                R.string.settings_download_folder_set
+            } else {
+                R.string.settings_download_folder_permission_failed
+            }
+            AppStatusPillBus.showOrToast(context, message)
+        }
+    }
+    return { launcher.launch(null) }
+}
+
+@Composable
+private fun rememberImageFolderPicker(): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+
+        scope.launch {
+            val message = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    context.contentResolver.takePersistableUriPermission(uri, flags)
+                    SettingsManager.setImageSaveTreeUri(context, uri.toString())
+                }
+                R.string.settings_image_folder_set
+            } catch (_: SecurityException) {
+                R.string.settings_download_folder_permission_failed
+            } catch (_: java.io.IOException) {
+                R.string.settings_download_folder_permission_failed
+            }
+            AppStatusPillBus.showOrToast(context, message)
+        }
+    }
+    return { launcher.launch(null) }
+}
+
+@Composable
+private fun rememberPrivacyLockChange(): (Boolean) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val privacyHost = androidx.activity.compose.LocalActivity.current as? androidx.fragment.app.FragmentActivity
+    return { enabled ->
+        if (privacyHost == null) {
+            AppStatusPillBus.showOrToast(context, R.string.w15_priv_err_retry)
+        } else {
+            privacyHost.authenticatePrivacyAccess(
+                PrivacyAuthenticationRequest(PrivacyAuthenticationReason.CHANGE_PRIVACY_LOCK)
+            ) { result ->
+                when (result) {
+                    PrivacyAuthenticationResult.Success -> scope.launch {
+                        SettingsManager.setPrivacyContentAuthenticationEnabled(context, enabled)
+                    }
+                    is PrivacyAuthenticationResult.Failure -> AppStatusPillBus.showOrToast(context, result.message)
+                }
+            }
+        }
     }
 }

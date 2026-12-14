@@ -12,15 +12,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.*
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.BangumiDetail
 import com.android.purebilibili.data.model.response.BangumiEpisode
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+
+internal val BangumiCompactPosterWidth = 68.dp
+internal val BangumiPortraitPosterWidth = 112.dp
+internal const val BANGUMI_PLAYER_POSTER_RATIO = 0.75f
 
 /** 竖屏番剧简介；材质由应用组件决定，课程与大屏继续使用各自布局。 */
 @Composable
@@ -31,16 +38,17 @@ internal fun BangumiPortraitIntroduction(
     onPreviewCover: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BangumiSeasonPoster(detail = detail, onPreviewCover = onPreviewCover, modifier = Modifier.width(112.dp))
+        BangumiSeasonPoster(detail = detail, onPreviewCover = onPreviewCover, modifier = Modifier.width(BangumiPortraitPosterWidth))
         Column(Modifier.weight(1f).clickable(onClick = onShowDetails), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             heading()
             detail.stat?.let { stat ->
                 AppText(
-                    "${FormatUtils.formatStat(stat.views)}播放 · ${FormatUtils.formatStat(stat.danmakus)}弹幕",
+                    stringResource(R.string.w12_pgm_views_dm_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.views), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.danmakus)),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                 )
@@ -58,7 +66,7 @@ internal fun BangumiPortraitIntroduction(
             )
             if (detail.evaluate.isNotBlank()) {
                 AppText(
-                    "简介：${detail.evaluate}",
+                    stringResource(R.string.w12_pgm_intro_prefix_fmt, detail.evaluate),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                     maxLines = 4,
@@ -77,20 +85,26 @@ internal fun BangumiSeasonPoster(
 ) {
     Box(
         modifier
-            .aspectRatio(0.75f)
+            .aspectRatio(BANGUMI_PLAYER_POSTER_RATIO)
             .clip(AppShapes.container(ContainerLevel.Card))
-            .clickable(enabled = detail.cover.isNotBlank(), onClickLabel = "预览封面", onClick = onPreviewCover),
+            .clickable(enabled = detail.cover.isNotBlank(), onClickLabel = stringResource(R.string.w12_preview_cover), onClick = onPreviewCover),
     ) {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = FormatUtils.fixImageUrl(detail.cover),
             contentDescription = detail.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
-        detail.rating?.let { rating ->
+        detail.rating?.takeIf { it.score > 0f }?.let { rating ->
+            val score = String.format("%.1f", rating.score)
+            val scoreDescription = stringResource(R.string.w12_pgm_score_badge_fmt, score)
             AppStatusBadge(
-                label = "评分 ${rating.score}", emphasized = true,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
+                label = score,
+                emphasized = true,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clearAndSetSemantics { contentDescription = scoreDescription },
             )
         }
     }
@@ -133,13 +147,17 @@ internal fun BangumiSupplementarySections(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            items(sections.size) { index ->
+            items(
+                count = sections.size,
+                key = { index -> sections[index].id.takeIf { it > 0L } ?: "section_$index" },
+                contentType = { "bangumi_section_tab" },
+            ) { index ->
                 AppTextButton(
                     onClick = { selectedSection = index },
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp),
                 ) {
                     AppText(
-                        sections[index].title.ifBlank { "附加内容" },
+                        sections[index].title.ifBlank { stringResource(R.string.w12_pgm_extra_content) },
                         color = if (index == selectedIndex) AppContentColors.accent() else AppContentColors.secondaryText(),
                         fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Normal,
                     )
@@ -159,7 +177,7 @@ internal fun BangumiSupplementarySections(
                         .clickable(enabled = !isPlaying) { onEpisodeClick(episode) },
                 ) {
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             model = FormatUtils.fixImageUrl(episode.cover), contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(AppShapes.container(ContainerLevel.Card)),

@@ -2,7 +2,6 @@ package com.android.purebilibili.feature.space
 
 import android.app.Application
 import android.net.Uri
-import android.widget.Toast
 import androidx.paging.LoadState
 import androidx.paging.PagingConfig
 import com.android.purebilibili.core.paging.ForwardPagingSession
@@ -20,9 +19,18 @@ import com.android.purebilibili.data.model.response.FavFolder
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.data.repository.FavoriteRepository
 import com.android.purebilibili.feature.list.BaseListViewModel
+import com.android.purebilibili.feature.list.resolveFavoriteErrorMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CancellationException
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.store.CollectionArchiveOrder
+import com.android.purebilibili.core.store.collectionSeasonSortReverse
+import com.android.purebilibili.core.store.collectionSeriesSortQuery
+import com.android.purebilibili.core.store.defaultCollectionArchiveOrder
+import com.android.purebilibili.core.store.usesIndependentCollectionGrid
 
 class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(application, "") {
 
@@ -106,6 +114,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
         val randomAllFavorite = requestType == SpaceCollectionDetailType.FAVORITE_RANDOM_ALL.raw
         val favoriteDetail = isFavoriteDetail
         val favoriteSort = _favoriteDetailSortOrder.value
+        val archiveOrder = _archiveOrder.value
         val oldestFirst = ordinaryFavorite && favoriteSort == FavoriteDetailSortOrder.OLDEST_FIRST
         val randomBrowse = ordinaryFavorite && favoriteSort == FavoriteDetailSortOrder.RANDOM
         _uiState.update { it.copy(isLoading = showLoading || it.items.isEmpty(), error = null, loadMoreError = null) }
@@ -118,7 +127,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                     favoriteRandomAllPagingSource(
                         loadFolders = {
                             val targetMid = TokenManager.midCache ?: 0L
-                            check(targetMid > 0L) { "请先登录" }
+                            check(targetMid > 0L) { localizedString(R.string.w14_please_login, "请先登录") }
                             val folders = FavoriteRepository.getFavFolders(targetMid).getOrThrow()
                             currentCoroutineContext().ensureActive()
                             folders.map { folder ->
@@ -148,23 +157,29 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 var resolvedOwnerMid = requestMid
                 collectionDetailPagingSource(ordinaryFavorite, oldestFirst, randomBrowse = randomBrowse) { number ->
                     when (requestType) {
-                        "season" -> {
-                            val response = spaceApi.getSeasonArchives(requestMid, requestId, number)
-                            check(response.code == 0) { "加载合集失败：${response.code}" }
-                            val data = checkNotNull(response.data) { "合集内容响应不完整，请重试" }
-                            CollectionDetailServerPage(
-                                data.archives.map { mapSeasonArchiveToVideoItem(it, requestMid, requestOwner) },
-                                resolveSpaceCollectionHasMore(requestType, data.archives.size)
-                            )
-                        }
-                        "series" -> {
-                            val response = spaceApi.getSeriesArchives(requestMid, requestId, number)
-                            check(response.code == 0) { "加载系列失败：${response.code}" }
-                            val data = checkNotNull(response.data) { "系列内容响应不完整，请重试" }
-                            CollectionDetailServerPage(
-                                data.archives.map { mapSeriesArchiveToVideoItem(it, requestMid, requestOwner) },
-                                resolveSpaceCollectionHasMore(requestType, data.archives.size)
-                            )
+                        "season" -> seasonArchivePage(requestMid, requestId, number, requestOwner, archiveOrder)
+                        "series" -> seriesArchivePage(requestMid, requestId, number, requestOwner, archiveOrder)
+                        SpaceCollectionDetailType.FAVORITE_SEASON.raw -> {
+                            if (archiveOrder == CollectionArchiveOrder.DESCENDING && requestMid > 0L) {
+                                seasonArchivePage(requestMid, requestId, number, requestOwner, archiveOrder)
+                            } else {
+                                val response = FavoriteRepository.getFavoriteSeasonList(seasonId = requestId, pn = number)
+                                val data = response.getOrThrow()
+                                currentCoroutineContext().ensureActive()
+                                data.info?.let { info ->
+                                    resolvedOwnerMid = info.upper?.mid?.takeIf { it > 0L }
+                                        ?: info.mid.takeIf { it > 0L } ?: resolvedOwnerMid
+                                }
+                                val items = data.medias.orEmpty().map {
+                                    it.toVideoItem(ownerFallbackMid = resolvedOwnerMid, ownerFallbackName = requestOwner)
+                                }
+                                CollectionDetailServerPage(
+                                    items = items,
+                                    hasMore = resolveSpaceCollectionHasMore(requestType, items.size, data.has_more),
+                                    info = data.info,
+                                    invalidCount = data.medias.orEmpty().count { it.attr != 0 },
+                                )
+                            }
                         }
                         else -> {
                             val response = if (ordinaryFavorite) {
@@ -177,7 +192,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                                     ?: info.mid.takeIf { it > 0L } ?: resolvedOwnerMid
                             }
                             if (ordinaryFavorite && !(randomBrowse && number > 1)) check(data.medias?.isNotEmpty() == true || data.info?.media_count == 0) {
-                                "收藏夹分页数据为空，请重试"
+                                localizedString(R.string.w14_spc_fav_page_empty, "收藏夹分页数据为空，请重试")
                             }
                             val items = data.medias.orEmpty().map {
                                 it.toVideoItem(ownerFallbackMid = resolvedOwnerMid, ownerFallbackName = requestOwner)
@@ -206,8 +221,14 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                         current.copy(
                             items = readyItems ?: current.items,
                             isLoading = states.refresh is LoadState.Loading && (showLoading || current.items.isEmpty()),
-                            error = refreshError?.let { error -> error.message ?: "加载失败" },
-                            loadMoreError = appendError?.let { error -> error.message ?: "加载更多失败，请稍后重试" },
+                            error = refreshError?.let { error ->
+                                if (favoriteDetail) resolveFavoriteErrorMessage(error)
+                                else error.message ?: localizedString(R.string.w14_load_failed, "加载失败")
+                            },
+                            loadMoreError = appendError?.let { error ->
+                                if (favoriteDetail) resolveFavoriteErrorMessage(error)
+                                else error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败，请稍后重试")
+                            },
                         )
                     }
                     _isLoadingMoreState.value = states.append is LoadState.Loading
@@ -241,6 +262,21 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
             (order == _favoriteDetailSortOrder.value && order != FavoriteDetailSortOrder.RANDOM) ||
             _uiState.value.isLoading || isLoadingMore || _isManagingState.value) return false
         _favoriteDetailSortOrder.value = order
+        loadData()
+        return true
+    }
+
+    private val _archiveOrder = MutableStateFlow(CollectionArchiveOrder.ASCENDING)
+    internal val archiveOrder = _archiveOrder.asStateFlow()
+
+    internal val canSortCollectionArchives: Boolean
+        get() = usesIndependentCollectionGrid(type) && id > 0L &&
+            (type != SpaceCollectionDetailType.FAVORITE_SEASON.raw || mid > 0L)
+
+    internal fun changeCollectionArchiveOrder(order: CollectionArchiveOrder): Boolean {
+        if (!canSortCollectionArchives || order == _archiveOrder.value ||
+            _uiState.value.isLoading || isLoadingMore || _isManagingState.value) return false
+        _archiveOrder.value = order
         loadData()
         return true
     }
@@ -294,6 +330,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
         title: String,
         ownerName: String = "",
         initialSortOrder: FavoriteDetailSortOrder = FavoriteDetailSortOrder.NEWEST_FIRST,
+        initialArchiveOrder: CollectionArchiveOrder? = null,
     ) {
         if (this.type != type || this.id != id || this.mid != mid) {
             _favoriteDetailSortOrder.value = if (type == SpaceCollectionDetailType.FAVORITE.raw) {
@@ -301,6 +338,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
             } else {
                 FavoriteDetailSortOrder.NEWEST_FIRST
             }
+            _archiveOrder.value = initialArchiveOrder ?: defaultCollectionArchiveOrder(type)
         }
         ++requestGeneration
         pagingJob?.cancel()
@@ -345,6 +383,52 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
     }
 
     override suspend fun fetchItems(): List<VideoItem> = _uiState.value.items
+
+    private suspend fun seasonArchivePage(
+        mid: Long,
+        seasonId: Long,
+        page: Int,
+        ownerName: String,
+        order: CollectionArchiveOrder,
+    ): CollectionDetailServerPage {
+        val response = spaceApi.getSeasonArchives(
+            mid,
+            seasonId,
+            page,
+            sortReverse = collectionSeasonSortReverse(order),
+        )
+        check(response.code == 0) {
+            localizedString(R.string.w14_spc_load_col_err_fmt, "加载合集失败：${response.code}", response.code)
+        }
+        val data = checkNotNull(response.data) { localizedString(R.string.w14_spc_col_incomplete, "合集内容响应不完整，请重试") }
+        return CollectionDetailServerPage(
+            data.archives.map { mapSeasonArchiveToVideoItem(it, mid, ownerName) },
+            resolveSpaceCollectionHasMore(SpaceCollectionDetailType.SEASON.raw, data.archives.size),
+        )
+    }
+
+    private suspend fun seriesArchivePage(
+        mid: Long,
+        seriesId: Long,
+        page: Int,
+        ownerName: String,
+        order: CollectionArchiveOrder,
+    ): CollectionDetailServerPage {
+        val response = spaceApi.getSeriesArchives(
+            mid,
+            seriesId,
+            page,
+            sort = collectionSeriesSortQuery(order),
+        )
+        check(response.code == 0) {
+            localizedString(R.string.w14_spc_load_series_err_fmt, "加载系列失败：${response.code}", response.code)
+        }
+        val data = checkNotNull(response.data) { localizedString(R.string.w14_spc_series_incomplete, "系列内容响应不完整，请重试") }
+        return CollectionDetailServerPage(
+            data.archives.map { mapSeriesArchiveToVideoItem(it, mid, ownerName) },
+            resolveSpaceCollectionHasMore(SpaceCollectionDetailType.SERIES.raw, data.archives.size),
+        )
+    }
 
     private fun updateFavoriteResourceInfo(info: FavoriteInfo) {
         _favoriteFolderInfo.value = info
@@ -391,9 +475,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 loadData()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                android.widget.Toast.makeText(
-                    getApplication(), e.message ?: "移除失败，请稍后重试", android.widget.Toast.LENGTH_SHORT
-                ).show()
+                AppStatusPillBus.showOrToast(getApplication(), e.message ?: localizedString(R.string.w14_remove_failed_retry, "移除失败，请稍后重试"))
             } finally {
                 _isManagingState.value = false
             }
@@ -420,9 +502,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 if (!copy) loadData()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                android.widget.Toast.makeText(
-                    getApplication(), e.message ?: "操作失败，请稍后重试", android.widget.Toast.LENGTH_SHORT
-                ).show()
+                AppStatusPillBus.showOrToast(getApplication(), e.message ?: localizedString(R.string.w14_op_failed_retry, "操作失败，请稍后重试"))
             } finally {
                 _isManagingState.value = false
             }
@@ -446,16 +526,16 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 currentCoroutineContext().ensureActive()
                 if (generation != requestGeneration || id != mediaId) return@launch
                 updateFavoriteResourceInfo(info)
-                check(canShareFavoriteFolder) { "私密收藏夹不能分享至动态" }
+                check(canShareFavoriteFolder) { localizedString(R.string.w14_spc_private_no_share, "私密收藏夹不能分享至动态") }
                 FavoriteRepository.shareFolderToDynamic(
                     mediaId = mediaId,
-                    content = "分享收藏夹：${info.title}",
+                    content = localizedString(R.string.w14_spc_share_folder_fmt, "分享收藏夹：${info.title}", info.title),
                 ).getOrThrow()
-                Toast.makeText(getApplication(), "已分享至动态", Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(getApplication(), localizedString(R.string.w14_shared_to_dynamic, "已分享至动态"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Toast.makeText(getApplication(), e.message ?: "分享失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(getApplication(), e.message ?: localizedString(R.string.w14_share_failed_retry, "分享失败，请稍后重试"))
             } finally {
                 _isManagingState.value = false
             }
@@ -474,12 +554,12 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 currentCoroutineContext().ensureActive()
                 if (generation != requestGeneration || id != mediaId) return@launch
                 updateFavoriteResourceInfo(info)
-                check(canEditFavoriteFolder) { "无法编辑此收藏夹" }
+                check(canEditFavoriteFolder) { localizedString(R.string.w14_spc_cannot_edit_folder, "无法编辑此收藏夹") }
                 onSuccess()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (generation == requestGeneration) {
-                    Toast.makeText(getApplication(), e.message ?: "获取收藏夹信息失败，请重试", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(getApplication(), e.message ?: localizedString(R.string.w14_spc_get_folder_err, "获取收藏夹信息失败，请重试"))
                 }
             } finally {
                 _isManagingState.value = false
@@ -513,7 +593,7 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                 }
                 currentCoroutineContext().ensureActive()
                 check(canEditFavoriteFolder && id == mediaId && requestGeneration == generation &&
-                    TokenManager.midCache == accountMid) { "无法编辑此收藏夹" }
+                    TokenManager.midCache == accountMid) { localizedString(R.string.w14_spc_cannot_edit_folder, "无法编辑此收藏夹") }
                 FavoriteRepository.editFolder(
                     mediaId = mediaId,
                     title = title.trim(),
@@ -541,11 +621,11 @@ class SeasonSeriesDetailViewModel(application: Application) : BaseListViewModel(
                     e.printStackTrace()
                 }
                 FavoriteFolderUpdateBus.notifyChanged(mediaId, accountMid, updated)
-                Toast.makeText(app, "已更新收藏夹", Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(app, localizedString(R.string.w14_spc_folder_updated, "已更新收藏夹"))
                 onSuccess()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Toast.makeText(getApplication(), e.message ?: "编辑收藏夹失败", Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(getApplication(), e.message ?: localizedString(R.string.w14_spc_edit_folder_failed, "编辑收藏夹失败"))
             } finally {
                 _isManagingState.value = false
             }

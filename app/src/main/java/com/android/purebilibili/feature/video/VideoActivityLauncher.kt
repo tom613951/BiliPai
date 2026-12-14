@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.withResumed
+import com.android.purebilibili.MainActivity
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,10 +14,12 @@ import kotlinx.coroutines.ensureActive
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
 import java.util.UUID
+import com.android.purebilibili.core.store.CardTransitionMethod
 import com.android.purebilibili.core.util.applyPlayerRequestedOrientation
 import com.android.purebilibili.navigation.NavigationCardActivity
 import com.android.purebilibili.navigation3.isPlaybackWindowKey
 import com.android.purebilibili.navigation3.legacyRouteToBiliPaiNavKey
+import com.itgsa.animation.sharedview.ViewAnimationManager
 
 /** 独立窗口入口；官方转场的启动配置与播放参数分别传递。 */
 internal object VideoActivityLauncher {
@@ -25,10 +28,30 @@ internal object VideoActivityLauncher {
     private val parentWindows = mutableMapOf<String, WeakReference<ComponentActivity>>()
     private val keepLandscapeBack = WeakHashMap<Activity, Boolean>()
 
+    private fun parentWindowOf(activity: Activity): ComponentActivity? =
+        activity.intent?.getStringExtra(EXTRA_PARENT_SESSION)?.let { parentWindows[it]?.get() }
+
+    internal fun returnToExistingHome(activity: VideoActivity): Boolean {
+        val playbackParents = mutableListOf<VideoActivity>()
+        var parent = parentWindowOf(activity)
+        while (parent is VideoActivity) {
+            if (parent.taskId != activity.taskId || parent.isFinishing || parent.isDestroyed) return false
+            playbackParents += parent
+            parent = parentWindowOf(parent)
+        }
+        val main = parent as? MainActivity ?: return false
+        if (main.taskId != activity.taskId || main.isFinishing || main.isDestroyed) return false
+
+        main.requestHomeFromPlayback()
+        // 先关闭被覆盖的中间窗口，再关闭当前播放窗口，避免恢复其中的播放器。
+        playbackParents.asReversed().forEach(VideoActivity::finishCoveredWindowForHome)
+        return true
+    }
+
     internal fun keepLandscapeForBack(activity: Activity) {
         keepLandscapeBack[activity] = true
         activity.applyPlayerRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        val parent = activity.intent?.getStringExtra(EXTRA_PARENT_SESSION)?.let { parentWindows[it]?.get() }
+        val parent = parentWindowOf(activity)
         if (parent != null && !parent.isFinishing && !parent.isDestroyed) {
             parent.applyPlayerRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
         }
@@ -86,7 +109,8 @@ internal object VideoActivityLauncher {
         activity: ComponentActivity,
         request: VideoOpenRequest,
         transitionOptions: android.os.Bundle? = null,
-        officialTransitionToken: String? = null,
+        systemTransitionToken: String? = null,
+        systemTransitionMethod: CardTransitionMethod? = null,
         canLaunch: () -> Boolean = { true },
     ): Boolean {
         val job = requireNotNull(currentCoroutineContext()[Job])
@@ -96,12 +120,12 @@ internal object VideoActivityLauncher {
             activity.lifecycle.withResumed { }
             currentCoroutineContext().ensureActive()
             if (!canLaunch()) return false
-            val navigationCardWindow = officialTransitionToken != null && request.initialRoute.isNotBlank() &&
+            val navigationCardWindow = systemTransitionToken != null && request.initialRoute.isNotBlank() &&
                 !legacyRouteToBiliPaiNavKey(request.initialRoute).isPlaybackWindowKey()
             val windowClass = if (navigationCardWindow) NavigationCardActivity::class.java else VideoActivity::class.java
             val intent = Intent(activity, windowClass).putExtras(request.toBundle())
             if (navigationCardWindow) intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-            officialTransitionToken?.let { intent.putExtra(SystemVideoCardTransition.EXTRA_SESSION, it) }
+            systemTransitionToken?.let { intent.putExtra(SystemVideoCardTransition.EXTRA_SESSION, it) }
             val manager = if (navigationCardWindow) null else MiniPlayerManager.getInstance(activity)
             val playbackParent = (activity as? VideoActivity)?.takeIf { it.managesPlayback }
             if (manager != null) {
@@ -117,7 +141,13 @@ internal object VideoActivityLauncher {
             intent.putExtra(EXTRA_PARENT_SESSION, parentSession)
             parentWindows[parentSession] = WeakReference(activity)
             try {
-                activity.startActivity(intent, transitionOptions)
+                // 只为官方系统转场处理自动转场与主动转场同时触发的冲突。
+                val launchIntent = if (systemTransitionMethod == CardTransitionMethod.OFFICIAL) {
+                    ViewAnimationManager.prepareViewAnimationIntent(intent)
+                } else {
+                    intent
+                }
+                activity.startActivity(launchIntent, transitionOptions)
             } catch (error: SecurityException) {
                 parentWindows.remove(parentSession)
                 if (manager != null) {

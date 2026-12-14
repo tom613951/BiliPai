@@ -1,6 +1,8 @@
 // 文件路径: feature/dynamic/DynamicScreen.kt
 package com.android.purebilibili.feature.dynamic
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.feature.dynamic.components.DynamicUserMenuAnchor
 
 import com.android.purebilibili.navigation.isTabSelectionInProgress
@@ -53,7 +55,6 @@ import com.android.purebilibili.feature.dynamic.components.DynamicSelfAvatar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.material3.MaterialTheme
-import com.android.purebilibili.core.ui.components.AppSurface
 import androidx.compose.material3.Button
 import com.android.purebilibili.core.ui.components.AppListItem
 import com.android.purebilibili.core.ui.components.AppRadioButton
@@ -88,8 +89,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
@@ -114,6 +113,7 @@ import com.android.purebilibili.core.ui.rememberBackToTopButtonEnabled
 import com.android.purebilibili.core.ui.rememberAppDynamicIcon
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.feature.dynamic.resolveDynamicHorizontalUserListHorizontalPadding
 import com.android.purebilibili.feature.dynamic.resolveDynamicHorizontalUserListSpacing
@@ -139,7 +139,7 @@ import com.android.purebilibili.feature.dynamic.components.isDrawer
 import com.android.purebilibili.feature.dynamic.components.resolveDynamicReportReasons
 import com.android.purebilibili.feature.dynamic.components.RepostDialog
 import com.android.purebilibili.feature.home.LocalHomeFeedScrollInProgress
-import com.android.purebilibili.feature.home.resolveOldContentDividerContainerColor
+import com.android.purebilibili.feature.home.components.FeedRefreshDivider
 import com.android.purebilibili.feature.home.LocalHomeScrollOffset
 import com.android.purebilibili.feature.home.components.BottomBarMatchedDockEdge
 import com.android.purebilibili.feature.home.components.BottomBarMatchedDockVisibility
@@ -167,6 +167,10 @@ val LocalDynamicScrollChannel = compositionLocalOf<Channel<DynamicScrollRequest>
 fun DynamicScreen(
     viewModel: DynamicViewModel = viewModel(),
     isCurrentPage: Boolean = true,
+    /** 底栏页内搜索关键词通道；仅底部 pager 宿主传入，独立页面保持 null。 */
+    listScopedSearchChannel: Channel<String>? = null,
+    /** 底栏关注 UP 联想点击通道：直接页内筛选该 UP。 */
+    dynamicUserSelectionChannel: Channel<Long>? = null,
     onVideoClick: (String) -> Unit,
     onBangumiClick: (Long, Long) -> Unit = { _, _ -> },
     onArticleClick: ((Long, String) -> Unit)? = null,
@@ -223,21 +227,26 @@ fun DynamicScreen(
     var pendingMessageShare by remember { mutableStateOf<com.android.purebilibili.data.model.response.DynamicItem?>(null) }
     val dynamicMenuScope = rememberCoroutineScope()
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val showFeedback: (String) -> Unit = { feedbackMessage ->
         if (feedbackMessage.isNotBlank()) {
-            dynamicMenuScope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar(
-                    message = feedbackMessage,
-                    duration = androidx.compose.material3.SnackbarDuration.Short,
-                )
+            if (bulletinController != null) {
+                bulletinController.show(message = feedbackMessage)
+            } else {
+                dynamicMenuScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = feedbackMessage,
+                        duration = androidx.compose.material3.SnackbarDuration.Short,
+                    )
+                }
             }
         }
     }
     val saveDynamicFallback: (com.android.purebilibili.data.model.response.DynamicItem) -> Unit = { item ->
         dynamicMenuScope.launch {
             val saved = saveDynamicImageToGallery(context, item)
-            showFeedback(if (saved) "已保存动态图片" else "保存动态失败")
+            showFeedback(context.getString(if (saved) R.string.sm_dyn_image_saved else R.string.sm_dyn_image_save_failed))
         }
     }
     val checkDynamicFallback: (String, String?) -> Unit = { id, text ->
@@ -256,6 +265,67 @@ fun DynamicScreen(
     val selfUser by viewModel.selfUser.collectAsStateWithLifecycle()
     val selfUid = accountIdentity.mid ?: 0L
     var showAuthorSearch by rememberSaveable(selfUid) { mutableStateOf(false) }
+    // 底栏页内搜索的预填词：非空时打开作者搜索并直接用它过滤关注 UP。
+    var pendingAuthorQuery by rememberSaveable(selfUid) { mutableStateOf("") }
+    // 玻璃宿主仍被底栏联想占用时先登记打开意图，等宿主空闲后真正展开面板。
+    // 直接在 busy 时置 showAuthorSearch=true 会被 AppGlassPopupHost.showMenu 以
+    // owner 不同为由拒绝，紧接着 onDismissRequest 又把状态关掉，用户看不到任何结果。
+    var pendingAuthorSearchOpen by remember(selfUid) { mutableStateOf(false) }
+    var authorSearchOpenAttempt by remember(selfUid) { mutableStateOf(0) }
+    var authorSearchAwaitingContent by remember(selfUid) { mutableStateOf(false) }
+    // AppGlassPopupHost 在 request != null 时提供 true；与 showMenu 的拒绝条件一致。
+    val glassMenuBusy = com.android.purebilibili.core.ui.components.LocalAppGlassMenuActive.current
+    val latestGlassMenuBusy = rememberUpdatedState(glassMenuBusy)
+    // 顶部/侧栏入口与底栏回车共用同一套打开逻辑：忙时挂起，空闲时统一走 idle effect。
+    val requestAuthorSearch: (String) -> Unit = { prefill ->
+        pendingAuthorQuery = prefill
+        viewModel.prepareAuthorSearch()
+        if (showAuthorSearch) {
+            // 面板已经可见时只更新预填词；关闭后不要再自动打开一次。
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=alreadyOpen, prefLen=${prefill.length}"
+            }
+        } else {
+            pendingAuthorSearchOpen = true
+            authorSearchAwaitingContent = false
+            if (latestGlassMenuBusy.value) {
+                Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                    "stage=defer, prefLen=${prefill.length}, hostBusy=true, " +
+                        "followedSize=${viewModel.followedUsers.value.size}"
+                }
+            } else {
+                Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                    "stage=pendingOpen, prefLen=${prefill.length}, hostBusy=false"
+                }
+            }
+        }
+    }
+    val latestRequestAuthorSearch = rememberUpdatedState(requestAuthorSearch)
+    // 宿主拒绝或用户关闭都走这里：只有刚请求打开但正文还没组合时才重新挂起，
+    // 避免把用户主动关闭当成宿主拒绝。
+    val dismissAuthorSearch: () -> Unit = {
+        if (authorSearchAwaitingContent && !pendingAuthorSearchOpen) {
+            showAuthorSearch = false
+            authorSearchAwaitingContent = false
+            pendingAuthorSearchOpen = true
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=rejectAfterIdle, reason=hostReject, attempt=$authorSearchOpenAttempt, " +
+                    "prefLen=${pendingAuthorQuery.length}"
+            }
+        } else {
+            showAuthorSearch = false
+            authorSearchAwaitingContent = false
+        }
+    }
+    val onAuthorSearchComposed: () -> Unit = {
+        if (authorSearchAwaitingContent) {
+            authorSearchAwaitingContent = false
+            authorSearchOpenAttempt = 0
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=contentObserved, prefLen=${pendingAuthorQuery.length}"
+            }
+        }
+    }
     var showFilterSheet by remember(selfUid) { mutableStateOf(false) }
     val persistedFeedTypeFilters by remember(context) {
         com.android.purebilibili.core.store.home.DynamicSettingsStore.observeFeedTypeFilters(context)
@@ -350,16 +420,18 @@ fun DynamicScreen(
         handledScrollAccountGeneration = accountIdentity.generation
     }
     val selfFace = selfUser?.takeIf { it.uid == selfUid }?.face.orEmpty()
-    val displayUsers = remember(followedUsers, selfUid, selfFace) {
+    val showHiddenUsers by viewModel.showHiddenUsers.collectAsStateWithLifecycle()
+    val hiddenUserIds by viewModel.hiddenUserIds.collectAsStateWithLifecycle()
+    val displayUsers = remember(followedUsers, selfUid, selfFace, hiddenUserIds, showHiddenUsers) {
         resolveDynamicUpPanelUsers(
             users = followedUsers,
             selfUid = selfUid,
-            selfFace = selfFace
+            selfFace = selfFace,
+            hiddenUserIds = hiddenUserIds,
+            showHidden = showHiddenUsers,
         )
     }
     val isSidebarExpanded by viewModel.isSidebarExpanded.collectAsStateWithLifecycle()
-    val showHiddenUsers by viewModel.showHiddenUsers.collectAsStateWithLifecycle()
-    val hiddenUserIds by viewModel.hiddenUserIds.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val selectedUserName = remember(displayUsers, selectedUserId) {
         displayUsers.firstOrNull { it.uid == selectedUserId }?.name.orEmpty()
@@ -414,6 +486,8 @@ fun DynamicScreen(
         )
     }
     //  [新增] 动态 Feed 布局模式（瀑布流 / 列表）
+    val refreshLocatorButtonVisible by remember(context) { SettingsManager.getRefreshLocatorButtonVisible(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
     val dynamicFeedLayoutMode by remember(context) { SettingsManager.getDynamicFeedLayoutMode(context) }
         .collectAsStateWithLifecycle(initialValue = SettingsManager.DynamicFeedLayoutMode.WATERFALL)
 
@@ -447,7 +521,8 @@ fun DynamicScreen(
             visibleTabs = visibleTabs
         )
     }
-    val tabTitles = remember(visibleTabs) { visibleTabs.map { it.title } }
+    val dynTabCtx = androidx.compose.ui.platform.LocalContext.current
+    val tabTitles = remember(visibleTabs, dynTabCtx) { visibleTabs.map { it.localizedTitle(dynTabCtx) } }
     val pagerState = rememberPagerState(
         pageCount = { visibleTabs.size },
         initialPage = selectedVisibleTabIndex
@@ -501,6 +576,11 @@ fun DynamicScreen(
     val upListVisible by remember(context) {
         com.android.purebilibili.core.store.home.DynamicSettingsStore.observeUpListVisible(context)
     }.collectAsStateWithLifecycle(initialValue = true)
+    val upListSortMode by remember(context) {
+        com.android.purebilibili.core.store.home.DynamicSettingsStore.observeUpListSortMode(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST
+    )
     val shouldShowHorizontalUserList = upListVisible && displayMode.isHorizontalUserList()
 
     val appThemeConfig = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
@@ -540,15 +620,27 @@ fun DynamicScreen(
 
     LaunchedEffect(viewModel, isCurrentPage) {
         viewModel.setPageActive(isCurrentPage)
+        if (!isCurrentPage) {
+            pendingAuthorSearchOpen = false
+            authorSearchAwaitingContent = false
+            authorSearchOpenAttempt = 0
+            pendingAuthorQuery = ""
+            showAuthorSearch = false
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=deferCancelled, reason=leave"
+            }
+        }
     }
     DisposableEffect(viewModel) {
         onDispose { viewModel.setPageActive(false) }
     }
 
     val density = LocalDensity.current
-    val statusBarHeight = WindowInsets.statusBars.getTop(density).let { with(density) { it.toDp() } }
+    val statusBarHeight = WindowInsets.statusBars
+        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+        .getTop(density).let { with(density) { it.toDp() } }
     val appNavigationSettings by remember(context) { SettingsManager.getAppNavigationSettings(context) }
-        .collectAsStateWithLifecycle(initialValue = AppNavigationSettings())
+        .collectAsStateWithLifecycle(initialValue = SettingsManager.getInitialAppNavigationSettings())
     val shouldAutoCollapseBottomBar = shouldAutoCollapseDynamicBottomBar(
         visibilityMode = appNavigationSettings.bottomBarVisibilityMode
     )
@@ -622,6 +714,68 @@ fun DynamicScreen(
         }
     }
 
+    // 底栏页内搜索：关键词预填作者搜索框；关注 UP 联想点击直接走同一套页内筛选。
+    LaunchedEffect(listScopedSearchChannel) {
+        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+            "stage=collectStart, channelNull=${listScopedSearchChannel == null}"
+        }
+        listScopedSearchChannel?.receiveAsFlow()?.collect { query ->
+            latestRequestAuthorSearch.value(resolveDynamicAuthorSearchPrefill(query))
+            // 只记录长度与计数，禁止把用户关键词写进日志。
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=collect, qLen=${query.trim().length}, followedSize=${viewModel.followedUsers.value.size}"
+            }
+        }
+    }
+    // 宿主关闭底栏联想后才真正打开面板；否则玻璃 show 会被拒绝并触发 dismiss 回调。
+    LaunchedEffect(glassMenuBusy, pendingAuthorSearchOpen, pendingAuthorQuery) {
+        if (!pendingAuthorSearchOpen || glassMenuBusy) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (!pendingAuthorSearchOpen || latestGlassMenuBusy.value) return@LaunchedEffect
+        if (authorSearchOpenAttempt >= 3) {
+            pendingAuthorSearchOpen = false
+            authorSearchAwaitingContent = false
+            authorSearchOpenAttempt = 0
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=rejectAfterIdle, reason=retryLimit, prefLen=${pendingAuthorQuery.length}"
+            }
+            return@LaunchedEffect
+        }
+        authorSearchOpenAttempt += 1
+        pendingAuthorSearchOpen = false
+        authorSearchAwaitingContent = true
+        showAuthorSearch = true
+        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+            "stage=openAfterIdle, attempt=$authorSearchOpenAttempt, " +
+                "prefLen=${pendingAuthorQuery.length}, hostBusy=false"
+        }
+    }
+    // 挂起意图不能无限存在：用户可能已经按返回，或宿主一直没有空闲。
+    LaunchedEffect(pendingAuthorSearchOpen, pendingAuthorQuery) {
+        if (!pendingAuthorSearchOpen) return@LaunchedEffect
+        kotlinx.coroutines.delay(1000)
+        if (pendingAuthorSearchOpen) {
+            pendingAuthorSearchOpen = false
+            authorSearchAwaitingContent = false
+            authorSearchOpenAttempt = 0
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=deferCancelled, reason=timeout, prefLen=${pendingAuthorQuery.length}"
+            }
+        }
+    }
+    // channel 是稳定 key，LaunchedEffect 内部不会自动更新捕获的 lambda；
+    // 必须走 rememberUpdatedState，否则选完 uid1 后 selectedUserId 变化仍回调旧闭包，
+    // 再次点击同一 UP 无法取消筛选。
+    val latestHandleUserSelection = rememberUpdatedState(handleUserSelection)
+    LaunchedEffect(dynamicUserSelectionChannel) {
+        dynamicUserSelectionChannel?.receiveAsFlow()?.collect { uid ->
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=suggestionSelect, uidValid=${uid > 0L}, channelNull=${dynamicUserSelectionChannel == null}"
+            }
+            latestHandleUserSelection.value(uid)
+        }
+    }
+
     val activePresentation = remember(
         state,
         displayedLogicalTab,
@@ -630,13 +784,12 @@ fun DynamicScreen(
         resolveDynamicPagePresentation(state, displayedLogicalTab, selectedUserId)
     }
     val filteredItems = activePresentation.items
-    val oldContentDividerLabel = remember(displayedLogicalTab, visibleTabs) {
-        if (displayedLogicalTab == 0) {
-            "以下是之前的动态"
-        } else {
-            val tabTitle = visibleTabs.firstOrNull { it.logicalIndex == displayedLogicalTab }?.title ?: "内容"
-            "以下是之前的${tabTitle}"
-        }
+    val prevAllLabel = stringResource(R.string.sm_dyn_prev_all)
+    val tabFallbackLabel = stringResource(R.string.sm_dyn_tab_fallback)
+    val selectedTabTitle = visibleTabs.firstOrNull { it.logicalIndex == displayedLogicalTab }?.localizedTitle() ?: tabFallbackLabel
+    val prevTabLabel = stringResource(R.string.sm_dyn_prev_tab, selectedTabTitle)
+    val oldContentDividerLabel = remember(displayedLogicalTab, prevAllLabel, prevTabLabel) {
+        if (displayedLogicalTab == 0) prevAllLabel else prevTabLabel
     }
     val oldContentDividerIndex = remember(
         filteredItems,
@@ -693,14 +846,14 @@ fun DynamicScreen(
     ) {
         derivedStateOf {
             val state = activeListState ?: return@derivedStateOf false
-            val layoutInfo = state.layoutInfo
-            val totalItems = layoutInfo.totalItemsCount
-            // Staggered-grid visible items are lane-oriented; their list order is not a
-            // pagination contract. Use the furthest adapter index across every visible lane.
-            val furthestVisibleItemIndex = layoutInfo.visibleItemsInfo.maxOfOrNull { it.index }
+            if (!allowAutomaticLoadMore || activeLoading || !currentHasMore || activeError != null) {
+                return@derivedStateOf false
+            }
+            val layoutInfo = if (isSelectedUserFeedEmpty) null else state.layoutInfo
+            // Find the furthest adapter index across all visible lanes.
             shouldLoadMoreDynamicFeed(
-                furthestVisibleItemIndex = furthestVisibleItemIndex,
-                totalItemsCount = totalItems,
+                furthestVisibleItemIndex = layoutInfo?.visibleItemsInfo?.maxOfOrNull { it.index },
+                totalItemsCount = layoutInfo?.totalItemsCount ?: 0,
                 allowAutomaticLoadMore = allowAutomaticLoadMore,
                 isLoading = activeLoading,
                 hasMore = currentHasMore,
@@ -741,7 +894,7 @@ fun DynamicScreen(
         val state = activeListState ?: return
         val isAtTop = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 50
         val plan = resolveDynamicScrollActionPlan(request = request, isAtTop = isAtTop)
-        if (plan.shouldScrollToTop) {
+        if (plan.shouldScrollToTop || (request == DynamicScrollRequest.SCROLL_TO_TOP && state.canScrollBackward)) {
             state.animateScrollToTop(fast = true)
         }
         if (plan.shouldRefresh) {
@@ -1037,9 +1190,9 @@ fun DynamicScreen(
                                     }
                                 }
                                 val pageDividerLabel = if (tab.logicalIndex == 0) {
-                                    "以下是之前的动态"
+                                    stringResource(R.string.sm_dyn_prev_all)
                                 } else {
-                                    "以下是之前的${tab.title}"
+                                    stringResource(R.string.sm_dyn_prev_tab, tab.localizedTitle())
                                 }
                                 val pageListTopExtra = resolveDynamicListTopPaddingExtraDp(
                                     isHorizontalMode = false,
@@ -1141,8 +1294,10 @@ fun DynamicScreen(
                                     onFilterClick = openFilterSheet,
                                     isFilterActive = feedFilterState.isActive,
                                     onAuthorSearchClick = {
-                                        showAuthorSearch = true
-                                        viewModel.prepareAuthorSearch()
+                                        // 侧栏入口是普通作者搜索，不能带上次底栏预填的关键词；
+                                        // 不在 dialog dismiss 时清，避免冲掉用户正在输入的词。
+                                        // 宿主空闲时行为与原来一致；若恰好 busy 则同样挂起，避免被拒。
+                                        requestAuthorSearch("")
                                     },
                                     onPublishClick = {
                                         editingReplyOid = null
@@ -1273,9 +1428,9 @@ fun DynamicScreen(
                                 }
                             }
                             val pageDividerLabel = if (tab.logicalIndex == 0) {
-                                "以下是之前的动态"
+                                stringResource(R.string.sm_dyn_prev_all)
                             } else {
-                                "以下是之前的${tab.title}"
+                                stringResource(R.string.sm_dyn_prev_tab, tab.localizedTitle())
                             }
                             val pageListTopExtra = resolveDynamicListTopPaddingExtraDp(
                                 isHorizontalMode = true,
@@ -1386,8 +1541,10 @@ fun DynamicScreen(
                                     onFilterClick = openFilterSheet,
                                     isFilterActive = feedFilterState.isActive,
                                     onAuthorSearchClick = {
-                                        showAuthorSearch = true
-                                        viewModel.prepareAuthorSearch()
+                                        // 侧栏入口是普通作者搜索，不能带上次底栏预填的关键词；
+                                        // 不在 dialog dismiss 时清，避免冲掉用户正在输入的词。
+                                        // 宿主空闲时行为与原来一致；若恰好 busy 则同样挂起，避免被拒。
+                                        requestAuthorSearch("")
                                     },
                                     onPublishClick = {
                                         editingReplyOid = null
@@ -1456,6 +1613,10 @@ fun DynamicScreen(
 
             AppLiquidGlassBackToTopButton(
                 visible = rememberBackToTopButtonEnabled() && shouldShowBackToTop,
+                statusBarCanScroll = {
+                    isCurrentPage && !showFilterSheet && showRepostDialog == null &&
+                        !showPublishDialog && activeListState?.canScrollBackward == true
+                },
                 onClick = {
                     scope.launch {
                         scrollDynamicFeedToTop(DynamicScrollRequest.SCROLL_TO_TOP)
@@ -1478,7 +1639,7 @@ fun DynamicScreen(
             var oldContentLocatorDismissed by rememberSaveable(locatorRefreshKey) {
                 mutableStateOf(false)
             }
-            if (oldContentDividerIndex >= 0 && !oldContentLocatorDismissed) {
+            if (refreshLocatorButtonVisible && oldContentDividerIndex >= 0 && !oldContentLocatorDismissed) {
                 com.android.purebilibili.feature.home.components.LastPositionPill(
                     refreshKey = locatorRefreshKey,
                     visible = isCurrentPage,
@@ -1506,9 +1667,9 @@ fun DynamicScreen(
 
     val authorSearchGlassHandled = com.android.purebilibili.core.ui.components.AppGlassMenu(
         expanded = showAuthorSearch,
-        onDismissRequest = { showAuthorSearch = false },
+        onDismissRequest = dismissAuthorSearch,
         source = authorSearchSource,
-        title = "搜索 UP 主",
+        title = stringResource(R.string.sm_dyn_search_up),
         placement = if (authorSearchSource.isAvailable)
             com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
         else com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.CENTER,
@@ -1522,14 +1683,26 @@ fun DynamicScreen(
             com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchContent(
                 users = followedUsers,
                 isLoading = authorSearchLoading,
+                initialQuery = pendingAuthorQuery,
+                onComposed = onAuthorSearchComposed,
                 onAuthorSelected = { uid ->
+                    // 页内筛选，绝不 push Space；下一份日志可据此确认点击语义。
+                    Logger.w(DYNAMIC_SEARCH_DIAG_TAG) { "stage=resultSelect, surface=glass, uidValid=${uid > 0L}" }
                     if (dismissAfterAnimation != null) dismissAfterAnimation { handleUserSelection(uid) }
                     else { showAuthorSearch = false; handleUserSelection(uid) }
                 },
             )
             AppTextButton(onClick = {
                 if (dismissAfterAnimation != null) dismissAfterAnimation {} else showAuthorSearch = false
-            }) { AppText("关闭") }
+            }) { AppText(stringResource(R.string.common_close)) }
+        }
+    }
+    LaunchedEffect(showAuthorSearch, pendingAuthorQuery, authorSearchGlassHandled) {
+        if (showAuthorSearch) {
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=panel, prefLen=${pendingAuthorQuery.length}, " +
+                    "followedSize=${viewModel.followedUsers.value.size}, glassHandled=$authorSearchGlassHandled"
+            }
         }
     }
     if (showFilterSheet) {
@@ -1537,6 +1710,12 @@ fun DynamicScreen(
             filterState = feedFilterState,
             followGroups = followGroups,
             isLoadingGroupMembers = isLoadingSelectedGroupMembers,
+            upListSortMode = upListSortMode,
+            onUpListSortModeChange = { mode ->
+                scope.launch {
+                    com.android.purebilibili.core.store.home.DynamicSettingsStore.setUpListSortMode(context, mode)
+                }
+            },
             onFilterChange = updateFeedTypeFilter,
             onSelectFollowGroup = selectFollowGroup,
             onDismiss = { showFilterSheet = false },
@@ -1546,11 +1725,14 @@ fun DynamicScreen(
         com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchDialog(
             users = followedUsers,
             isLoading = authorSearchLoading,
+            initialQuery = pendingAuthorQuery,
+            onComposed = onAuthorSearchComposed,
             onAuthorSelected = { uid ->
+                Logger.w(DYNAMIC_SEARCH_DIAG_TAG) { "stage=resultSelect, surface=dialog, uidValid=${uid > 0L}" }
                 showAuthorSearch = false
                 handleUserSelection(uid)
             },
-            onDismiss = { showAuthorSearch = false },
+            onDismiss = dismissAuthorSearch,
         )
     }
 
@@ -1599,7 +1781,7 @@ fun DynamicScreen(
                         if (success) {
                             dynamicMenuScope.launch {
                                 val clearResult = com.android.purebilibili.feature.dynamic.components.DynamicDraftStore.clear(context, selfUid)
-                                if (clearResult.isFailure) showFeedback("发布成功，但草稿清除失败")
+                                if (clearResult.isFailure) showFeedback(context.getString(R.string.sm_dyn_publish_clear_failed))
                                 submitting = false
                                 showPublishDialog = false
                                 editingDraft = com.android.purebilibili.data.model.response.DynamicPublishDraft(text = "")
@@ -1631,12 +1813,12 @@ fun DynamicScreen(
         var otherDesc by remember { mutableStateOf("") }
         AppAlertDialog(
             onDismissRequest = { pendingReport = null },
-            title = { AppText("举报动态") },
+            title = { AppText(stringResource(R.string.sm_dyn_report_title)) },
             text = {
                 Column {
                     resolveDynamicReportReasons().forEach { reason ->
                         AppListItem(
-                            headlineContent = { AppText(reason.label) },
+                            headlineContent = { AppText(localizedDynamicReportReasonLabel(reason.type, reason.label)) },
                             trailingContent = {
                                 AppRadioButton(
                                     selected = reason.type == selectedReason.type,
@@ -1650,7 +1832,7 @@ fun DynamicScreen(
                         AppTextField(
                             value = otherDesc,
                             onValueChange = { otherDesc = it },
-                            placeholder = "补充详细说明",
+                            placeholder = stringResource(R.string.sm_dyn_report_other_hint),
                             singleLine = false,
                             minLines = 2
                         )
@@ -1670,12 +1852,12 @@ fun DynamicScreen(
                         }
                     }
                 ) {
-                    AppText("提交")
+                    AppText(stringResource(R.string.common_submit))
                 }
             },
             dismissButton = {
                 AppDialogAction(onClick = { pendingReport = null }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -1858,6 +2040,7 @@ internal fun DynamicList(
         verticalItemSpacing = resolveDynamicTimelineVerticalSpacing(),
         modifier = Modifier.fillMaxSize()
     ) {
+        val dynamicGridKeys = filteredItems.map { "dynamic_${dynamicFeedItemKey(it)}" }
         if (isSelectedUserTabActive) {
             item(
                 key = "dynamic_selected_user_header",
@@ -1878,10 +2061,11 @@ internal fun DynamicList(
                 key = { index -> "dynamic_skeleton_$index" },
                 contentType = { "dynamic_skeleton" }
             ) { index ->
+                val dynLoadingUserDesc = stringResource(R.string.sm_dyn_loading_user_desc)
                 com.android.purebilibili.feature.dynamic.components.DynamicFeedSkeletonCard(
                     modifier = when {
                         !isSelectedUserTabActive -> Modifier.animateItem()
-                        index == 0 -> Modifier.semantics { contentDescription = "正在加载该 UP 的动态" }
+                        index == 0 -> Modifier.semantics { contentDescription = dynLoadingUserDesc }
                         else -> Modifier
                     },
                     blockColor = skeletonBlockColor,
@@ -1897,11 +2081,11 @@ internal fun DynamicList(
                 span = StaggeredGridItemSpan.FullLine
             ) {
                 DynamicEmptyState(
-                    title = if (isSelectedUserTabActive) "该 UP 暂无动态" else "暂无动态",
+                    title = stringResource(if (isSelectedUserTabActive) R.string.sm_dyn_user_empty_title else R.string.sm_dyn_empty_title),
                     subtitle = if (isSelectedUserTabActive) {
-                        "仅显示当前分类的内容"
+                        stringResource(R.string.sm_dyn_empty_cat_hint)
                     } else {
-                        "登录后即可查看关注 UP 主的最新动态"
+                        stringResource(R.string.sm_dyn_empty_login_hint)
                     },
                     modifier = Modifier.height(AppSpacingTokens.TripleExtraLarge * 6 + AppSpacingTokens.Medium)
                 )
@@ -1981,10 +2165,10 @@ internal fun DynamicList(
                 ) {
                     AppText(activeError, color = AppContentColors.error())
                     Spacer(modifier = Modifier.height(AppSpacingTokens.Medium))
-                    if (activeError.contains("未登录")) {
-                        AppPrimaryButton(text = "去登录", onClick = onLoginClick)
+                    if (activeError.contains("未登录") || activeError.contains("Sign in", ignoreCase = true) || activeError.contains("未登入")) {
+                        AppPrimaryButton(text = stringResource(R.string.sm_dyn_go_login), onClick = onLoginClick)
                     } else {
-                        AppPrimaryButton(text = "重试", onClick = onRetry)
+                        AppPrimaryButton(text = stringResource(R.string.common_retry), onClick = onRetry)
                     }
                 }
             }
@@ -1998,7 +2182,7 @@ internal fun DynamicList(
                 span = StaggeredGridItemSpan.FullLine
             ) {
                 AppText(
-                    "没有更多了",
+                    stringResource(R.string.sm_dyn_no_more),
                     modifier = Modifier.fillMaxWidth().padding(AppSpacingTokens.Large),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     color = AppContentColors.secondaryText().copy(0.5f),
@@ -2018,9 +2202,9 @@ private fun DynamicSelectedUserFeedHeader(
     onOpenUser: () -> Unit,
 ) {
     val contentName = when (logicalTab) {
-        1 -> "投稿"
-        3 -> "专栏"
-        else -> "动态"
+        1 -> stringResource(R.string.sm_dyn_type_uploads)
+        3 -> stringResource(R.string.sm_dyn_type_articles)
+        else -> stringResource(R.string.sm_dyn_type_dynamics)
     }
     Column(
         modifier = Modifier
@@ -2034,16 +2218,16 @@ private fun DynamicSelectedUserFeedHeader(
         ) {
             AppText(
                 text = when {
-                    userName == "我" -> "我的$contentName"
-                    userName.isNotBlank() -> "${userName}的$contentName"
-                    else -> "UP的$contentName"
+                    userName == "我" -> stringResource(R.string.sm_dyn_header_mine, contentName)
+                    userName.isNotBlank() -> stringResource(R.string.sm_dyn_header_user, userName, contentName)
+                    else -> stringResource(R.string.sm_dyn_header_up, contentName)
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             com.android.purebilibili.core.ui.components.AppTextButton(onClick = onOpenUser) {
-                AppText("查看主页")
+                AppText(stringResource(R.string.sm_dyn_view_space))
             }
         }
     }
@@ -2094,36 +2278,13 @@ private fun DynamicEmptyState(
 
 @Composable
 private fun OldContentDivider(label: String) {
-    AppSurface(
+    FeedRefreshDivider(
+        title = stringResource(R.string.sm_dyn_last_refresh_here),
+        summary = label,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Small),
-        shape = RoundedCornerShape(10.dp),
-        // 半透明主色容器：让模糊壁纸背景透出，与毛玻璃卡片的观感一致。
-        color = resolveOldContentDividerContainerColor(MaterialTheme.colorScheme),
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        tonalElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = AppSpacingTokens.Medium, vertical = AppSpacingTokens.Small),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AppText(
-                text = "上次刷新到这里",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-            AppText(
-                text = label,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.labelSmall,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
+    )
 }
 
 /**
@@ -2156,13 +2317,19 @@ private fun HorizontalUserList(
         modifier = modifier
     ) {
             // UP 主头像列表
-            items(users, key = { it.uid }) { user ->
+            items(
+                items = users,
+                key = { it.uid },
+                contentType = { user ->
+                    if (isDynamicUpPanelShortcut(user.uid, selfUid)) "dynamic_up_shortcut" else "dynamic_up_avatar"
+                },
+            ) { user ->
                 val isSelected = isDynamicUpPanelItemSelected(selectedUserId, user.uid)
-                val isShortcut = isDynamicUpPanelShortcut(user.uid, selfUid)
+                val menu = resolveDynamicUpPanelMenu(user.uid, selfUid)
                 var showMenu by remember { mutableStateOf(false) }
                 val glassMenuAvailable = com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
                 val displayName = if (user.isHidden) {
-                    "${user.name}(隐)"
+                    stringResource(R.string.sm_dyn_user_hidden_tag, user.name)
                 } else {
                     user.name
                 }
@@ -2178,13 +2345,13 @@ private fun HorizontalUserList(
                     label = "horizontalUserFocusAlpha",
                 )
 
-                DynamicUserMenuAnchor(user, enabled = !isShortcut, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
+                DynamicUserMenuAnchor(user, enabled = menu.canHide, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .appCombinedClickable(
                                 onClick = appActionWithFeedback { onUserClick(user.uid) },
-                                onLongClick = if (glassMenuAvailable) null else ({ if (!isShortcut) showMenu = true })
+                                onLongClick = if (glassMenuAvailable || !menu.canHide) null else ({ showMenu = true })
                             )
                             .padding(AppSpacingTokens.ExtraSmall)
                             .graphicsLayer { alpha = animatedAlpha }
@@ -2227,8 +2394,8 @@ private fun HorizontalUserList(
                                                 AppContentColors.accent(),
                                                 CircleShape
                                             )
-                                            // 直播和未读状态共用主题色圆环。
-                                            hasUpdate || user.isLive -> Modifier.border(
+                                            // 直播态保留主题色圆环，未读更新统一由右上角小红点提示。
+                                            user.isLive -> Modifier.border(
                                                 2.dp,
                                                 AppContentColors.accent(),
                                                 CircleShape
@@ -2257,14 +2424,10 @@ private fun HorizontalUserList(
                                     )
                                 }
                             }
-                            // UP 未读提示点：有新动态时显示主题色小圆点
+                            // UP 未读更新提示：有新动态时在头像右上角显示带描边小红点
                             if (hasUpdate) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(AppSpacingTokens.Small)
-                                        .clip(CircleShape)
-                                        .background(AppContentColors.accent())
+                                com.android.purebilibili.feature.dynamic.components.DynamicUpUpdateRedDot(
+                                    modifier = Modifier.align(Alignment.TopEnd)
                                 )
                             }
                         }
@@ -2275,15 +2438,17 @@ private fun HorizontalUserList(
                         onDismissRequest = { showMenu = false },
                         glassSource = menuSource,
                     ) {
+                        if (menu.canPin) {
+                            AppDropdownMenuItem(
+                                text = { AppText(stringResource(if (user.isPinned) R.string.sm_dyn_unpin else R.string.sm_dyn_pin)) },
+                                onClick = {
+                                    showMenu = false
+                                    onTogglePin(user.uid)
+                                }
+                            )
+                        }
                         AppDropdownMenuItem(
-                            text = { AppText(if (user.isPinned) "取消置顶" else "置顶") },
-                            onClick = {
-                                showMenu = false
-                                onTogglePin(user.uid)
-                            }
-                        )
-                        AppDropdownMenuItem(
-                            text = { AppText(if (user.isHidden) "取消隐藏" else "隐藏") },
+                            text = { AppText(stringResource(if (user.isHidden) R.string.sm_dyn_unhide else R.string.sm_dyn_hide)) },
                             onClick = {
                                 showMenu = false
                                 onToggleHidden(user.uid)
@@ -2322,7 +2487,7 @@ private fun HorizontalUserList(
                         }
                         Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
                         AppText(
-                            text = if (showHiddenUsers) "隐藏中" else "显示隐藏",
+                            text = stringResource(if (showHiddenUsers) R.string.sm_dyn_showing_hidden else R.string.sm_dyn_show_hidden),
                             style = MaterialTheme.typography.labelSmall,
                             color = AppContentColors.secondaryText(),
                             maxLines = 1
@@ -2372,11 +2537,27 @@ private fun ErrorOverlay(
         ) {
             AppText(error.orEmpty(), color = AppContentColors.error())
             Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
-            if (error?.contains("未登录") == true) {
-                AppPrimaryButton(text = "去登录", onClick = onLoginClick)
+            if (error?.contains("未登录") == true || error?.contains("Sign in", ignoreCase = true) == true || error?.contains("未登入") == true) {
+                AppPrimaryButton(text = stringResource(R.string.sm_dyn_go_login), onClick = onLoginClick)
             } else {
-                AppPrimaryButton(text = "重试", onClick = onRetry)
+                AppPrimaryButton(text = stringResource(R.string.common_retry), onClick = onRetry)
             }
         }
     }
+}
+
+
+@Composable
+private fun localizedDynamicReportReasonLabel(type: Int, fallback: String): String = when (type) {
+    4 -> stringResource(R.string.sm_dyn_report_reason_spam)
+    8 -> stringResource(R.string.sm_dyn_report_reason_bait)
+    1 -> stringResource(R.string.sm_dyn_report_reason_nsfw)
+    5 -> stringResource(R.string.sm_dyn_report_reason_abuse)
+    3 -> stringResource(R.string.sm_dyn_report_reason_illegal)
+    9 -> stringResource(R.string.sm_dyn_report_reason_pol_rumor)
+    10 -> stringResource(R.string.sm_dyn_report_reason_soc_rumor)
+    12 -> stringResource(R.string.sm_dyn_report_reason_fake)
+    13 -> stringResource(R.string.sm_dyn_report_reason_illegal_link)
+    0 -> stringResource(R.string.sm_dyn_report_reason_other)
+    else -> fallback
 }

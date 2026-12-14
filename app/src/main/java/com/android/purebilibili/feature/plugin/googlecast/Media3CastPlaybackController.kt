@@ -15,6 +15,9 @@ import androidx.mediarouter.media.MediaRouter
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.plugin.sdk.CastPluginMediaRequest
 import com.android.purebilibili.plugin.sdk.CastPluginPlaybackState
+import com.android.purebilibili.plugin.sdk.CastSessionAction
+import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.SessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal const val MEDIA3_CAST_SESSION_TIMEOUT_MS = 10_000L
 internal const val MEDIA3_CAST_SESSION_POLL_INTERVAL_MS = 100L
@@ -87,6 +93,8 @@ internal object Media3CastPlaybackController {
     private var positionSyncJob: Job? = null
     private var activeTitle: String = ""
     private var activeDeviceLabel: String = ""
+    private data class ControlledSession(val id: String, val manager: SessionManager, val session: CastSession)
+    private var controlledSession: ControlledSession? = null
 
     private val _playbackState = MutableStateFlow(CastPluginPlaybackState())
     val playbackState: StateFlow<CastPluginPlaybackState> = _playbackState.asStateFlow()
@@ -137,7 +145,7 @@ internal object Media3CastPlaybackController {
             val router = MediaRouter.getInstance(appContext)
             val cachedRoute = GoogleCastRouteManager.getCachedRoute(routeId)
             val mediaRoute = cachedRoute ?: router.routes.firstOrNull { it.id == routeId }
-                ?: return@withContext Result.failure(IllegalArgumentException("未找到 Google Cast 设备"))
+                ?: return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w15_cast_no_dev, "未找到 Google Cast 设备")))
 
             mediaRoute.select()
 
@@ -155,11 +163,14 @@ internal object Media3CastPlaybackController {
                     sessionReady = castContext.sessionManager.currentCastSession?.remoteMediaClient != null
                 }
                 if (!sessionReady) {
-                    throw IllegalStateException("无法获取 Media3 Cast 远端会话")
+                    throw IllegalStateException(localizedString(R.string.w15_cast_no_m3_session, "无法获取 Media3 Cast 远端会话"))
                 }
             }
 
             val player = ensureRemotePlayer(appContext)
+            val sessionManager = castContext.sessionManager
+            val castSession = checkNotNull(sessionManager.currentCastSession) { localizedString(R.string.w15_cast_ended, "Google Cast 会话已结束") }
+            controlledSession = ControlledSession(UUID.randomUUID().toString(), sessionManager, castSession)
             activeTitle = media.title.trim().ifEmpty { MEDIA3_CAST_FALLBACK_TITLE }
             activeDeviceLabel = deviceLabel
             val item = buildMedia3CastMediaItem(media)
@@ -172,7 +183,7 @@ internal object Media3CastPlaybackController {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-            Result.failure(IllegalStateException("Google Cast 会话连接超时"))
+            Result.failure(IllegalStateException(localizedString(R.string.w15_cast_timeout, "Google Cast 会话连接超时")))
         } catch (error: Exception) {
             Result.failure(error)
         }
@@ -180,7 +191,7 @@ internal object Media3CastPlaybackController {
 
     suspend fun play(): Result<Unit> = withContext(Dispatchers.Main.immediate) {
         val player = requireConnectedRemotePlayer()
-            ?: return@withContext Result.failure(IllegalStateException("当前未连接 Google Cast 会话"))
+            ?: return@withContext Result.failure(IllegalStateException(localizedString(R.string.w15_cast_not_connected, "当前未连接 Google Cast 会话")))
         player.play()
         publishState(player)
         Result.success(Unit)
@@ -188,7 +199,7 @@ internal object Media3CastPlaybackController {
 
     suspend fun pause(): Result<Unit> = withContext(Dispatchers.Main.immediate) {
         val player = requireConnectedRemotePlayer()
-            ?: return@withContext Result.failure(IllegalStateException("当前未连接 Google Cast 会话"))
+            ?: return@withContext Result.failure(IllegalStateException(localizedString(R.string.w15_cast_not_connected, "当前未连接 Google Cast 会话")))
         player.pause()
         publishState(player)
         Result.success(Unit)
@@ -196,11 +207,35 @@ internal object Media3CastPlaybackController {
 
     suspend fun seek(positionMs: Long): Result<Unit> = withContext(Dispatchers.Main.immediate) {
         val player = requireConnectedRemotePlayer()
-            ?: return@withContext Result.failure(IllegalStateException("当前未连接 Google Cast 会话"))
+            ?: return@withContext Result.failure(IllegalStateException(localizedString(R.string.w15_cast_not_connected, "当前未连接 Google Cast 会话")))
         player.seekTo(positionMs.coerceAtLeast(0L))
         publishState(player)
         Result.success(Unit)
     }
+
+    suspend fun controlSession(sessionId: String, action: CastSessionAction): Result<Unit> =
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val target = checkNotNull(controlledSession?.takeIf {
+                    it.id == sessionId && it.manager.currentCastSession === it.session
+                }) { localizedString(R.string.w15_cast_ended_switched, "Google Cast 会话已结束或切换") }
+                when (action) {
+                    CastSessionAction.PLAY, CastSessionAction.PAUSE -> {
+                        val player = checkNotNull(requireConnectedRemotePlayer()) { localizedString(R.string.w15_cast_not_connected, "当前未连接 Google Cast 会话") }
+                        if (action == CastSessionAction.PLAY) player.play() else player.pause()
+                        publishState(player)
+                    }
+                    CastSessionAction.STOP -> {
+                        val player = remotePlayer
+                        target.manager.endCurrentSession(true)
+                        if (remotePlayer === player && (controlledSession === target || controlledSession == null)) {
+                            release()
+                        }
+                    }
+                }
+                Unit
+            }
+        }
 
     fun release() {
         positionSyncJob?.cancel()
@@ -213,6 +248,7 @@ internal object Media3CastPlaybackController {
         remotePlayer = null
         activeTitle = ""
         activeDeviceLabel = ""
+        controlledSession = null
         _playbackState.value = CastPluginPlaybackState()
     }
 
@@ -230,6 +266,7 @@ internal object Media3CastPlaybackController {
         positionSyncJob = null
         activeTitle = ""
         activeDeviceLabel = ""
+        controlledSession = null
         _playbackState.value = CastPluginPlaybackState()
     }
 
@@ -281,6 +318,7 @@ internal object Media3CastPlaybackController {
                 durationMs = durationMs,
                 bufferedPositionMs = bufferedMs,
                 canSeek = player.isCurrentMediaItemSeekable || durationMs > 0L,
+                sessionId = controlledSession?.id,
             )
         }
     }

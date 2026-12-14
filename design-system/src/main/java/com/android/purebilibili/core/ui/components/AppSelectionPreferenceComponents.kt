@@ -49,8 +49,10 @@ import com.android.purebilibili.core.ui.AppContentDialogLayoutPolicy
 import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.AppDialogBackState
 import com.android.purebilibili.core.ui.AppDialogPredictiveBackHandler
+import com.android.purebilibili.core.ui.AppPopupStatusPillHost
 import com.android.purebilibili.core.ui.AppPopupSurface
 import com.android.purebilibili.core.ui.AppPopupSurfaceType
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
@@ -59,10 +61,15 @@ import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect
 import com.android.purebilibili.core.ui.appContentDialogWidth
 import com.android.purebilibili.core.ui.appDialogBackMotion
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
 import com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy
 import com.android.purebilibili.core.ui.resolveAppContentDialogProperties
 import kotlin.math.round
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
+import top.yukonga.miuix.kmp.icon.basic.Check as NativeCheck
 import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference
 
 enum class AppSingleChoicePresentation(val storageValue: String) {
@@ -128,7 +135,7 @@ data class AppChoiceOption<T>(
 @Composable
 fun <T> AppSingleChoicePreference(
     title: String,
-    selectedValue: T,
+    selectedValue: T?,
     options: List<AppChoiceOption<T>>,
     onValueChange: (T) -> Unit,
     modifier: Modifier = Modifier,
@@ -137,6 +144,7 @@ fun <T> AppSingleChoicePreference(
     enabled: Boolean = true,
     iconTint: Color = AppContentColors.secondaryText(),
     dialogTitle: String = title,
+    leadingContent: (@Composable () -> Unit)? = null,
     /**
      * 可选的每项前导视觉（例如色彩风格的三色小样）。
      * 下拉菜单和居中弹窗均在名称前显示小样；Miuix 窗口菜单沿用原生图标槽。
@@ -200,6 +208,7 @@ fun <T> AppSingleChoicePreference(
                 title = title,
                 subtitle = subtitle,
                 value = null,
+                leadingContent = leadingContent,
                 trailingContent = {
                     Row(
                         modifier = Modifier
@@ -226,8 +235,15 @@ fun <T> AppSingleChoicePreference(
                         )
                         if (enabled) {
                             Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Default.UnfoldMore, contentDescription = null,
-                                tint = AppContentColors.secondaryText(), modifier = Modifier.size(16.dp))
+                            val phosphorUnfold = rememberAppPhosphorIconOrNull("UnfoldMore")
+                            val useMiuixIcons = phosphorUnfold == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                            Icon(
+                                imageVector = phosphorUnfold
+                                    ?: if (useMiuixIcons) MiuixIcons.Basic.ArrowUpDown else Icons.Default.UnfoldMore,
+                                contentDescription = null,
+                                tint = AppContentColors.secondaryText(),
+                                modifier = if (useMiuixIcons) Modifier.size(width = 10.dp, height = 16.dp) else Modifier.size(16.dp),
+                            )
                         }
                     }
                 },
@@ -248,7 +264,7 @@ fun <T> AppSingleChoicePreference(
     if (presentation == AppSingleChoicePresentation.WINDOW_POPUP &&
         LocalAppUiStyle.current == AppUiStyle.MIUIX
     ) {
-        val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
+        val selectedIndex = options.indexOfFirst { it.value == selectedValue }
         val dropdownItems = remember(options, optionLeading) {
             options.map { option ->
                 DropdownItem(
@@ -269,7 +285,7 @@ fun <T> AppSingleChoicePreference(
                 summary = subtitle,
                 enabled = enabled,
                 modifier = modifier.alpha(if (enabled) 1f else 0.6f),
-                startAction = icon?.let { imageVector ->
+                startAction = leadingContent ?: icon?.let { imageVector ->
                     {
                         if (useColorfulPreferenceIcons() || com.android.purebilibili.core.ui.rememberResolvedAppIconStyle() == com.android.purebilibili.core.ui.AppIconStyle.THEME_CONTAINER) {
                             AppPreferenceLeadingIcon(title = title, imageVector = imageVector)
@@ -310,6 +326,7 @@ fun <T> AppSingleChoicePreference(
             title = title,
             subtitle = subtitle,
             value = selectedLabel,
+            leadingContent = leadingContent,
             onClick = when {
                 !enabled -> null
                 useWindowMenu -> ({ menuExpanded = true })
@@ -350,10 +367,14 @@ fun <T> AppSingleChoicePreference(
                                 },
                                 trailingIcon = if (selected) {
                                     {
+                                        val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                        val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
                                         Icon(
-                                            imageVector = Icons.Default.Check,
+                                            imageVector = phosphorCheck
+                                                ?: if (useMiuixIcons) MiuixIcons.Basic.NativeCheck else Icons.Default.Check,
                                             contentDescription = null,
                                             tint = AppContentColors.link(),
+                                            modifier = if (useMiuixIcons || phosphorCheck != null) Modifier.size(20.dp) else Modifier,
                                         )
                                     }
                                 } else {
@@ -396,7 +417,7 @@ fun <T> AppSingleChoicePreference(
 @Composable
 fun <T> AppSingleChoiceDialog(
     title: String,
-    selectedValue: T,
+    selectedValue: T?,
     options: List<AppChoiceOption<T>>,
     onValueSelected: (T) -> Unit,
     onDismissRequest: () -> Unit,
@@ -570,9 +591,9 @@ fun AppSliderDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AppTextButton(onClick = onDismissRequest) { AppText("取消") }
+                    AppTextButton(onClick = onDismissRequest) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_cancel)) }
                     Spacer(modifier = Modifier.width(8.dp))
-                    AppTextButton(onClick = confirm) { AppText("确定") }
+                    AppTextButton(onClick = confirm) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_confirm)) }
                 }
             }
         }
@@ -582,8 +603,8 @@ fun AppSliderDialog(
             onDismissRequest = onDismissRequest,
             layoutPolicy = layoutPolicy,
             modifier = modifier,
-            confirmButton = { AppDialogAction(onClick = confirm) { AppText("确定") } },
-            dismissButton = { AppDialogAction(onClick = onDismissRequest) { AppText("取消") } },
+            confirmButton = { AppDialogAction(onClick = confirm) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_confirm)) } },
+            dismissButton = { AppDialogAction(onClick = onDismissRequest) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_cancel)) } },
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { slider() }
         }
@@ -633,6 +654,7 @@ private fun PreferenceGlassDialog(
         val back = remember { AppDialogBackState() }
         AppDialogPredictiveBackHandler(back, onBackCompleted = onDismissRequest)
         ModalWindowBlurBehindEffect(progress = { 1f - back.progress })
+        AppPopupStatusPillHost()
         AppPopupSurface(
             type = AppPopupSurfaceType.DIALOG,
             modifier = modifier.appDialogBackMotion(state = back) { back.progress }.then(surfaceModifier),
@@ -644,7 +666,7 @@ private fun PreferenceGlassDialog(
 }
 
 fun <T> shouldDispatchAppChoiceSelection(
-    selectedValue: T,
+    selectedValue: T?,
     requestedValue: T,
 ): Boolean = selectedValue != requestedValue
 

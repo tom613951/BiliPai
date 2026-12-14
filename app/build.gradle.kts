@@ -35,6 +35,14 @@ baselineProfile {
     saveInSrc = true
     mergeIntoMain = true
     dexLayoutOptimization = true
+    filter {
+        // 排除遥测、GMS、运行时追踪与启动器初始化等非热路径类，避免污染 Primary DEX 与 AOT Profile。
+        exclude("com.google.firebase.**")
+        exclude("com.google.android.gms.**")
+        exclude("com.google.android.datatransport.**")
+        exclude("androidx.compose.runtime.tracing.**")
+        exclude("androidx.tracing.**")
+    }
 }
 
 abstract class PrepareKspGeneratedDirTask : org.gradle.api.DefaultTask() {
@@ -113,6 +121,10 @@ val debugUiToolingRuntimeEnabled = providers.gradleProperty("bili.debug.uiToolin
     .map(String::toBoolean)
     .orElse(false)
     .get()
+val composeRuntimeTracingEnabled = providers.gradleProperty("bili.compose.runtimeTracing")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
 val buildCommitSha = providers.gradleProperty("bili.build.commitSha")
     .orElse("local")
     .get()
@@ -175,13 +187,10 @@ android {
         targetSdk = 37
         // 版本名按发行计划确定；versionCode 每次发布单调 +1
         // 规范：docs/wiki/VERSIONING.md · 更新日志：CHANGELOG.md
-        versionCode = 632
-        versionName = "0.11.1"
+        versionCode = 668
+        versionName = "0.13.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables {
-            useSupportLibrary = true
-        }
 
         // 指定打包的 CPU 架构（64 位 only）
         ndk {
@@ -335,7 +344,11 @@ android {
                 "BiliPaiHardcodedSurface",
             )
             val selectedIssues = when (ciChecks) {
-                "performance" -> setOf("BiliPaiFrameBlurAllocation", "BiliPaiModelStability")
+                "performance" -> setOf(
+                    "BiliPaiFrameBlurAllocation",
+                    "BiliPaiOversizedComposable",
+                    "BiliPaiModelStability",
+                )
                 "style" -> styleIssues
                 else -> throw GradleException("bili.ciChecks must be performance or style")
             }
@@ -412,6 +425,8 @@ androidComponents {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+        // 并行执行 JVM 后端 IR → 字节码生成；固定 4 线程在 16GB 开发机上平衡吞吐与堆峰值。
+        freeCompilerArgs.add("-Xbackend-threads=4")
     }
 }
 
@@ -466,7 +481,7 @@ composeCompiler {
 dependencies {
     // System callback declarations are compile-time types, never APK implementations.
     compileOnly(project(":system-animation-stubs"))
-    implementation("gsai.sdk:sharedview-kit:1.0.0.5")
+    implementation("gsai.sdk:sharedview-kit:1.0.0.6@aar")
     lintChecks(project(":ci-lint"))
     implementation(project(":brand-motion"))
     val material3Version = "1.5.0-alpha29"
@@ -500,7 +515,11 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.runtime:runtime-tracing")
+    if (composeRuntimeTracingEnabled) {
+        implementation("androidx.compose.runtime:runtime-tracing")
+    } else {
+        debugImplementation("androidx.compose.runtime:runtime-tracing")
+    }
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3:$material3Version")
     implementation("androidx.compose.material3.adaptive:adaptive:$material3AdaptiveVersion")
@@ -647,7 +666,10 @@ dependencies {
     // --- 11. Firebase (崩溃追踪、分析与可选 FCM 自建推送通道) ---
     implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
     implementation("com.google.firebase:firebase-crashlytics")
-    implementation("com.google.firebase:firebase-analytics")
+    implementation("com.google.firebase:firebase-analytics") {
+        // 避免启动时连接 Play 服务并在服务停用的设备上触发启用通知。
+        version { strictly("23.0.0") }
+    }
     implementation("com.google.firebase:firebase-messaging")
 
     // --- 11. Debug (调试工具) ---

@@ -1,10 +1,11 @@
 package com.android.purebilibili.feature.live
 
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
+
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.core.ui.AppContentColors
-import com.android.purebilibili.core.ui.animation.LocalLiquidIndicatorDynamicLengthEnabled
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +48,9 @@ import com.android.purebilibili.navigation3.NavigationControlMotionGroup
 import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
 import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 private data class LiveAreaTab(val id: Int, val parentId: Int, val title: String, val cover: String = "")
 
@@ -102,6 +106,17 @@ fun LiveAreaDetailScreen(
         )
     }
     val pageStates = remember(parentAreaId) { mutableMapOf<Int, LiveAreaRoomPageState>() }
+    suspend fun scrollAreaToTop(areaId: Int) {
+        val grid = pageStates[areaId]?.grid ?: return
+        if (grid.canScrollBackward) grid.animateScrollToTop()
+    }
+    StatusBarScrollToTopHandler(enabled = hasTabs && !showMenu) {
+        if (!pager.isScrollInProgress) {
+            tabs.getOrNull(pager.settledPage)?.let { tab ->
+                scope.launch { scrollAreaToTop(tab.id) }
+            }
+        }
+    }
     val spec = resolveLiveVisualSpec(rememberAppTopChromePolicy().tabPresentation)
     LaunchedEffect(parentAreaId, reload) {
         navigation = LiveRepository.getLiveAreaNavigation(parentAreaId)
@@ -116,48 +131,46 @@ fun LiveAreaDetailScreen(
                         title = parentTitle,
                         navigationIcon = {
                             AppIconButton(onClick = onBack, modifier = rememberSystemWindowControlNeighborModifier()) {
-                                AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                                AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.w12_back))
                             }
                         },
                         actions = {
                             AppIconButton(onClick = search.onClick, modifier = search.modifier) {
-                                AppIcon(Icons.Outlined.Search, "搜索直播")
+                                AppIcon(Icons.Outlined.Search, stringResource(R.string.w12_live_search_title))
                             }
                         },
                     )
                 }
                 if (hasTabs) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        CompositionLocalProvider(LocalLiquidIndicatorDynamicLengthEnabled provides false) {
-                            AppThemeAdaptiveTabRow(
-                                // Glass indicator fills the measured slot; native geometry keeps its defaults.
-                                liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
-                                role = AppTabRowRole.SECONDARY,
-                                options = tabs.mapIndexed { index, tab -> AppSegmentOption(index, tab.title) },
-                                selectedValue = pager.tabSelectedPage,
-                                scrollable = true,
-                                centerContent = false,
-                                onSelectionChange = { target ->
-                                    scope.launch {
-                                        if (target == pager.settledPage && !pager.isScrollInProgress) {
-                                            pageStates[tabs[target].id]?.grid?.animateScrollToTop()
-                                        } else {
-                                            animatePagerSelection(pager, target)
-                                        }
+                        AppThemeAdaptiveTabRow(
+                            // Glass indicator fills the measured slot; native geometry keeps its defaults.
+                            liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+                            role = AppTabRowRole.SECONDARY,
+                            options = tabs.mapIndexed { index, tab -> AppSegmentOption(index, tab.title) },
+                            selectedValue = pager.tabSelectedPage,
+                            scrollable = true,
+                            centerContent = false,
+                            onSelectionChange = { target ->
+                                scope.launch {
+                                    if (target == pager.settledPage && !pager.isScrollInProgress) {
+                                        scrollAreaToTop(tabs[target].id)
+                                    } else {
+                                        animatePagerSelection(pager, target)
                                     }
-                                },
-                                indicatorPositionProvider = { pager.tabIndicatorPosition },
-                                isScrollInProgressProvider = { pager.isScrollInProgress },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                                }
+                            },
+                            indicatorPositionProvider = { pager.tabIndicatorPosition },
+                            isScrollInProgressProvider = { pager.isScrollInProgress },
+                            modifier = Modifier.weight(1f),
+                        )
                         AppIconButton(onClick = { showFirstFrame = !showFirstFrame }) {
                             AppIcon(
                                 if (showFirstFrame) LiveFirstFrameIcon else Icons.Outlined.Image,
-                                if (showFirstFrame) "显示封面" else "显示首帧",
+                                stringResource(if (showFirstFrame) R.string.w12_live_show_cover else R.string.w12_live_show_first_frame),
                             )
                         }
-                        AppIconButton(onClick = { showMenu = true }) { AppIcon(Icons.Outlined.Menu, "显示分区菜单") }
+                        AppIconButton(onClick = { showMenu = true }) { AppIcon(Icons.Outlined.Menu, stringResource(R.string.w12_live_show_area_menu)) }
                     }
                 }
             }
@@ -186,11 +199,11 @@ fun LiveAreaDetailScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                AppText(navigation?.exceptionOrNull()?.message ?: "该分区暂无标签")
+                AppText(navigation?.exceptionOrNull()?.message ?: stringResource(R.string.w12_live_area_no_tags))
                 AppTextButton(onClick = {
                     navigation = null
                     reload++
-                }) { AppText("重新加载") }
+                }) { AppText(stringResource(R.string.w12_reload)) }
             }
         }
     }
@@ -238,7 +251,7 @@ private fun LiveAreaMenuSheet(
                     AppText(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AppIconButton(onClick = { visible = false }, modifier = Modifier.size(40.dp)) {
-                    AppIcon(Icons.Outlined.Close, "关闭分区菜单")
+                    AppIcon(Icons.Outlined.Close, stringResource(R.string.w12_live_close_area_menu))
                 }
             }
             LazyVerticalGrid(
@@ -257,7 +270,7 @@ private fun LiveAreaMenuSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        coil3.compose.AsyncImage(
+                        PageAwareAsyncImage(
                             colorFilter = rememberContentImageDimFilter(),
                             model = tab.cover, contentDescription = null,
                             modifier = Modifier.size(45.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit,
@@ -307,7 +320,7 @@ private fun LiveAreaRoomPage(
                         state.initialized = true
                     }.onFailure {
                         if (!state.requests.fail(request)) return@onFailure
-                        if (reset) state.error = it.message ?: "加载失败" else state.moreError = it.message ?: "加载更多失败"
+                        if (reset) state.error = it.message ?: localizedString(R.string.w12_load_failed, "加载失败") else state.moreError = it.message ?: localizedString(R.string.w12_load_more_failed, "加载更多失败")
                         state.loading = false
                         state.loadingMore = false
                     }
@@ -364,22 +377,22 @@ private fun LiveAreaRoomPage(
                 }
             }
             when {
-                state.loading && state.rooms.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                state.loading && state.rooms.isEmpty() -> item(key = "live_area_loading", contentType = "live_area_loading", span = { GridItemSpan(maxLineSpan) }) {
                     ContentVideoGridSkeletonFixedColumns(columns, modifier = Modifier.fillMaxWidth().height(560.dp))
                 }
-                state.error != null || state.rooms.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                state.error != null || state.rooms.isEmpty() -> item(key = "live_area_status", contentType = "live_area_status", span = { GridItemSpan(maxLineSpan) }) {
                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        AppText(state.error ?: "暂无该分区直播", color = AppContentColors.secondaryText())
-                        AppTextButton(onClick = { load(true) }) { AppText("重新加载") }
+                        AppText(state.error ?: stringResource(R.string.w12_live_area_no_streams), color = AppContentColors.secondaryText())
+                        AppTextButton(onClick = { load(true) }) { AppText(stringResource(R.string.w12_reload)) }
                     }
                 }
-                else -> items(state.rooms, key = { it.roomid }) { room ->
+                else -> items(state.rooms, key = { it.roomid }, contentType = { "live_room" }) { room ->
                     val card = LiveRoomCardUiModel(room.roomid, room.title, room.displayCover(showFirstFrame), room.uname, room.viewerCount(), room.areaName, room.watchedShow?.textLarge.orEmpty())
                     LiveRoomCard(card, onClick = { onLiveClick(room.roomid, room.title, room.uname) }, onLongPress = { saveCover = card })
                 }
             }
             if (state.error == null && (state.hasMore || state.moreError != null)) {
-                item(key = LIVE_GRID_LOAD_MORE_KEY, span = { GridItemSpan(maxLineSpan) }) {
+                item(key = LIVE_GRID_LOAD_MORE_KEY, contentType = "live_grid_footer", span = { GridItemSpan(maxLineSpan) }) {
                     LiveHomeLoadMoreFooter(state.loadingMore, state.rooms.size, state.hasMore, state.moreError, autoLoad = false) { load(false) }
                 }
             }

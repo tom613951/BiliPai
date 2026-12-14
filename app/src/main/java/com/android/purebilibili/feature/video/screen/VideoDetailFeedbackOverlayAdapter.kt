@@ -1,10 +1,14 @@
 package com.android.purebilibili.feature.video.screen
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
@@ -12,12 +16,19 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ThumbDown
-import com.android.purebilibili.core.ui.AppAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppIcons
+import com.android.purebilibili.core.ui.AppModalBottomSheet
+import com.android.purebilibili.core.ui.AppModalPresentation
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppPrimaryButton
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,13 +70,17 @@ import dev.chrisbanes.haze.HazeState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
     playbackViewModel: VideoPlaybackViewModel,
     engagementViewModel: VideoEngagementViewModel,
     engagementState: VideoEngagementUiState,
     playbackEventState: VideoDetailPlaybackEventState,
+    snackbarHostState: androidx.compose.material3.SnackbarHostState,
     hazeState: HazeState,
     isFullscreenMode: Boolean,
     isLandscape: Boolean,
@@ -245,15 +261,12 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
             .padding(end = safeEndPadding + 16.dp, bottom = feedbackBottomInsetDp.dp),
     )
 
-    val coverSavedSnackbarHostState = androidx.compose.runtime.remember {
-        androidx.compose.material3.SnackbarHostState()
-    }
     LaunchedEffect(playbackViewModel) {
         playbackViewModel.coverSavedShareEvents.collect { (title, coverUrl) ->
-            coverSavedSnackbarHostState.currentSnackbarData?.dismiss()
-            val result = coverSavedSnackbarHostState.showSnackbar(
-                message = "封面已保存到相册",
-                actionLabel = "分享",
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = feedbackContext.getString(R.string.w10v_cover_saved),
+                actionLabel = feedbackContext.getString(R.string.w10v_share),
                 duration = androidx.compose.material3.SnackbarDuration.Short,
             )
             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
@@ -263,13 +276,13 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
                     putExtra(android.content.Intent.EXTRA_TEXT, "$title\n$coverUrl")
                 }
                 feedbackContext.startActivity(
-                    android.content.Intent.createChooser(shareIntent, "分享视频封面")
+                    android.content.Intent.createChooser(shareIntent, feedbackContext.getString(R.string.w10v_share_video_cover))
                 )
             }
         }
     }
     com.android.purebilibili.core.ui.components.AppSnackbarHost(
-        hostState = coverSavedSnackbarHostState,
+        hostState = snackbarHostState,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = feedbackBottomInsetDp.dp),
@@ -277,24 +290,43 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
 
     val resumePlaybackSuggestion by playbackViewModel.resumePlaybackSuggestion.collectAsStateWithLifecycle()
     resumePlaybackSuggestion?.let { suggestion ->
-        AppAlertDialog(
+        AppModalBottomSheet(
             onDismissRequest = playbackViewModel::dismissResumePlaybackSuggestion,
-            title = { AppText("继续播放") },
-            text = {
+            presentationOverride = AppModalPresentation.BottomSheet,
+            modifier = Modifier.widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 AppText(
-                    text = "检测到上次播放到 ${suggestion.targetLabel}（${FormatUtils.formatDuration(suggestion.positionMs)}），是否跳转继续播放？",
+                    text = stringResource(R.string.w10v_last_played_at_fmt, FormatUtils.formatDuration(suggestion.positionMs)),
+                    style = MaterialTheme.typography.titleLarge,
                 )
-            },
-            confirmButton = {
-                AppTextButton(onClick = playbackViewModel::continueResumePlaybackSuggestion) {
-                    AppText("跳转")
+                AppText(
+                    text = suggestion.targetLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppTextButton(onClick = playbackViewModel::dismissResumePlaybackSuggestion) {
+                        AppText(stringResource(R.string.w10v_later))
+                    }
+                    AppPrimaryButton(
+                        text = stringResource(R.string.w10v_continue_playing),
+                        onClick = playbackViewModel::continueResumePlaybackSuggestion,
+                    )
                 }
-            },
-            dismissButton = {
-                AppTextButton(onClick = playbackViewModel::dismissResumePlaybackSuggestion) {
-                    AppText("稍后")
-                }
-            },
-        )
+            }
+        }
     }
 }

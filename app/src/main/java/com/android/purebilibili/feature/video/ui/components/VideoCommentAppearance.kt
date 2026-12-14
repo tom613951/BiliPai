@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.TextUnit
+import com.android.purebilibili.core.theme.ACCESSIBLE_UI_MIN_CONTRAST
+import com.android.purebilibili.core.theme.resolveAccessibleContainerColors
 
 internal enum class VideoCommentTextRole { AUTHOR, METADATA, BODY, ACTION, ACTION_COUNT, SUB_REPLY }
 
@@ -56,6 +58,7 @@ internal data class VideoCommentAppearance(
     val auxiliaryTint: Color,
     val placeholderColor: Color,
     val composerHintBackgroundColor: Color,
+    val subReplyPreviewBackgroundColor: Color,
     val toggleCheckedBackgroundColor: Color,
     val toggleCheckedContentColor: Color,
     val toggleUncheckedBackgroundColor: Color,
@@ -84,12 +87,28 @@ internal fun resolveVideoCommentAppearance(
         auxiliaryTint = primaryColor.copy(alpha = 0.72f),
         placeholderColor = surfaceVariantColor,
         composerHintBackgroundColor = surfaceVariantColor.copy(alpha = 0.40f),
+        subReplyPreviewBackgroundColor = surfaceContainerHighColor.copy(alpha = 0.68f),
         toggleCheckedBackgroundColor = primaryColor,
         toggleCheckedContentColor = onPrimaryColor,
         toggleUncheckedBackgroundColor = surfaceVariantColor.copy(alpha = 0.50f),
         toggleUncheckedContentColor = onSurfaceVariantColor
     )
 }
+
+internal fun VideoCommentAppearance.resolveThreadConnectorColor(): Color =
+    resolveAccessibleContainerColors(
+        containerColor = panelColor,
+        contentColor = dividerColor,
+        backgroundColor = panelColor,
+        fallbackContentColors = listOf(
+            secondaryTextColor.copy(alpha = 0.6f),
+            secondaryTextColor,
+            primaryTextColor,
+            Color.Black,
+            Color.White,
+        ),
+        minimumContrast = ACCESSIBLE_UI_MIN_CONTRAST,
+    ).contentColor
 
 @Composable
 internal fun rememberVideoCommentAppearance(): VideoCommentAppearance {

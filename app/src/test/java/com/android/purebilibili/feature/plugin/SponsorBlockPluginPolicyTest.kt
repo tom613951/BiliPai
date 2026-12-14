@@ -1,16 +1,53 @@
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.data.model.response.Page
 import com.android.purebilibili.data.model.response.SponsorActionType
 import com.android.purebilibili.data.model.response.SponsorBlockMarkerMode
 import com.android.purebilibili.data.model.response.SponsorCategory
 import com.android.purebilibili.data.model.response.SponsorSegment
+import com.android.purebilibili.data.model.response.ViewInfo
 import com.android.purebilibili.data.model.response.resolveSponsorBlockMarkerMode
+import com.android.purebilibili.data.repository.SponsorBlockOtherPart
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SponsorBlockPluginPolicyTest {
+
+    @Test
+    fun cidReplacementOnlyUsesUnambiguousOldPartsAndPrefersTheNewestCandidate() {
+        val page = Page(cid = 500L, page = 1, duration = 100L)
+        val info = ViewInfo(bvid = "BV1bY4y1v7Mb", cid = page.cid, pages = listOf(page))
+        val candidates = findSponsorBlockCidReplacements(
+            info, 100_999L, listOf(
+                SponsorBlockOtherPart(200L, 99.5f),
+                SponsorBlockOtherPart(300L, 100f),
+                SponsorBlockOtherPart(300L, 101f),
+                SponsorBlockOtherPart(400L, 100f),
+                SponsorBlockOtherPart(400L, 100.5f),
+                SponsorBlockOtherPart(450L, Float.NaN),
+                SponsorBlockOtherPart(page.cid, 100f),
+            ),
+        )
+
+        assertEquals(listOf("400", "200"), candidates.map { it.oldCid })
+        assertEquals(listOf("500", "500"), candidates.map { it.newCid })
+    }
+
+    @Test
+    fun cidReplacementSkipsMultiPartAndMismatchedOrIncompletePlayback() {
+        val page = Page(cid = 500L, page = 1, duration = 100L)
+        val info = ViewInfo(bvid = "BV1bY4y1v7Mb", cid = page.cid, pages = listOf(page))
+        val old = listOf(SponsorBlockOtherPart(400L, 100f))
+
+        assertTrue(findSponsorBlockCidReplacements(info, 101_000L, old).isEmpty())
+        assertTrue(findSponsorBlockCidReplacements(info, 0L, old).isEmpty())
+        assertTrue(findSponsorBlockCidReplacements(info.copy(cid = 501L), 100_000L, old).isEmpty())
+        assertTrue(findSponsorBlockCidReplacements(info.copy(pages = emptyList()), 100_000L, old).isEmpty())
+        val multiPart = info.copy(pages = listOf(page, page.copy(cid = 501L, page = 2)))
+        assertTrue(findSponsorBlockCidReplacements(multiPart, 100_000L, old).isEmpty())
+    }
 
     @Test
     fun sponsorBlockConfig_normalizationCreatesValidStableUserId() {
@@ -42,13 +79,13 @@ class SponsorBlockPluginPolicyTest {
     }
 
     @Test
-    fun normalizeSponsorSegments_keepsBestVotedSegmentPerCategory() {
+    fun normalizeSponsorSegments_preservesDisjointSegmentsOfTheSameCategory() {
         val normalized = normalizeSponsorSegments(
             listOf(
                 sponsorSegment(
-                    uuid = "bad_intro",
-                    startSeconds = 3f,
-                    endSeconds = 20f,
+                    uuid = "later_intro",
+                    startSeconds = 25f,
+                    endSeconds = 32f,
                     category = SponsorCategory.INTRO,
                     votes = -2
                 ),
@@ -69,11 +106,11 @@ class SponsorBlockPluginPolicyTest {
             )
         )
 
-        assertEquals(listOf("good_intro", "sponsor"), normalized.map { it.UUID })
+        assertEquals(listOf("good_intro", "later_intro", "sponsor"), normalized.map { it.UUID })
     }
 
     @Test
-    fun normalizeSponsorSegments_prefersLockedSegmentWithinSameCategory() {
+    fun normalizeSponsorSegments_prefersLockedSegmentForDuplicateRanges() {
         val normalized = normalizeSponsorSegments(
             listOf(
                 sponsorSegment(
@@ -86,8 +123,8 @@ class SponsorBlockPluginPolicyTest {
                 ),
                 sponsorSegment(
                     uuid = "locked_intro",
-                    startSeconds = 6f,
-                    endSeconds = 11f,
+                    startSeconds = 5f,
+                    endSeconds = 12f,
                     category = SponsorCategory.INTRO,
                     votes = 5,
                     locked = 1
@@ -156,6 +193,18 @@ class SponsorBlockPluginPolicyTest {
     }
 
     @Test
+    fun sponsorBlockConfig_treatsAigcAsWholeVideoMarkersAndHonorsDisabledSetting() {
+        val config = SponsorBlockConfig(
+            categoryBehaviorRaw = mapOf(SponsorCategory.AIGC_VOICEOVER to SponsorBlockSegmentBehavior.DISABLED.name),
+        ).normalized()
+
+        assertEquals(SponsorBlockSegmentBehavior.MARKER_ONLY, config.behaviorFor(SponsorCategory.AIGC_SCRIPT))
+        assertTrue(SponsorCategory.AIGC_SCRIPT in config.requestedCategories)
+        assertTrue(SponsorCategory.AIGC_VOICEOVER !in config.requestedCategories)
+        assertEquals(listOf("full"), sponsorBlockAllowedActionTypes(SponsorCategory.AIGC_SCRIPT))
+    }
+
+    @Test
     fun normalizeSponsorBlockServerUrl_acceptsHttpAndHttpsApiUrlsOnly() {
         assertEquals("https://example.com/api", normalizeSponsorBlockServerUrl("https://example.com/api/"))
         assertEquals("http://localhost:8080/api", normalizeSponsorBlockServerUrl("http://localhost:8080/api"))
@@ -168,7 +217,7 @@ class SponsorBlockPluginPolicyTest {
         val model = resolveSponsorBlockAboutItemModel()
 
         assertEquals("关于空降助手", model.title)
-        assertEquals("BilibiliSponsorBlock", model.subtitle)
+        assertEquals("BiliFlashDrop", model.subtitle)
         assertNull(model.value)
     }
 

@@ -16,7 +16,10 @@ import com.android.purebilibili.core.ui.transition.navigationBlurBlend
 import com.android.purebilibili.core.ui.transition.resolveNavigationBlurBlendFrame
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionBackgroundFrameCache
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionBackgroundPhase
+import com.android.purebilibili.core.ui.transition.VideoTransitionAdaptiveInfo
 import com.android.purebilibili.core.ui.transition.VIDEO_CARD_TRANSITION_LIGHT_SCRIM_TINT
+import com.android.purebilibili.core.ui.transition.resolveVideoCardTransitionBackgroundScrimAlpha
+import com.android.purebilibili.core.ui.transition.resolveVideoCardTransitionMaxBlurRadiusPx
 import com.android.purebilibili.navigation3.predictiveback.MiuixVideoCardCoveredShapeCache
 import com.android.purebilibili.navigation3.predictiveback.resolveMiuixVideoCardCoveredScale
 import com.android.purebilibili.navigation3.predictiveback.resolveMiuixVideoCardCoveredCornerPx
@@ -50,6 +53,11 @@ internal class SettingsContainerTransition(
     private val isLightBackground: () -> Boolean = { pageColor().luminance() > 0.5f },
     private val videoCardMotionEnabled: Boolean = false,
     private val useSharedSnapshotBlur: Boolean = false,
+    private val springResponseScale: Float = 1f,
+    private val windowCornerRadiiProvider: () -> WindowCornerRadii = { WindowCornerRadii() },
+    private val adaptiveInfo: VideoTransitionAdaptiveInfo = VideoTransitionAdaptiveInfo(),
+    private val motionConfig: com.android.purebilibili.core.store.CardTransitionMotionConfig =
+        com.android.purebilibili.core.store.CardTransitionMotionConfig.Standard,
 ) : NavTransition {
     // 按页面 scope 持有，避免同一转场同时处理来源页与目标页时共享可变 Path。
     private class DrawingResources {
@@ -78,22 +86,42 @@ internal class SettingsContainerTransition(
     override val handlesOwnClipping = true
     override val preparesEnterFrame = !videoCardMotionEnabled
     override val retainsSpringOvershoot = !videoCardMotionEnabled
+    private val scaledCommitStiffness = resolveScaledContainerSpringStiffness(500f, springResponseScale)
+    private val scaledCancelStiffness = resolveScaledContainerSpringStiffness(700f, springResponseScale)
     private val enterMotion = NavMotion(
         programmatic = NavSettleSpec.Tween(durationMillis, LinearEasing),
-        commit = NavSettleSpec.Spring(dampingRatio = 0.82f, stiffness = 500f, clampOvershoot = false),
-        cancel = NavSettleSpec.Spring(dampingRatio = 1f, stiffness = 700f),
+        commit = NavSettleSpec.Spring(dampingRatio = 0.82f, stiffness = scaledCommitStiffness, clampOvershoot = false),
+        cancel = NavSettleSpec.Spring(dampingRatio = 1f, stiffness = scaledCancelStiffness),
     )
     private val returnMotion = NavMotion(
         programmatic = containerReturnSpringSpec(
-            500f * (300f / durationMillis.coerceAtLeast(1)).let { it * it },
+            resolveScaledContainerSpringStiffness(
+                500f * (300f / durationMillis.coerceAtLeast(1)).let { it * it },
+                springResponseScale,
+            ),
         ).let { NavSettleSpec.Spring(it.dampingRatio, it.stiffness, clampOvershoot = false, visibilityThreshold = 0.0001f) },
-        commit = containerReturnSpringSpec().let {
+        commit = containerReturnSpringSpec(scaledCommitStiffness).let {
             NavSettleSpec.Spring(it.dampingRatio, it.stiffness, clampOvershoot = false, visibilityThreshold = 0.0001f)
         },
-        cancel = NavSettleSpec.Spring(dampingRatio = 1f, stiffness = 700f),
+        cancel = NavSettleSpec.Spring(dampingRatio = 1f, stiffness = scaledCancelStiffness),
     )
 
-    private val videoMotionSpec = com.android.purebilibili.core.ui.transition.resolveVideoHeroMotionSpec(durationMillis)
+    private val videoMotionSpec = com.android.purebilibili.core.ui.transition
+        .resolveVideoHeroMotionSpec(
+            baseDurationMillis = durationMillis,
+            adaptiveInfo = adaptiveInfo,
+            motionConfig = motionConfig,
+        )
+        .let { base ->
+            // 保留用户在 durationMillis 中设置的过渡速度倍率，同时叠加大屏行程微调。
+            val deviceBaseScale = com.android.purebilibili.core.ui.transition
+                .resolveVideoCardMorphResponseScale(adaptiveInfo = adaptiveInfo)
+                .coerceAtLeast(0.01f)
+            val travelFactor = (springResponseScale / deviceBaseScale).coerceIn(0.85f, 1.25f)
+            base.copy(
+                springResponseScale = (base.springResponseScale * travelFactor).coerceIn(0.65f, 2.20f),
+            )
+        }
     private val videoEnterMotion = com.android.purebilibili.navigation3.predictiveback.resolveVideoHeroNavMotion(
         videoMotionSpec, returning = false,
     )
@@ -147,9 +175,25 @@ internal class SettingsContainerTransition(
                     drawContent()
                     if (cardBackgroundEffectsEnabled) {
                         val background = cardBackgroundFrame(scope)
-                        if (background.scrimAlpha > 0f) {
+                        val effectiveScrimAlpha = if (realtimeBlurEnabled) {
+                            background.scrimAlpha
+                        } else {
+                            resolveVideoCardTransitionBackgroundScrimAlpha(
+                                depthProgress = scope.relativeDepth.coerceIn(0f, 1f),
+                                phase = when {
+                                    scope.relativeDepth >= 1f -> VideoCardTransitionBackgroundPhase.HELD
+                                    scope.change == NavChange.Pop || scope.change is NavChange.MultiPop || scope.gesture != null ->
+                                        VideoCardTransitionBackgroundPhase.RETURNING
+                                    else -> VideoCardTransitionBackgroundPhase.OPENING
+                                },
+                                motionTier = blurMotionTierProvider(),
+                                isLightBackground = isLightBackground(),
+                                realtimeBlurEnabled = false,
+                            )
+                        }
+                        if (effectiveScrimAlpha > 0f) {
                             drawRect((if (isLightBackground()) VIDEO_CARD_TRANSITION_LIGHT_SCRIM_TINT else Color.Black)
-                                .copy(alpha = background.scrimAlpha))
+                                .copy(alpha = effectiveScrimAlpha))
                         }
                     }
                     return@drawWithContent
@@ -187,11 +231,25 @@ internal class SettingsContainerTransition(
                 val contentAlpha = avatarFrame?.contentAlpha ?: frame.contentAlpha
                 val sourceAlpha = avatarFrame?.sourceAlpha ?: (1f - frame.contentAlpha)
                 val sourceScale = avatarFrame?.sourceScale ?: (frame.bounds.width / source.bounds.width)
-                val top = CornerRadius(source.topRadius * frame.cornerFraction)
-                val bottom = CornerRadius(source.bottomRadius * frame.cornerFraction)
+                val corners = resolveSettingsContainerCornerRadii(
+                    sourceTopRadius = source.topRadius,
+                    sourceBottomRadius = source.bottomRadius,
+                    destinationCorners = windowCornerRadiiProvider(),
+                    cornerFraction = frame.cornerFraction,
+                    boundsWidth = frame.bounds.width,
+                    boundsHeight = frame.bounds.height,
+                )
                 val path = drawing.clipPath.apply {
                     rewind()
-                    addRoundRect(RoundRect(frame.bounds, top, top, bottom, bottom))
+                    addRoundRect(
+                        RoundRect(
+                            rect = frame.bounds,
+                            topLeft = CornerRadius(corners.topLeft),
+                            topRight = CornerRadius(corners.topRight),
+                            bottomRight = CornerRadius(corners.bottomRight),
+                            bottomLeft = CornerRadius(corners.bottomLeft),
+                        ),
+                    )
                 }
                 clipPath(path) {
                     drawRect(lerp(source.color, pageColor(), contentAlpha), frame.bounds.topLeft, frame.bounds.size)
@@ -207,11 +265,11 @@ internal class SettingsContainerTransition(
                         if (sourceAlpha < 1f) drawContext.canvas.restore()
                     }
                     if (contentAlpha > 0f) {
-                        // 两种材质及模糊开关共用：仅淡入淡出需要整组 alpha 离屏合成。
-                        // 完全不透明时在现有裁剪和位移下直接绘制，避免额外整页 saveLayer。
+                        // 两种材质及模糊开关共用：仅淡入淡出需要整组 alpha 离屏合成，
+                        // 且仅按当前裁切容器 frame.bounds 分配离屏层，避免小卡阶段分配整屏纹理。
                         val needsContentLayer = contentAlpha < 1f
                         if (needsContentLayer) {
-                            drawContext.canvas.saveLayer(destination, drawing.alphaPaint.apply { alpha = contentAlpha })
+                            drawContext.canvas.saveLayer(frame.bounds, drawing.alphaPaint.apply { alpha = contentAlpha })
                         }
                         // 页面按原始大小渲染，容器边界移动而不是反复测量页面。
                         translate(frame.bounds.left, frame.bounds.top) { this@drawWithContent.drawContent() }
@@ -241,6 +299,9 @@ internal class SettingsContainerTransition(
                     ) cardBackgroundFrame(scope) else null
                 },
                 refreshSourceProvider = { source.hasOpened && scope.relativeDepth < 1f },
+                maxBlurRadiusPxProvider = { d ->
+                    resolveVideoCardTransitionMaxBlurRadiusPx(blurMotionTierProvider(), d)
+                },
             ) else Modifier)
             // 三种材质共用绘制隔离：转场只重放内容指令；子内容失效时仍正常更新。
             // 使用默认合成策略，不强制整页离屏纹理，也不冻结视频或网页。

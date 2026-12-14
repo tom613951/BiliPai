@@ -2,6 +2,10 @@
 
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.ui.localizedDescription
+import com.android.purebilibili.core.ui.localizedLabel
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.theme.SeedPaletteStyle
 import com.android.purebilibili.core.theme.SeedPresetColors
 import com.android.purebilibili.core.theme.SeedPresetColorNames
@@ -26,7 +30,6 @@ import com.android.purebilibili.core.ui.components.AppSegmentOption
 
 import android.os.Build
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.android.purebilibili.feature.settings.ui.LocalSettingsTopContentPadding
@@ -71,6 +74,7 @@ import com.android.purebilibili.core.store.DEFAULT_BACK_TO_TOP_BUTTON_ENABLED
 import com.android.purebilibili.core.store.HomeDurationStyle
 import com.android.purebilibili.core.store.HomeFeedCardWidthPreset
 import com.android.purebilibili.core.store.HomeFeedCardStyle
+import com.android.purebilibili.core.store.SingleColumnCardStyle
 import com.android.purebilibili.core.store.HomeWallpaperEffectMode
 import com.android.purebilibili.core.store.CommonListHeaderCollapseMode
 import com.android.purebilibili.core.store.HomeWallpaperEffectScope
@@ -81,7 +85,6 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.SettingsIconGlyphs
 import com.android.purebilibili.core.store.ThemeModeRoleOverrides
 import com.android.purebilibili.core.store.ThemeRoleOverrides
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.theme.deleteStoredAppFont
 import com.android.purebilibili.core.theme.AppFontWeightPreset
 import com.android.purebilibili.core.theme.importAppFontFromUri
@@ -109,6 +112,7 @@ import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.core.ui.animation.EntranceGroup
 import com.android.purebilibili.core.ui.animation.entrance
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 /**
  *  外观设置二级页面
@@ -144,17 +148,6 @@ fun AppearanceSettingsScreen(
     val restartDialogTitle = stringResource(R.string.app_language_restart_dialog_title)
     val restartDialogMessage = stringResource(R.string.app_language_restart_dialog_message)
     val restartDialogConfirm = stringResource(R.string.app_language_restart_dialog_confirm)
-    val displayLevel = when (state.displayMode) {
-        0 -> 0.35f
-        1 -> 0.6f
-        else -> 0.85f
-    }
-    val appearanceInteractionLevel = (
-        displayLevel +
-            if (state.headerBlurEnabled) 0.1f else 0f +
-            if (state.isBottomBarFloating) 0.1f else 0f
-        ).coerceIn(0f, 1f)
-    val appearanceAnimationSpeed = if (state.dynamicColor) 1.1f else 1f
 
     val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -278,10 +271,8 @@ fun AppearanceSettingsContent(
         ?: context.getString(R.string.appearance_display_follow_system)
     val singleChoicePresentation = themeConfiguration.singleChoicePresentation
     val pinchToChangeGridColumnsEnabled = homeConfiguration.pinchToChangeGridColumnsEnabled
-    val themeSwitchTransitionOptions = remember {
-        ThemeSwitchTransitionStyle.entries.map { style ->
-            AppSegmentOption(style, style.label, style.description)
-        }
+    val themeSwitchTransitionOptions = ThemeSwitchTransitionStyle.entries.map { style ->
+        AppSegmentOption(style, style.localizedLabel(), style.localizedDescription())
     }
     val themeSwitchTransitionController = LocalThemeSwitchTransitionController.current
     val appListItemStyleOptions = remember(context) {
@@ -312,10 +303,15 @@ fun AppearanceSettingsContent(
     }
     val settingsIconGlyphOptions = remember(context) {
         SettingsIconGlyphs.entries.map { glyphs ->
-            AppSegmentOption(glyphs, context.getString(glyphs.labelResId))
+            AppSegmentOption(
+                value = glyphs,
+                label = context.getString(glyphs.labelResId),
+                description = context.getString(glyphs.descriptionResId),
+            )
         }
     }
     val listState = rememberLazyListState()
+    StatusBarScrollableContent(listState)
     val focusRequest by SettingsSearchFocusController.request.collectAsStateWithLifecycle()
     // Animation Trigger
     val displayModeTint = rememberAdaptiveSemanticIconTint(AppContentColors.accent())
@@ -531,6 +527,23 @@ fun AppearanceSettingsContent(
     }
     val showProfileEditButton by remember(context) { SettingsManager.getShowProfileEditButton(context) }
         .collectAsStateWithLifecycle(initialValue = false)
+    val hideGlobalStatusBar by remember(context) { SettingsManager.getHideGlobalStatusBar(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val appOrientationPolicy by remember(context) { SettingsManager.getAppOrientationPolicy(context) }
+        .collectAsStateWithLifecycle(initialValue = SettingsManager.getAppOrientationPolicySync(context))
+    val appOrientationPolicyOptions = remember {
+        com.android.purebilibili.core.store.AppOrientationPolicy.entries.map { policy ->
+            AppSegmentOption(policy, policy.label)
+        }
+    }
+    val sleepReminderConfig = if (contentMode == AppearanceSettingsContentMode.HOME) {
+        remember(context) { SettingsManager.getSleepReminderConfig(context) }
+            .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.feature.home.SleepReminderConfig()).value
+    } else {
+        com.android.purebilibili.feature.home.SleepReminderConfig()
+    }
+    var showSleepReminderDialog by remember { mutableStateOf(false) }
+    var showSleepReminderPreview by remember { mutableStateOf(false) }
     val effectiveLiquidGlassEnabled = resolveHomeChromeLiquidGlassEnabled(
         userEnabled = homeConfiguration.otherGlassEnabled,
         sdkInt = Build.VERSION.SDK_INT,
@@ -556,7 +569,7 @@ fun AppearanceSettingsContent(
         parseMd3CustomColorHex(state.md3CustomColorHex)
     }
     val displayedThemeColors = if (state.seedPaletteStyle.enabled) SeedPresetColors else ThemeColors
-    val displayedThemeColorNames = if (state.seedPaletteStyle.enabled) SeedPresetColorNames else ThemeColorNames
+    val displayedThemeColorNames = if (state.seedPaletteStyle.enabled) SeedPresetColorNames else LocalizedThemeColorNames
     val selectedThemeColorName = remember(selectedCustomThemeColor, state.seedPaletteStyle) {
         val selectedIndex = displayedThemeColors.indexOf(selectedCustomThemeColor)
         displayedThemeColorNames.getOrNull(selectedIndex) ?: context.getString(R.string.appearance_custom_theme_color_title)
@@ -593,29 +606,7 @@ fun AppearanceSettingsContent(
         seedPaletteStyle = state.seedPaletteStyle,
         configuration = palettePreviewConfiguration,
     )
-    val fontPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        importAppFontFromUri(context, uri)
-            .onSuccess { imported ->
-                viewModel.setAppFontFile(imported.fileName, imported.displayName)
-                val coverageNotice = resolveAppFontCoverageNotice(imported.coversCjk)
-                val message = if (coverageNotice == null) {
-                    context.getString(R.string.appearance_font_imported, imported.displayName)
-                } else {
-                    context.getString(R.string.appearance_font_imported_coverage, imported.displayName, coverageNotice)
-                }
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            }
-            .onFailure { error ->
-                Toast.makeText(
-                    context,
-                    error.message ?: context.getString(R.string.appearance_font_import_failed),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-    }
+    val pickFont = rememberAppFontPicker(viewModel)
 
     EntranceGroup {
     LazyColumn(
@@ -628,7 +619,7 @@ fun AppearanceSettingsContent(
         if (contentMode == AppearanceSettingsContentMode.APPEARANCE) {
         item(key = "appearance_scene_recipes") {
             Box(modifier = Modifier.entrance()) {
-                AppearanceSceneRecipesSection()
+                AppearanceSceneRecipesSection(viewModel)
             }
         }
         //  显示模式
@@ -661,8 +652,8 @@ fun AppearanceSettingsContent(
                         SettingsItemAnchor("appearance.theme_switch_transition_style") {
                             SettingsSingleChoicePreference(
                                 icon = rememberSettingsSemanticIcon(SettingsIconRole.THEME_SWITCH_TRANSITION),
-                                title = "主题切换转场",
-                                subtitle = themeConfiguration.themeSwitchTransitionStyle.description,
+                                title = stringResource(R.string.appearance_theme_switch_transition_title),
+                                subtitle = themeConfiguration.themeSwitchTransitionStyle.localizedDescription(),
                                 options = themeSwitchTransitionOptions,
                                 selectedValue = themeConfiguration.themeSwitchTransitionStyle,
                                 onSelectionChange = viewModel::setThemeSwitchTransitionStyle,
@@ -689,6 +680,7 @@ fun AppearanceSettingsContent(
 
                         // 液态玻璃总开关与玻璃材质条目位于「动效与反馈」页的玻璃分组。
                         // 这里只保留与玻璃无关的显示样式条目。
+                        AppPreferenceDivider()
 
                         SettingsItemAnchor("appearance.app_list_item_style") {
                             SettingsSingleChoicePreference(
@@ -749,13 +741,7 @@ fun AppearanceSettingsContent(
                                 options = settingsIconGlyphOptions,
                                 selectedValue = themeConfiguration.settingsIconGlyphs,
                                 optionLeading = { glyphs ->
-                                    AppIcon(
-                                        imageVector = rememberSettingsVector(
-                                            resolveSettingsIconResource(SettingsIconRole.NAVIGATION, glyphs),
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    SettingsIconGlyphPreviewStrip(glyphs = glyphs)
                                 },
                                 onSelectionChange = { glyphs ->
                                     scope.launch {
@@ -783,6 +769,39 @@ fun AppearanceSettingsContent(
                                             context = context,
                                             presentation = presentation,
                                         )
+                                    }
+                                },
+                            )
+                        }
+
+                        AppPreferenceDivider()
+
+                        SettingsItemAnchor("appearance.app_orientation_policy") {
+                            SettingsSingleChoicePreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.APP_ORIENTATION_POLICY),
+                                title = stringResource(R.string.appearance_app_orientation_policy_title),
+                                subtitle = appOrientationPolicy.description,
+                                options = appOrientationPolicyOptions,
+                                selectedValue = appOrientationPolicy,
+                                onSelectionChange = { policy ->
+                                    scope.launch {
+                                        SettingsManager.setAppOrientationPolicy(context, policy)
+                                    }
+                                },
+                            )
+                        }
+
+                        AppPreferenceDivider()
+
+                        SettingsItemAnchor("appearance.hide_global_status_bar") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.HIDE_GLOBAL_STATUS_BAR),
+                                title = stringResource(R.string.appearance_hide_global_status_bar_title),
+                                subtitle = stringResource(R.string.appearance_hide_global_status_bar_summary),
+                                checked = hideGlobalStatusBar,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        SettingsManager.setHideGlobalStatusBar(context, enabled)
                                     }
                                 },
                             )
@@ -820,9 +839,7 @@ fun AppearanceSettingsContent(
                                 )
                             },
                             selectedValue = state.themeMode,
-                            onSelectionChange = { mode ->
-                                viewModel.setThemeMode(mode)
-                            }
+                            onSelectionChange = viewModel::setThemeMode
                         )
 
                         AppPreferenceDivider()
@@ -983,7 +1000,7 @@ fun AppearanceSettingsContent(
                                         configuration = palettePreviewConfiguration,
                                         seed = selectedCustomThemeColor,
                                         paletteStyle = state.colorStyle,
-                                        colorSpec = state.colorSpec,
+                                        colorSpec = effectiveColorSpec,
                                         colorContrast = state.colorContrast,
                                         onRepair = { dark ->
                                             scope.launch {
@@ -1009,11 +1026,11 @@ fun AppearanceSettingsContent(
                                 AppPreferenceDivider()
                                 AppPreference(
                                     icon = rememberSettingsSemanticIcon(SettingsIconRole.COLOR_STYLE),
-                                    title = "高级色彩调优",
+                                    title = stringResource(R.string.appearance_advanced_color_tuning_title),
                                     subtitle = if (advancedColorTuningExpanded) {
-                                        "点击收起配色规则与对比度调节"
+                                        stringResource(R.string.appearance_advanced_color_tuning_collapse)
                                     } else {
-                                        "按需调节整体配色方案、色彩鲜艳度与文字对比度"
+                                        stringResource(R.string.appearance_advanced_color_tuning_expand)
                                     },
                                     onClick = { advancedColorTuningExpanded = !advancedColorTuningExpanded },
                                     showChevron = true,
@@ -1026,7 +1043,7 @@ fun AppearanceSettingsContent(
                                 ) {
                                     Column {
                                         AppText(
-                                            text = "调色板决定整体配色倾向：选「Standard」时，自定义主题色会直接保持所选原色；切换为其他调色板时，则会按对应算法重新生成整套配色。",
+                                            text = stringResource(R.string.appearance_palette_standard_hint),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = AppContentColors.secondaryText(),
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1036,7 +1053,7 @@ fun AppearanceSettingsContent(
                                 val seedPreviewSwatches = rememberSeedStyleSwatches(
                                     seedColor = seedPreviewColor,
                                     isDark = resolveColorSchemeIsDark(MaterialTheme.colorScheme),
-                                    colorSpec = state.colorSpec,
+                                    colorSpec = effectiveColorSpec,
                                     configuration = palettePreviewConfiguration,
                                     paletteStyle = state.colorStyle,
                                     colorContrast = state.colorContrast,
@@ -1063,7 +1080,7 @@ fun AppearanceSettingsContent(
                                         seedColor = stylePreviewSeed,
                                         isDark = resolveColorSchemeIsDark(MaterialTheme.colorScheme),
                                         paletteStyles = colorStyleOptions.map { it.value },
-                                        colorSpec = state.colorSpec,
+                                        colorSpec = effectiveColorSpec,
                                         colorContrast = state.colorContrast,
                                         seedPaletteStyle = state.seedPaletteStyle,
                                         configuration = palettePreviewConfiguration,
@@ -1118,7 +1135,7 @@ fun AppearanceSettingsContent(
                                 ThemePaletteContrastSummary(
                                     seed = seedPreviewColor,
                                     style = state.colorStyle,
-                                    spec = state.colorSpec,
+                                    spec = effectiveColorSpec,
                                     contrast = state.colorContrast,
                                     seedStyle = state.seedPaletteStyle,
                                     configuration = palettePreviewConfiguration,
@@ -1366,6 +1383,8 @@ fun AppearanceSettingsContent(
                             )
                         }
 
+                        AppPreferenceDivider()
+
                         SettingsItemAnchor("appearance.app_font_weight_preset") {
                             SettingsSingleChoicePreference(
                                 icon = rememberSettingsSemanticIcon(SettingsIconRole.FONT_WEIGHT),
@@ -1396,7 +1415,7 @@ fun AppearanceSettingsContent(
                             },
                             value = context.getString(if (state.appFontDisplayName.isBlank()) R.string.appearance_font_default_value else R.string.appearance_font_change_value),
                             onClick = {
-                                fontPickerLauncher.launch(arrayOf("*/*"))
+                                pickFont()
                             },
                             iconTint = AppContentColors.secondaryText()
                         )
@@ -1413,9 +1432,14 @@ fun AppearanceSettingsContent(
                                     title = context.getString(R.string.appearance_font_reset_title),
                                     subtitle = context.getString(R.string.appearance_font_reset_summary),
                                     onClick = {
-                                        deleteStoredAppFont(context, state.appFontFileName)
+                                        val fileToDelete = state.appFontFileName
                                         viewModel.clearAppFontFile()
-                                        Toast.makeText(context, context.getString(R.string.appearance_font_reset_toast), Toast.LENGTH_SHORT).show()
+                                        scope.launch {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                deleteStoredAppFont(context, fileToDelete)
+                                            }
+                                        }
+                                        AppStatusPillBus.showOrToast(context, context.getString(R.string.appearance_font_reset_toast))
                                     },
                                     iconTint = AppContentColors.secondaryText(),
                                     showChevron = false
@@ -1426,17 +1450,22 @@ fun AppearanceSettingsContent(
                         AppPreferenceDivider()
 
                         SettingsItemAnchor("appearance.app_ui_scale_preset") {
+                            val useFineTuning = state.appDpiOverridePercent > 0
                             SettingsSingleChoicePreference(
                                 icon = rememberSettingsSemanticIcon(SettingsIconRole.DISPLAY_SCALE),
                                 title = context.getString(R.string.appearance_setting_ui_scale_title),
-                                subtitle = context.getString(R.string.appearance_ui_scale_summary),
+                                subtitle = if (useFineTuning) {
+                                    context.getString(R.string.appearance_ui_scale_fine_tuning_active)
+                                } else {
+                                    context.getString(R.string.appearance_ui_scale_summary)
+                                },
                                 options = resolveAppUiScaleSegmentOptions().map { it.copy(label = context.getString(when (it.value) {
                                     AppUiScalePreset.COMPACT -> R.string.appearance_ui_scale_compact
                                     AppUiScalePreset.STANDARD -> R.string.appearance_ui_scale_standard
                                     AppUiScalePreset.COMFORTABLE -> R.string.appearance_ui_scale_comfortable
                                     AppUiScalePreset.LARGE -> R.string.appearance_ui_scale_large
                                 })) },
-                                selectedValue = state.appUiScalePreset,
+                                selectedValue = state.appUiScalePreset.takeUnless { useFineTuning },
                                 optionLeading = { value -> SettingsOptionPreviewThumb(SettingsOptionPreview.Density(value.densityMultiplier)) },
                                 onSelectionChange = { preset ->
                                     viewModel.setAppUiScalePreset(preset)
@@ -1522,22 +1551,15 @@ fun AppearanceSettingsContent(
                         icon = rememberSettingsSemanticIcon(SettingsIconRole.APP_ICON),
                         title = context.getString(R.string.appearance_app_icon_title),
                         value = when(state.appIcon) {
-                            "Blue Snow Maid", "蓝雪女仆", "icon_blue_snow_maid" -> context.getString(R.string.appearance_icon_blue_snow_maid)
-                            "Blue Snow Maid Front", "蓝雪女仆·正面", "icon_blue_snow_maid_front" -> context.getString(R.string.appearance_icon_blue_snow_maid_front)
-                            // 🎀 二次元少女系列
+                            "Blue Snow Maid", stringResource(R.string.icon_blue_snow_maid), "icon_blue_snow_maid" -> context.getString(R.string.appearance_icon_blue_snow_maid)
+                            "icon_blue_snow_maid_announcement" -> context.getString(R.string.icon_blue_snow_maid_announcement)
+                            "Blue Snow Maid Front", stringResource(R.string.icon_blue_snow_maid_front), "icon_blue_snow_maid_front" -> context.getString(R.string.appearance_icon_blue_snow_maid_front)
                             "BiliPai", "icon_bilipai" -> "BiliPai"
                             "BiliPai Pink", "icon_bilipai_pink" -> context.getString(R.string.appearance_icon_bilipai_pink)
                             "BiliPai White", "icon_bilipai_white" -> context.getString(R.string.appearance_icon_bilipai_white)
                             "icon_bilipai_theme" -> context.getString(R.string.icon_bilipai_theme)
                             "BiliPai Monet", "icon_bilipai_monet" -> "BiliPai Monet"
-                            "Yuki" -> context.getString(R.string.appearance_icon_yuki)
-                            "Anime", "icon_anime" -> context.getString(R.string.appearance_icon_anime)
-                            "Headphone" -> context.getString(R.string.appearance_icon_headphone)
-                            // 经典系列
                             "3D", "icon_3d" -> context.getString(R.string.appearance_icon_3d)
-                            "Flat", "icon_flat" -> context.getString(R.string.appearance_icon_flat)
-                            "Telegram Blue", "icon_telegram_blue" -> context.getString(R.string.appearance_icon_telegram_blue)
-                            "Dark", "icon_telegram_dark" -> context.getString(R.string.appearance_icon_telegram_dark)
                             else -> context.getString(R.string.appearance_icon_blue_snow_maid)
                         },
                         onClick = onNavigateToIconSettings,
@@ -1608,7 +1630,7 @@ fun AppearanceSettingsContent(
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     splashRandomPoolPreview.previewUris.forEach { previewUri ->
-                                        AsyncImage(
+                                        PageAwareAsyncImage(
                                             model = coil3.request.ImageRequest.Builder(context)
                                                 .data(previewUri)
                                                 .crossfade(true)
@@ -1673,7 +1695,7 @@ fun AppearanceSettingsContent(
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                 ) {
                                     if (hasSplashWallpaper) {
-                                        AsyncImage(
+                                        PageAwareAsyncImage(
                                             model = coil3.request.ImageRequest.Builder(context)
                                                 .data(splashWallpaperUri)
                                                 .crossfade(true)
@@ -1733,7 +1755,7 @@ fun AppearanceSettingsContent(
         }
 
         item(key = "content_image_display_title") {
-            AppPreferenceSectionTitle("图片显示")
+            AppPreferenceSectionTitle(stringResource(R.string.appearance_image_display_section))
         }
         item(key = "content_image_display") {
             com.android.purebilibili.feature.settings.ContentImagePreferences()
@@ -1750,7 +1772,11 @@ fun AppearanceSettingsContent(
                     SettingsSingleChoicePreference(
                         icon = rememberSettingsSemanticIcon(SettingsIconRole.APP_LANGUAGE),
                         iconTint = AppContentColors.secondaryText(),
-                        title = "${appLanguageTitle}：$selectedAppLanguageLabel",
+                        title = stringResource(
+                            R.string.appearance_app_language_current_title,
+                            appLanguageTitle,
+                            selectedAppLanguageLabel,
+                        ),
                         subtitle = appLanguageSubtitle,
                         options = appLanguageOptions,
                         selectedValue = state.appLanguage,
@@ -1799,6 +1825,34 @@ fun AppearanceSettingsContent(
                         onSelectionChange = viewModel::setDisplayMode,
                     )
 
+                    AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
+                    SettingsItemAnchor("appearance.single_column_card_style") {
+                        val singleColumnCardStyle = homeConfiguration.singleColumnCardStyle
+                        SettingsSingleChoicePreference(
+                            icon = rememberSettingsSemanticIcon(SettingsIconRole.SINGLE_COLUMN_CARD_STYLE),
+                            title = context.getString(R.string.home_settings_single_column_style_title),
+                            subtitle = context.getString(when (singleColumnCardStyle) {
+                                SingleColumnCardStyle.HORIZONTAL -> R.string.home_settings_single_column_style_horizontal_desc
+                                SingleColumnCardStyle.LARGE_COVER -> R.string.home_settings_single_column_style_large_cover_desc
+                            }),
+                            options = SingleColumnCardStyle.entries.map { style ->
+                                AppSegmentOption(style, context.getString(when (style) {
+                                    SingleColumnCardStyle.HORIZONTAL -> R.string.home_settings_single_column_style_horizontal
+                                    SingleColumnCardStyle.LARGE_COVER -> R.string.home_settings_single_column_style_large_cover
+                                }))
+                            },
+                            selectedValue = singleColumnCardStyle,
+                            optionLeading = { value ->
+                                SettingsOptionPreviewThumb(SettingsOptionPreview.Feed(
+                                    columns = 1,
+                                    horizontalCards = value == SingleColumnCardStyle.HORIZONTAL,
+                                ))
+                            },
+                            onSelectionChange = { style ->
+                                scope.launch { SettingsManager.setSingleColumnCardStyle(context, style) }
+                            },
+                        )
+                    }
                     AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
                     SettingsItemAnchor(com.android.purebilibili.feature.settings.GRID_CUSTOMIZATION_SETTING_ID) {
                         AppSwitchPreference(
@@ -1944,8 +1998,8 @@ fun AppearanceSettingsContent(
                                 HomeFeedCardStyle.CURRENT -> R.string.home_settings_card_ratio_current
                                 HomeFeedCardStyle.OFFICIAL -> R.string.home_settings_card_ratio_official
                                 HomeFeedCardStyle.BILIPAI -> R.string.home_settings_card_ratio_bilipai
-                            }) + context.getString(R.string.home_settings_card_ratio_sync),
-                            options = HomeFeedCardStyle.entries.map {
+                            }) + context.getString(R.string.home_settings_card_ratio_global_scope),
+                            options = HomeFeedCardStyle.displayOrder.map {
                                 AppSegmentOption(it, context.getString(when (it) {
                                     HomeFeedCardStyle.CURRENT -> R.string.appearance_home_card_ratio_current_label
                                     HomeFeedCardStyle.OFFICIAL -> R.string.appearance_home_card_ratio_official_label
@@ -2068,11 +2122,16 @@ fun AppearanceSettingsContent(
                 AppPreferenceGroup(segment = AppPreferenceGroupSegment.LAST) {
                     com.android.purebilibili.feature.settings.RecommendRetentionPreference()
                     AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
+                    com.android.purebilibili.feature.settings.HomeBackgroundAutoRefreshPreference()
+                    AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
                     SettingsItemAnchor("appearance.home_refresh_count") {
                         AppSliderDialogPreference(
                             icon = rememberSettingsSemanticIcon(SettingsIconRole.REFRESH_COUNT),
                             title = settingItemTitle("appearance.home_refresh_count"),
-                            subtitle = "单次最多请求 ${homeConfiguration.homeRefreshCount} 条推荐内容，实际显示可能更少",
+                            subtitle = stringResource(
+                                R.string.home_settings_refresh_count_summary,
+                                homeConfiguration.homeRefreshCount,
+                            ),
                             value = homeConfiguration.homeRefreshCount.toFloat(),
                             onValueChange = { value ->
                                 scope.launch {
@@ -2081,7 +2140,12 @@ fun AppearanceSettingsContent(
                             },
                             valueRange = MIN_HOME_REFRESH_COUNT.toFloat()..MAX_HOME_REFRESH_COUNT.toFloat(),
                             steps = (MAX_HOME_REFRESH_COUNT - MIN_HOME_REFRESH_COUNT - 1).coerceAtLeast(0),
-                            valueFormatter = { value -> "${value.roundToInt()} 条" },
+                            valueFormatter = { value ->
+                                context.getString(
+                                    R.string.home_settings_refresh_count_value,
+                                    value.roundToInt(),
+                                )
+                            },
                         )
                     }
                     AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
@@ -2105,15 +2169,37 @@ fun AppearanceSettingsContent(
                     }
 
                     AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
+                    SettingsItemAnchor("appearance.refresh_locator_button_visible") {
+                        AppSwitchPreference(
+                            icon = rememberSettingsSemanticIcon(SettingsIconRole.REFRESH_LOCATOR_BUTTON),
+                            title = settingItemTitle("appearance.refresh_locator_button_visible", context),
+                            subtitle = context.getString(R.string.appearance_refresh_locator_button_description),
+                            checked = homeConfiguration.refreshLocatorButtonVisible,
+                            onCheckedChange = { visible ->
+                                scope.launch { SettingsManager.setRefreshLocatorButtonVisible(context, visible) }
+                            },
+                            iconTint = AppContentColors.secondaryText(),
+                        )
+                    }
+
+                    AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
                     SettingsItemAnchor("appearance.refresh_locator_duration") {
                         SettingsSingleChoicePreference(
                             icon = rememberSettingsSemanticIcon(SettingsIconRole.REFRESH_LOCATOR_DURATION),
                             title = settingItemTitle("appearance.refresh_locator_duration"),
-                            subtitle = "首页与动态的定位按钮可拖动，松手后记住位置并重新计时",
+                            subtitle = stringResource(R.string.home_settings_refresh_locator_duration_summary),
                             options = listOf(3, 5, 10, 30, 60, 0).map {
-                                AppSegmentOption(it, if (it == 0) "不自动收起" else "$it 秒")
+                                AppSegmentOption(
+                                    it,
+                                    if (it == 0) {
+                                        stringResource(R.string.home_settings_refresh_locator_never)
+                                    } else {
+                                        stringResource(R.string.home_settings_refresh_locator_seconds, it)
+                                    },
+                                )
                             },
                             selectedValue = homeConfiguration.refreshLocatorDurationSeconds,
+                            enabled = homeConfiguration.refreshLocatorButtonVisible,
                             onSelectionChange = { seconds ->
                                 scope.launch {
                                     SettingsManager.setRefreshLocatorDurationSeconds(context, seconds)
@@ -2503,7 +2589,7 @@ fun AppearanceSettingsContent(
                                 onClick = {
                                     scope.launch {
                                         BackToTopSettingsStore.resetCustomOffset(context)
-                                        android.widget.Toast.makeText(context, context.getString(R.string.appearance_back_to_top_reset_toast), android.widget.Toast.LENGTH_SHORT).show()
+                                        AppStatusPillBus.showOrToast(context, context.getString(R.string.appearance_back_to_top_reset_toast))
                                     }
                                 },
                                 iconTint = AppContentColors.secondaryText(),
@@ -2531,6 +2617,19 @@ fun AppearanceSettingsContent(
                         }
 
                         AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsItemAnchor("appearance.video_card_open_up_space") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsVector(R.drawable.ph_user_24, R.drawable.ms_person_24),
+                                title = settingItemTitle("appearance.video_card_open_up_space", context),
+                                subtitle = context.getString(R.string.appearance_card_open_up_space_summary),
+                                checked = homeConfiguration.videoCardOpenUpSpace,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { SettingsManager.setVideoCardOpenUpSpace(context, enabled) }
+                                },
+                            )
+                        }
+
+                        AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
                         SettingsItemAnchor("appearance.show_profile_edit_button") {
                             AppSwitchPreference(
                                 icon = rememberSettingsVector(R.drawable.ph_note_pencil_24, R.drawable.ms_edit_note_24),
@@ -2549,6 +2648,44 @@ fun AppearanceSettingsContent(
                                 iconTint = AppContentColors.secondaryText()
                             )
                         }
+
+                        AppPreferenceDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsItemAnchor("appearance.sleep_reminder") {
+                            val effectiveMinutes = if (sleepReminderConfig.bedtimeMinutesOfDay >= 0) {
+                                sleepReminderConfig.bedtimeMinutesOfDay
+                            } else {
+                                22 * 60 + 30
+                            }
+                            val formattedTime = com.android.purebilibili.feature.home.formatSleepReminderTime(effectiveMinutes)
+                            val todayNightKey = remember(sleepReminderConfig.dismissedNightKey) {
+                                com.android.purebilibili.feature.home.resolveSleepReminderNightKey(java.time.LocalDateTime.now())
+                            }
+                            val isDismissedTonight = sleepReminderConfig.enabled &&
+                                sleepReminderConfig.dismissedNightKey == todayNightKey
+                            val subtitleText = if (!sleepReminderConfig.enabled) {
+                                context.getString(R.string.w8h_sleep_reminder_settings_off)
+                            } else {
+                                val base = context.getString(R.string.w8h_sleep_reminder_settings_on_fmt, formattedTime)
+                                if (isDismissedTonight) {
+                                    base + context.getString(R.string.w8h_sleep_reminder_settings_dismissed_suffix)
+                                } else {
+                                    base
+                                }
+                            }
+                            AppPreference(
+                                icon = rememberSettingsVector(R.drawable.ph_moon_stars_24, R.drawable.ms_dark_mode_24),
+                                title = settingItemTitle("appearance.sleep_reminder"),
+                                subtitle = subtitleText,
+                                value = if (sleepReminderConfig.enabled) {
+                                    formattedTime
+                                } else {
+                                    context.getString(R.string.w15_off)
+                                },
+                                showChevron = true,
+                                onClick = { showSleepReminderDialog = true },
+                                iconTint = AppContentColors.secondaryText(),
+                            )
+                        }
                     }
                 }
             }
@@ -2565,11 +2702,53 @@ fun AppearanceSettingsContent(
     }
     }
 
+    if (showSleepReminderDialog) {
+        val isDarkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme()
+        com.android.purebilibili.feature.home.HomeSleepReminderDialog(
+            config = sleepReminderConfig,
+            onDismissRequest = { showSleepReminderDialog = false },
+            onSave = { enabled, bedtimeMinutes ->
+                scope.launch {
+                    SettingsManager.setSleepReminderEnabled(context, enabled)
+                    SettingsManager.setSleepReminderBedtimeMinutes(context, bedtimeMinutes)
+                    if (enabled) {
+                        SettingsManager.dismissSleepReminderForNight(context, "")
+                    }
+                    showSleepReminderDialog = false
+                }
+            },
+            onDismissTonight = {},
+            showDismissTonightButton = false,
+            onPreviewBanner = {
+                showSleepReminderDialog = false
+                showSleepReminderPreview = true
+            },
+            onSwitchToDarkMode = if (!isDarkTheme) {
+                {
+                    scope.launch {
+                        SettingsManager.setThemeMode(context, AppThemeMode.DARK)
+                        AppStatusPillBus.showOrToast(
+                            context,
+                            context.getString(R.string.w8h_sleep_reminder_switched_dark_toast),
+                        )
+                    }
+                }
+            } else null,
+        )
+    }
+
+    if (showSleepReminderPreview) {
+        com.android.purebilibili.feature.home.HomeSleepReminderBannerPreviewDialog(
+            config = sleepReminderConfig,
+            onDismissRequest = { showSleepReminderPreview = false },
+        )
+    }
+
     if (showMd3ColorPickerDialog) {
         ThemeCustomColorPickerDialog(
             initialHex = state.md3CustomColorHex,
             paletteStyle = state.colorStyle,
-            colorSpec = state.colorSpec,
+            colorSpec = effectiveColorSpec,
             colorContrast = state.colorContrast,
             seedPaletteStyle = state.seedPaletteStyle,
             previewConfiguration = palettePreviewConfiguration,
@@ -2587,7 +2766,7 @@ fun AppearanceSettingsContent(
             initialHex = target.read(themeRoleOverrides),
             roleTarget = target,
             paletteStyle = state.colorStyle,
-            colorSpec = state.colorSpec,
+            colorSpec = effectiveColorSpec,
             colorContrast = state.colorContrast,
             seedPaletteStyle = state.seedPaletteStyle,
             previewConfiguration = palettePreviewConfiguration,
@@ -2812,9 +2991,9 @@ internal fun ThemeRoleModeEditor(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.appearance_theme_preview_primary), color = finalScheme.onSurface)
-                Text(stringResource(R.string.appearance_theme_preview_secondary), color = finalScheme.onSurfaceVariant)
-                Text(stringResource(R.string.appearance_theme_preview_selected), color = finalScheme.onSecondaryContainer,
+                AppText(stringResource(R.string.appearance_theme_preview_primary), color = finalScheme.onSurface)
+                AppText(stringResource(R.string.appearance_theme_preview_secondary), color = finalScheme.onSurfaceVariant)
+                AppText(stringResource(R.string.appearance_theme_preview_selected), color = finalScheme.onSecondaryContainer,
                     modifier = Modifier.background(finalScheme.secondaryContainer,
                         AppShapes.container(ContainerLevel.Field)).padding(8.dp))
             }
@@ -2873,60 +3052,6 @@ internal fun shouldEmitMd3ColorPickerSelectionHaptic(
     minIntervalMs: Long = MD3_COLOR_PICKER_HAPTIC_MIN_INTERVAL_MS
 ): Boolean {
     return lastFeedbackAtMs <= 0L || nowMs - lastFeedbackAtMs >= minIntervalMs
-}
-
-private data class Md3ColorPickerSliderPositions(
-    val hue: Float,
-    val saturation: Float,
-    val brightness: Float
-)
-
-private fun resolveMd3ColorPickerSliderPositions(color: Color): Md3ColorPickerSliderPositions {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
-    return Md3ColorPickerSliderPositions(
-        hue = (hsv[0] / 360f).coerceIn(0f, 1f),
-        saturation = hsv[1].coerceIn(0f, 1f),
-        brightness = hsv[2].coerceIn(0f, 1f)
-    )
-}
-
-@Composable
-private fun Md3ColorPickerSliderFrame(
-    position: Float,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    val layout = resolveMd3ColorPickerSliderLayout()
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(layout.frameHeight)
-    ) {
-        val thumbDiameter = layout.thumbRadius * 2
-        val thumbTravelWidth = if (maxWidth > thumbDiameter) maxWidth - thumbDiameter else 0.dp
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = layout.horizontalPadding)
-                .fillMaxWidth()
-                .height(layout.trackHeight)
-        ) {
-            content()
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = thumbTravelWidth * position.coerceIn(0f, 1f))
-                .size(thumbDiameter)
-                .background(Color.White, CircleShape)
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
-                    shape = CircleShape
-                )
-        )
-    }
 }
 
 
@@ -3060,7 +3185,7 @@ private fun resolveAppUiScaleSegmentOptions(): List<AppSegmentOption<AppUiScaleP
 }
 
 private fun resolveAppDpiOverrideSegmentOptions(): List<AppSegmentOption<Int>> {
-    return listOf(90, 95, 100, 105, 110).map { percent ->
+    return listOf(90, 95, 100, 105, 110, 115).map { percent ->
         AppSegmentOption(value = percent, label = "$percent%")
     }
 }
@@ -3074,7 +3199,7 @@ private fun resolveDpiOverrideSubtitle(
     val modeLabel = if (currentOverridePercent > 0) {
         context.getString(R.string.appearance_display_scale_current, currentOverridePercent)
     } else {
-        context.getString(R.string.appearance_display_scale_follow_system)
+        context.getString(R.string.appearance_display_scale_use_preset)
     }
     return context.getString(
         R.string.appearance_display_metrics_system,
@@ -3111,4 +3236,37 @@ internal fun resolveDisplayedAppDpiPercent(
     } else {
         DEFAULT_APP_DPI_OVERRIDE_PERCENT
     }
+}
+
+@Composable
+private fun rememberAppFontPicker(viewModel: SettingsViewModel): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                importAppFontFromUri(context, uri)
+            }
+                .onSuccess { imported ->
+                    viewModel.setAppFontFile(imported.fileName, imported.displayName)
+                    val coverageNotice = resolveAppFontCoverageNotice(imported.coversCjk)
+                    val message = if (coverageNotice == null) {
+                        context.getString(R.string.appearance_font_imported, imported.displayName)
+                    } else {
+                        context.getString(R.string.appearance_font_imported_coverage, imported.displayName, coverageNotice)
+                    }
+                    AppStatusPillBus.showOrToast(context, message)
+                }
+                .onFailure { error ->
+                    AppStatusPillBus.showOrToast(
+                        context,
+                        error.message ?: context.getString(R.string.appearance_font_import_failed),
+                    )
+                }
+        }
+    }
+    return { fontPickerLauncher.launch(arrayOf("*/*")) }
 }

@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 private const val TAG = "PlaybackMediaCache"
 private const val PLAYBACK_MEDIA_CACHE_DIR = "playback_media_cache"
@@ -71,6 +73,15 @@ internal fun buildPlaybackCacheKey(uri: Uri, explicitKey: String?): String {
     return buildPlaybackCacheKey(rawUri = uri.toString(), explicitKey = null)
 }
 
+private fun isBilibiliMediaMirrorHost(host: String): Boolean {
+    val normalized = host.lowercase()
+    return normalized == "bilivideo.com" || normalized.endsWith(".bilivideo.com") ||
+        normalized == "bilivideo.cn" || normalized.endsWith(".bilivideo.cn") ||
+        normalized == "bilivideo.net" || normalized.endsWith(".bilivideo.net") ||
+        normalized == "akamaized.net" || normalized.endsWith(".akamaized.net") ||
+        normalized == "hdslb.com" || normalized.endsWith(".hdslb.com")
+}
+
 internal fun buildPlaybackCacheKey(rawUri: String, explicitKey: String?): String {
     if (!explicitKey.isNullOrBlank()) return explicitKey
     val parsed = runCatching { URI(rawUri) }.getOrNull()
@@ -78,7 +89,13 @@ internal fun buildPlaybackCacheKey(rawUri: String, explicitKey: String?): String
     val host = parsed?.host
     val path = parsed?.rawPath
     return if (!scheme.isNullOrBlank() && !host.isNullOrBlank() && !path.isNullOrBlank()) {
-        "$scheme://$host$path"
+        // B 站同源 UPOS 镜像节点共享 /upgcxcode/... 规范路径（含 cid、轨类型与编码 ID），
+        // 剥离镜像 host 后预取、切源与链接刷新可复用同一份 SimpleCache 分片。
+        if (isBilibiliMediaMirrorHost(host) && path.startsWith("/upgcxcode/")) {
+            "bili-upgcxcode://$path"
+        } else {
+            "$scheme://$host$path"
+        }
     } else {
         rawUri
     }
@@ -286,11 +303,16 @@ internal object PlaybackMediaCache {
         position: Long,
         length: Long,
         onCancelUpstream: (() -> Unit)? = null,
+        entryHead: Boolean = false,
     ) {
         if (length <= 0L) return
+        currentCoroutineContext().ensureActive()
         val cache = getOrCreateCache(context) ?: return
+        if (cache.isCached(cacheKey, position, length)) return
+        currentCoroutineContext().ensureActive()
         val activeUpstream = AtomicReference<CdnPlaybackDataSource?>()
-        val cancelableFactory = DataSource.Factory {
+        // 当前视频入场时缓冲本来就是零，首段走可取消的单连接，不进入会因低缓冲退让的后台分片队列。
+        val cancelableFactory = if (entryHead) upstreamFactory else DataSource.Factory {
             CdnPlaybackDataSource(
                 upstream = upstreamFactory.createDataSource(),
                 background = true,
@@ -365,7 +387,7 @@ internal object PlaybackMediaCache {
             simpleCache?.release()
             simpleCache = null
             val directory = cacheDir(context)
-            check(!directory.exists() || directory.deleteRecursively()) { "部分媒体分片缓存无法清理" }
+            check(!directory.exists() || directory.deleteRecursively()) { localizedString(R.string.w17_cache_media_partial, "部分媒体分片缓存无法清理") }
             Logger.d(TAG, "播放器媒体缓存已清理")
         }.onFailure { error ->
             Logger.w(TAG, "播放器媒体缓存清理失败: ${error.message}")

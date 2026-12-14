@@ -60,6 +60,7 @@ internal class InlineStatusBarImage(
 @Stable
 internal class InlineVideoStatusBarState(
     val enabled: Boolean,
+    val height: Dp,
     val collapseProgress: State<Float>,
     val targetCid: Long,
     val coverImage: MutableState<InlineStatusBarImage?>,
@@ -71,6 +72,7 @@ internal class InlineVideoStatusBarState(
 @Composable
 internal fun rememberInlineVideoStatusBarState(
     enabled: Boolean,
+    height: Dp,
     bvid: String,
     cid: Long,
     player: Player,
@@ -79,8 +81,8 @@ internal fun rememberInlineVideoStatusBarState(
     val cover = remember(bvid) { mutableStateOf<InlineStatusBarImage?>(null) }
     // 重测可以替换进度对象，同一媒体仍保留最后一次有效采样。
     val frame = remember(bvid, cid, player) { mutableStateOf<ImageBitmap?>(null) }
-    return remember(enabled, cid, collapseProgress, cover, frame) {
-        InlineVideoStatusBarState(enabled, collapseProgress, cid, cover, frame)
+    return remember(enabled, height, cid, collapseProgress, cover, frame) {
+        InlineVideoStatusBarState(enabled, height, collapseProgress, cid, cover, frame)
     }
 }
 
@@ -105,15 +107,15 @@ internal fun InlineVideoStatusBarBackdrop(
     residentCover: State<InlineStatusBarImage?>,
     openingCover: InlineStatusBarImage?,
     darkStatusBarIcons: MutableState<Boolean>?,
-    height: Dp,
     modifier: Modifier = Modifier,
+    scrimAlpha: Float = InlineStatusBarScrimAlpha,
 ) {
-    if (!state.enabled || height.value <= 0f) return
+    if (!state.enabled || state.height.value <= 0f) return
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
+            .height(state.height)
             .background(Color.Black),
     ) {
         val cover = remember(state.coverImage, residentCover, openingCover) {
@@ -131,6 +133,8 @@ internal fun InlineVideoStatusBarBackdrop(
         val coverDimFilter = rememberContentImageDimFilter()
         val hazeState = rememberRecoverableHazeState()
         val hazeStyle = remember { resolveVideoStatusBarAmbientHazeStyle() }
+        // 番剧顶部条位于播放器外侧，直接绘制画面顶边，避免返回形变时混用两套窗口坐标。
+        val videoBoundsInWindow = state.videoBoundsInWindow
         var stripBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
         var stripHeightToWidth by remember { mutableFloatStateOf(0f) }
         if (darkStatusBarIcons != null && rememberVisualWorkActive()) {
@@ -148,7 +152,11 @@ internal fun InlineVideoStatusBarBackdrop(
                 // 裁剪离屏效果，避免 GPU 在相邻视频面上绘出模糊层的边缘。
                 .clipToBounds()
                 .onSizeChanged { stripHeightToWidth = if (it.width > 0) it.height.toFloat() / it.width else 0f }
-                .onGloballyPositioned { stripBoundsInWindow = it.boundsInWindow() }
+                .then(
+                    if (videoBoundsInWindow != null) {
+                        Modifier.onGloballyPositioned { stripBoundsInWindow = it.boundsInWindow() }
+                    } else Modifier
+                )
                 .graphicsLayer { alpha = 1f - state.collapseProgress.value },
         ) {
             Box(
@@ -162,7 +170,7 @@ internal fun InlineVideoStatusBarBackdrop(
                                 drawTopEdge(
                                     painter = livePainter,
                                     stripBounds = stripBoundsInWindow,
-                                    videoBounds = state.videoBoundsInWindow?.invoke(),
+                                    videoBounds = videoBoundsInWindow?.invoke(),
                                 )
                             } else {
                                 val image = cover.value ?: return@onDrawBehind
@@ -185,7 +193,7 @@ internal fun InlineVideoStatusBarBackdrop(
                         surfaceType = BlurSurfaceType.GENERIC,
                         blurStyleOverride = hazeStyle,
                     )
-                    .background(Color.Black.copy(alpha = InlineStatusBarScrimAlpha)),
+                    .background(Color.Black.copy(alpha = scrimAlpha)),
             )
         }
     }

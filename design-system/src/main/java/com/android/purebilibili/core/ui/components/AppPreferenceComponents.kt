@@ -2,6 +2,8 @@ package com.android.purebilibili.core.ui.components
 
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.ProvideAppEntryIconColors
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.designsystem.R
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -137,6 +139,7 @@ fun AppPreference(
     onCopyRequest: ((text: String, label: String?) -> Unit)? = null,
     showChevron: Boolean = true,
     contentModifier: Modifier = Modifier,
+    leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: @Composable (() -> Unit)? = null,
 ) = AdaptivePreferenceContent(
     icon = icon,
@@ -156,6 +159,7 @@ fun AppPreference(
     onCopyRequest = onCopyRequest,
     showChevron = showChevron,
     contentModifier = contentModifier,
+    leadingContent = leadingContent,
     trailingContent = trailingContent,
 )
 
@@ -194,7 +198,7 @@ fun AppSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "搜索",
+    placeholder: String = stringResource(R.string.ds_search),
     onSearch: () -> Unit = {},
     onClear: () -> Unit = { onQueryChange("") },
     presentation: AppSearchFieldPresentation = AppSearchFieldPresentation.STANDARD,

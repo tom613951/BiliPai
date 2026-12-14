@@ -1,6 +1,8 @@
 // File: feature/video/ui/components/DanmakuSettingsPanel.kt
 package com.android.purebilibili.feature.video.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.liquidControlThemeColor
 import com.android.purebilibili.core.ui.AppContentColors
@@ -77,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 
 enum class DanmakuSettingsPanelAnchor {
@@ -267,6 +270,7 @@ fun DanmakuSettingsPanel(
     onExportDanmaku: ((com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat) -> Unit)? = null,
     displayArea: Float = 0.5f,
     strokeWidth: Float = 1.5f,
+    textColor: Int = 0,
     lineHeight: Float = 1.6f,
     scrollDurationSeconds: Float = 7.0f,
     staticDurationSeconds: Float = 4.0f,
@@ -297,6 +301,7 @@ fun DanmakuSettingsPanel(
     onSpeedChange: (Float) -> Unit,
     onDisplayAreaChange: (Float) -> Unit = {},
     onStrokeWidthChange: (Float) -> Unit = {},
+    onTextColorChange: (Int) -> Unit = {},
     onLineHeightChange: (Float) -> Unit = {},
     onScrollDurationSecondsChange: (Float) -> Unit = {},
     onStaticDurationSecondsChange: (Float) -> Unit = {},
@@ -362,7 +367,6 @@ fun DanmakuSettingsPanel(
         isFullscreen = isFullscreen,
         layoutPolicy = layoutPolicy,
         onDismiss = onDismiss,
-        blurContainerOnly = isFullscreen && layoutPolicy.anchor == DanmakuSettingsPanelAnchor.End,
     ) { requestPanelDismiss ->
             DanmakuSettingsPanelFrame(
                 layoutPolicy = layoutPolicy,
@@ -374,70 +378,70 @@ fun DanmakuSettingsPanel(
                 val extraScroll = rememberScrollState()
                 DanmakuSettingsPanelBody(
                     onDismiss = requestPanelDismiss,
-                    title = if (showExtraSettings) "弹幕高级设置" else "弹幕设置",
+                    title = stringResource(if (showExtraSettings) R.string.vp_dm_title_advanced else R.string.vp_dm_title_basic),
                     scrollState = if (showExtraSettings) extraScroll else mainScroll,
                     onBack = if (glass && showExtraSettings) ({ showExtraSettings = false }) else null,
                 ) {
                     if (!showExtraSettings) {
                         if (com.android.purebilibili.feature.video.ui.section.LocalUseTabletDanmakuStyle.current) {
                             AppText(
-                                "平板非全屏与全屏共用以下弹幕样式",
+                                stringResource(R.string.vp_dm_tablet_shared_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = panelColors.supportingColor,
                             )
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            AppText("屏蔽规则", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            if (showBlockRuleEditor) AppTextButton(onClick = { showBlockManager = true }) { AppText("屏蔽管理($totalBlockRuleCount)") }
+                            AppText(stringResource(R.string.vp_dm_block_rules), modifier = Modifier.weight(1f), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
+                            if (showBlockRuleEditor) AppTextButton(onClick = { showBlockManager = true }) { AppText(stringResource(R.string.vp_dm_block_manage_count, totalBlockRuleCount)) }
                         }
-                        DanmakuSliderItem(
-                            label = "智能云屏蔽", value = weightFilterLevel.toFloat(),
-                            valueRange = 0f..11f, steps = 10,
-                            displayValue = { "${it.roundToInt()} 级" },
-                            onValueChange = { onWeightFilterLevelChange(it.roundToInt()) },
-                            colors = panelColors, resetValue = 0f,
-                        )
-                        AppText("按类型屏蔽")
+                        DanmakuCloudFilterSlider(weightFilterLevel, onWeightFilterLevelChange)
+                        AppText(stringResource(R.string.vp_dm_filter_by_type))
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowScroll, { onAllowScrollChange(!allowScroll) }, label = { AppText("滚动") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowTop, { onAllowTopChange(!allowTop) }, label = { AppText("顶部") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowBottom, { onAllowBottomChange(!allowBottom) }, label = { AppText("底部") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowColorful, { onAllowColorfulChange(!allowColorful) }, label = { AppText("彩色") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowSpecial, { onAllowSpecialChange(!allowSpecial) }, label = { AppText("高级") })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowScroll, { onAllowScrollChange(!allowScroll) }, label = { AppText(stringResource(R.string.vp_dm_type_scroll)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowTop, { onAllowTopChange(!allowTop) }, label = { AppText(stringResource(R.string.vp_dm_type_top)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowBottom, { onAllowBottomChange(!allowBottom) }, label = { AppText(stringResource(R.string.vp_dm_type_bottom)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowColorful, { onAllowColorfulChange(!allowColorful) }, label = { AppText(stringResource(R.string.vp_dm_type_color)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(!allowSpecial, { onAllowSpecialChange(!allowSpecial) }, label = { AppText(stringResource(R.string.vp_dm_type_special)) })
                         }
-                        AppText("其他")
+                        AppText(stringResource(R.string.vp_dm_other))
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            com.android.purebilibili.core.ui.components.AppFilterChip(massiveMode, { onMassiveModeChange(!massiveMode) }, label = { AppText("海量弹幕") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(staticDanmakuToScroll, { onStaticDanmakuToScrollChange(!staticDanmakuToScroll) }, label = { AppText("固定转滚动") })
-                            com.android.purebilibili.core.ui.components.AppFilterChip(scrollFixedVelocity, { onScrollFixedVelocityChange(!scrollFixedVelocity) }, label = { AppText("滚动弹幕固定速度") })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(massiveMode, { onMassiveModeChange(!massiveMode) }, label = { AppText(stringResource(R.string.vp_dm_massive_mode)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(staticDanmakuToScroll, { onStaticDanmakuToScrollChange(!staticDanmakuToScroll) }, label = { AppText(stringResource(R.string.vp_dm_static_to_scroll)) })
+                            com.android.purebilibili.core.ui.components.AppFilterChip(scrollFixedVelocity, { onScrollFixedVelocityChange(!scrollFixedVelocity) }, label = { AppText(stringResource(R.string.vp_dm_scroll_fixed_velocity)) })
                         }
-                        DanmakuSliderItem("显示区域", displayArea, 0.1f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onDisplayAreaChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DISPLAY_AREA, steps = 8, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.DISPLAY_AREA, next) } })
-                        DanmakuSliderItem("不透明度", opacity, 0f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onOpacityChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_OPACITY, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.OPACITY, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_display_area), displayArea, 0.1f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onDisplayAreaChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DISPLAY_AREA, steps = 8, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.DISPLAY_AREA, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_opacity), opacity, 0f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onOpacityChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_OPACITY, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.OPACITY, next) } })
                         DanmakuSliderItem(
-                            "滚动速度", speed, 0.5f..3f,
+                            stringResource(R.string.vp_dm_scroll_speed), speed, 0.5f..3f,
                             displayValue = { "${(it * 100).roundToInt()}%" },
                             onValueChange = onSpeedChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SPEED,
                             onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SPEED, next) } },
                         )
-                        DanmakuSliderItem("字体粗细", fontWeight.toFloat(), 1f..9f, displayValue = { "${it.roundToInt()}" }, onValueChange = { onFontWeightChange(it.roundToInt()) }, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT.toFloat(), steps = 7, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_WEIGHT, next) } })
-                        DanmakuSliderItem("描边粗细", strokeWidth, 0f..5f, displayValue = { "$it" }, onValueChange = onStrokeWidthChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH, steps = 9, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STROKE_WIDTH, next) } })
-                        DanmakuSliderItem("字体大小", inlineFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onInlineFontScaleChange ?: onFontScaleChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE,
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_font_weight), fontWeight.toFloat(), 1f..9f, displayValue = { "${it.roundToInt()}" }, onValueChange = { onFontWeightChange(it.roundToInt()) }, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT.toFloat(), steps = 7, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_WEIGHT, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_stroke_width), strokeWidth, 0f..5f, displayValue = { "$it" }, onValueChange = onStrokeWidthChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH, steps = 9, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STROKE_WIDTH, next) } })
+                        DanmakuTextColorSelector(
+                            selectedColor = textColor,
+                            onColorSelected = onTextColorChange,
+                            titleColor = panelColors.titleColor,
+                            supportingColor = panelColors.supportingColor,
+                        )
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_font_size), inlineFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onInlineFontScaleChange ?: onFontScaleChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE,
                             onValuePreview = if (onInlineFontScaleChange == null) onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_SCALE, next) } } else null)
                         onFullscreenFontScaleChange?.let { change ->
-                            DanmakuSliderItem("全屏字体大小", fullscreenFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = change, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE)
+                            DanmakuSliderItem(stringResource(R.string.vp_dm_fullscreen_font_size), fullscreenFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = change, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE)
                         }
-                        DanmakuSliderItem("滚动弹幕时长", scrollDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onScrollDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SCROLL_DURATION, next) } })
-                        DanmakuSliderItem("静态弹幕时长", staticDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onStaticDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STATIC_DURATION, next) } })
-                        DanmakuSliderItem("弹幕行高", lineHeight, 1f..3f, displayValue = { "$it" }, onValueChange = onLineHeightChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.LINE_HEIGHT, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_scroll_duration), scrollDurationSeconds, 1f..50f, displayValue = { settingsContext.getString(R.string.vp_dm_duration_sec, it.toString()) }, onValueChange = onScrollDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SCROLL_DURATION, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_static_duration), staticDurationSeconds, 1f..50f, displayValue = { settingsContext.getString(R.string.vp_dm_duration_sec, it.toString()) }, onValueChange = onStaticDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STATIC_DURATION, next) } })
+                        DanmakuSliderItem(stringResource(R.string.vp_dm_line_height), lineHeight, 1f..3f, displayValue = { "$it" }, onValueChange = onLineHeightChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.LINE_HEIGHT, next) } })
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            AppText("时间轴偏移", style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
+                            AppText(stringResource(R.string.vp_dm_time_offset), style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
                             AppText(
                                 com.android.purebilibili.feature.video.danmaku.formatDanmakuTimeOffsetLabel(timeOffsetMs),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
                                 color = if (timeOffsetMs != 0L) MaterialTheme.colorScheme.primary else panelColors.supportingColor,
                             )
                         }
@@ -456,7 +460,7 @@ fun DanmakuSettingsPanel(
                                 com.android.purebilibili.core.ui.components.AppFilterChip(
                                     selected = true,
                                     onClick = { onTimeOffsetMsChange(0L) },
-                                    label = { AppText("归零") },
+                                    label = { AppText(stringResource(R.string.vp_dm_reset_zero)) },
                                 )
                             }
                         }
@@ -466,7 +470,7 @@ fun DanmakuSettingsPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                AppText("导出弹幕", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
+                                AppText(stringResource(R.string.vp_dm_export), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
                                 com.android.purebilibili.core.ui.components.AppFilterChip(
                                     selected = false,
                                     onClick = { onExportDanmaku(com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.XML) },
@@ -479,36 +483,36 @@ fun DanmakuSettingsPanel(
                                 )
                             }
                         }
-                        DanmakuSettingsAction("高级设置", onClick = { showExtraSettings = true })
+                        DanmakuSettingsAction(stringResource(R.string.vp_dm_advanced_btn), onClick = { showExtraSettings = true })
                     } else if (glass) {
                         if (onShowDanmakuPool != null) {
-                            DanmakuSettingsAction("查看弹幕列表", onClick = {
+                            DanmakuSettingsAction(stringResource(R.string.vp_dm_view_list), onClick = {
                                 onDismiss()
                                 onShowDanmakuPool()
                             })
                         }
-                        DanmakuSettingsSectionTitle("合并重复弹幕")
-                        DanmakuSettingsToggle("合并重复弹幕", mergeDuplicates, onMergeDuplicatesChange)
-                        AppText("首条锚定窗口，合并并累加点赞", style = MaterialTheme.typography.bodySmall, color = panelColors.supportingColor)
+                        DanmakuSettingsSectionTitle(stringResource(R.string.vp_dm_merge_duplicates))
+                        DanmakuSettingsToggle(stringResource(R.string.vp_dm_merge_duplicates), mergeDuplicates, onMergeDuplicatesChange)
+                        AppText(stringResource(R.string.vp_dm_merge_duplicates_desc), style = MaterialTheme.typography.bodySmall, color = panelColors.supportingColor)
                         if (mergeDuplicates) {
-                            DanmakuSliderItem("合并窗口", duplicateMergeWindowMs.toFloat(), 1000f..15000f,
+                            DanmakuSliderItem(stringResource(R.string.vp_dm_merge_window), duplicateMergeWindowMs.toFloat(), 1000f..15000f,
                                 steps = 139, displayValue = { "${it.roundToInt()}ms" },
                                 onValueChange = { onDuplicateMergeWindowMsChange(it.roundToInt()) }, colors = panelColors, resetValue = 15000f)
-                            DanmakuSliderItem("计数阈值", duplicateMergeCountThreshold.toFloat(), 2f..10f,
-                                steps = 7, displayValue = { "${it.roundToInt()} 条" },
+                            DanmakuSliderItem(stringResource(R.string.vp_dm_merge_threshold), duplicateMergeCountThreshold.toFloat(), 2f..10f,
+                                steps = 7, displayValue = { settingsContext.getString(R.string.vp_dm_count_items, it.roundToInt()) },
                                 onValueChange = { onDuplicateMergeCountThresholdChange(it.roundToInt()) }, colors = panelColors, resetValue = 2f)
                         }
                         val duplicateSuppressThreshold by remember(settingsContext) {
                             SettingsManager.getDanmakuDuplicateSuppressThreshold(settingsContext)
                         }.collectAsStateWithLifecycle(initialValue = 0)
                         DanmakuSliderItem(
-                            "屏蔽大量重复",
+                            stringResource(R.string.vp_dm_block_excess_repeat),
                             duplicateSuppressThreshold.toFloat(),
                             0f..20f,
                             steps = 19,
                             displayValue = { v ->
                                 val n = v.roundToInt()
-                                if (n < 2) "关闭" else "≥$n 条屏蔽"
+                                if (n < 2) settingsContext.getString(R.string.vp_dm_off) else settingsContext.getString(R.string.vp_dm_block_excess_threshold, n)
                             },
                             onValueChange = { v ->
                                 val target = v.roundToInt().let { if (it == 1) 2 else it }
@@ -520,18 +524,18 @@ fun DanmakuSettingsPanel(
                             resetValue = 0f,
                         )
                         if (showAdvancedSection || showSmartOcclusionSection) {
-                            DanmakuSettingsSectionTitle("显示与避让")
+                            DanmakuSettingsSectionTitle(stringResource(R.string.vp_dm_section_display_avoid))
                             if (showAdvancedSection) {
-                                DanmakuSettingsToggle("显示计数弹幕", hotDanmakuEnabled, { enabled ->
+                                DanmakuSettingsToggle(stringResource(R.string.vp_dm_hot_bar_toggle), hotDanmakuEnabled, { enabled ->
                                     settingsScopeCoroutine.launch { SettingsManager.setDanmakuHotBarEnabled(settingsContext, enabled) }
                                 })
                             }
                             if (showSmartOcclusionSection) {
-                                DanmakuSettingsToggle("智能弹幕遮罩", smartOcclusion, onSmartOcclusionChange)
+                                DanmakuSettingsToggle(stringResource(R.string.vp_dm_smart_occlusion), smartOcclusion, onSmartOcclusionChange)
                             }
                         }
                         if (configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
-                            DanmakuSettingsSectionTitle("竖屏弹幕显示区域")
+                            DanmakuSettingsSectionTitle(stringResource(R.string.vp_dm_portrait_area_title))
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 PortraitDanmakuDisplayAreaMode.entries.forEach { mode ->
                                     com.android.purebilibili.core.ui.components.AppFilterChip(
@@ -547,13 +551,13 @@ fun DanmakuSettingsPanel(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        DanmakuSettingsSectionTitle("互动与屏蔽")
-                        DanmakuSettingsToggle("视频内互动提示", !hideInteractiveCommands, { onHideInteractiveCommandsChange(!it) })
+                        DanmakuSettingsSectionTitle(stringResource(R.string.vp_dm_section_interaction_block))
+                        DanmakuSettingsToggle(stringResource(R.string.vp_dm_interactive_prompts), !hideInteractiveCommands, { onHideInteractiveCommandsChange(!it) })
                         if (showBlockRuleEditor) {
-                            DanmakuSettingsAction("屏蔽管理($totalBlockRuleCount)", onClick = { showBlockManager = true })
+                            DanmakuSettingsAction(stringResource(R.string.vp_dm_block_manage_count, totalBlockRuleCount), onClick = { showBlockManager = true })
                         }
                     } else {
-                        DanmakuSettingsAction("返回常用设置", onClick = { showExtraSettings = false })
+                        DanmakuSettingsAction(stringResource(R.string.vp_dm_back_basic), onClick = { showExtraSettings = false })
 
                     if (showSectionBasic && onShowDanmakuPool != null) {
                         AppSurface(
@@ -583,13 +587,13 @@ fun DanmakuSettingsPanel(
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                      AppText(
-                                        text = "查看弹幕列表",
+                                        text = stringResource(R.string.vp_dm_view_list),
                                         color = panelColors.titleColor,
                                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                     )
                                 }
                                 AppText(
-                                    text = "搜索 · 筛选 · 跳转",
+                                    text = stringResource(R.string.vp_dm_view_list_sub),
                                     color = panelColors.supportingColor,
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -614,7 +618,7 @@ fun DanmakuSettingsPanel(
                             )
                         ) {
                             DanmakuSliderItem(
-                                label = if (isFullscreenStyle) "字体" else "字体大小",
+                                label = stringResource(if (isFullscreenStyle) R.string.vp_dm_font_size_short else R.string.vp_dm_font_size),
                                 value = fontScale,
                                 valueRange = 0.3f..2f,
                                 displayValue = { "${(it * 100).toInt()}%" },
@@ -630,7 +634,7 @@ fun DanmakuSettingsPanel(
                             )
                             if (isFullscreenStyle && showAdvancedSection) {
                                 DanmakuSliderItem(
-                                    label = "滚动弹幕时长",
+                                    label = stringResource(R.string.vp_dm_scroll_duration),
                                     value = scrollDurationSeconds,
                                     valueRange = 2f..15f,
                                     displayValue = { "${it.roundToInt()}s" },
@@ -642,10 +646,10 @@ fun DanmakuSettingsPanel(
                                     fullscreenStyle = true,
                                     resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS,
                                     tickCount = 20,
-                                    valueText = { String.format("%.1f 秒", it) }
+                                    valueText = { settingsContext.getString(R.string.vp_dm_duration_sec_fmt, it) }
                                 )
                                 DanmakuSliderItem(
-                                    label = "静态弹幕时长",
+                                    label = stringResource(R.string.vp_dm_static_duration),
                                     value = staticDurationSeconds,
                                     valueRange = 2f..15f,
                                     displayValue = { "${it.roundToInt()}s" },
@@ -657,10 +661,10 @@ fun DanmakuSettingsPanel(
                                     fullscreenStyle = true,
                                     resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS,
                                     tickCount = 20,
-                                    valueText = { String.format("%.1f 秒", it) }
+                                    valueText = { settingsContext.getString(R.string.vp_dm_duration_sec_fmt, it) }
                                 )
                                 DanmakuSliderItem(
-                                    label = "弹幕行高",
+                                    label = stringResource(R.string.vp_dm_line_height),
                                     value = lineHeight,
                                     valueRange = 0.8f..2.2f,
                                     displayValue = { String.format("%.1f", it) },
@@ -675,7 +679,7 @@ fun DanmakuSettingsPanel(
                                 )
                             }
                             DanmakuSliderItem(
-                                label = "透明度",
+                                label = stringResource(R.string.vp_dm_alpha_label),
                                 value = opacity,
                                 valueRange = 0.3f..1f,
                                 displayValue = { "${(it * 100).toInt()}%" },
@@ -689,14 +693,14 @@ fun DanmakuSettingsPanel(
                                 tickCount = 16
                             )
                             DanmakuSliderItem(
-                                label = "弹幕速度",
+                                label = stringResource(R.string.vp_dm_speed_label),
                                 value = speed,
                                 valueRange = 0.5f..2f,
                                 displayValue = { v ->
                                     when {
-                                        v >= 1.5f -> "慢"
-                                        v <= 0.7f -> "快"
-                                        else -> "中"
+                                        v >= 1.5f -> settingsContext.getString(R.string.vp_dm_speed_slow)
+                                        v <= 0.7f -> settingsContext.getString(R.string.vp_dm_speed_fast)
+                                        else -> settingsContext.getString(R.string.vp_dm_speed_medium)
                                     }
                                 },
                                 onValueChange = onSpeedChange,
@@ -725,17 +729,17 @@ fun DanmakuSettingsPanel(
                                 verticalArrangement = Arrangement.spacedBy(20.dp)
                             ) {
                                 AppText(
-                                    text = "高级渲染",
+                                    text = stringResource(R.string.vp_dm_adv_render),
                                     color = panelColors.titleColor,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                 )
                                 AppText(
-                                    text = "更细的弹幕渲染控制",
+                                    text = stringResource(R.string.vp_dm_adv_render_sub),
                                     color = panelColors.supportingColor,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 DanmakuSliderItem(
-                                    label = "字体粗细",
+                                    label = stringResource(R.string.vp_dm_font_weight),
                                     value = fontWeight.toFloat(),
                                     valueRange = 1f..9f,
                                     steps = 7,
@@ -751,7 +755,7 @@ fun DanmakuSettingsPanel(
                                     tickCount = 9
                                 )
                                 DanmakuSliderItem(
-                                    label = "描边粗细",
+                                    label = stringResource(R.string.vp_dm_stroke_width),
                                     value = strokeWidth,
                                     valueRange = 0f..4f,
                                     displayValue = { String.format("%.1f dp", it) },
@@ -764,9 +768,15 @@ fun DanmakuSettingsPanel(
                                     resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH,
                                     tickCount = 12
                                 )
+                                DanmakuTextColorSelector(
+                                    selectedColor = textColor,
+                                    onColorSelected = onTextColorChange,
+                                    titleColor = panelColors.titleColor,
+                                    supportingColor = panelColors.supportingColor,
+                                )
                                 if (!isFullscreenStyle) {
                                     DanmakuSliderItem(
-                                        label = "弹幕行高",
+                                        label = stringResource(R.string.vp_dm_line_height),
                                         value = lineHeight,
                                         valueRange = 0.8f..2.2f,
                                         displayValue = { String.format("%.1f", it) },
@@ -780,7 +790,7 @@ fun DanmakuSettingsPanel(
                                         tickCount = 14
                                     )
                                     DanmakuSliderItem(
-                                        label = "滚动弹幕时长",
+                                        label = stringResource(R.string.vp_dm_scroll_duration),
                                         value = scrollDurationSeconds,
                                         valueRange = 2f..15f,
                                         displayValue = { "${it.roundToInt()}s" },
@@ -792,10 +802,10 @@ fun DanmakuSettingsPanel(
                                         fullscreenStyle = false,
                                         resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS,
                                         tickCount = 20,
-                                        valueText = { String.format("%.1f 秒", it) }
+                                        valueText = { settingsContext.getString(R.string.vp_dm_duration_sec_fmt, it) }
                                     )
                                     DanmakuSliderItem(
-                                        label = "静态弹幕时长",
+                                        label = stringResource(R.string.vp_dm_static_duration),
                                         value = staticDurationSeconds,
                                         valueRange = 2f..15f,
                                         displayValue = { "${it.roundToInt()}s" },
@@ -807,25 +817,25 @@ fun DanmakuSettingsPanel(
                                         fullscreenStyle = false,
                                         resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS,
                                         tickCount = 20,
-                                        valueText = { String.format("%.1f 秒", it) }
+                                        valueText = { settingsContext.getString(R.string.vp_dm_duration_sec_fmt, it) }
                                     )
                                 }
                                 DanmakuFilterSwitchRow(
-                                    label = "固定滚动速度",
+                                    label = stringResource(R.string.vp_dm_fixed_scroll_speed),
                                     checked = scrollFixedVelocity,
                                     onCheckedChange = onScrollFixedVelocityChange,
                                     colors = panelColors,
                                     fullscreenStyle = isFullscreenStyle
                                 )
                                 DanmakuFilterSwitchRow(
-                                    label = "固定弹幕转滚动",
+                                    label = stringResource(R.string.vp_dm_static_to_scroll),
                                     checked = staticDanmakuToScroll,
                                     onCheckedChange = onStaticDanmakuToScrollChange,
                                     colors = panelColors,
                                     fullscreenStyle = isFullscreenStyle
                                 )
                                 DanmakuFilterSwitchRow(
-                                    label = "显示计数弹幕",
+                                    label = stringResource(R.string.vp_dm_hot_bar_toggle),
                                     checked = hotDanmakuEnabled,
                                     onCheckedChange = { enabled ->
                                         settingsScopeCoroutine.launch {
@@ -836,13 +846,13 @@ fun DanmakuSettingsPanel(
                                     fullscreenStyle = isFullscreenStyle,
                                 )
                                 AppText(
-                                    text = "开启时固定预留顶部一行，按文字、计数和按钮宽度自动显示 1～3 条完整横幅，均匀排布；横幅出现或消失不会推动其他弹幕。关闭后普通弹幕照常显示。",
+                                    text = stringResource(R.string.vp_dm_hot_bar_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = panelColors.supportingColor,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
                                 DanmakuFilterSwitchRow(
-                                    label = "海量弹幕模式",
+                                    label = stringResource(R.string.vp_dm_massive_toggle),
                                     checked = massiveMode,
                                     onCheckedChange = onMassiveModeChange,
                                     showDivider = false,
@@ -892,13 +902,13 @@ fun DanmakuSettingsPanel(
                         ) {
                             Column {
                                 AppText(
-                                    text = "合并重复弹幕",
+                                    text = stringResource(R.string.vp_dm_merge_duplicates),
                                     color = panelColors.titleColor,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 AppText(
-                                    text = "首条锚定窗口，合并并累加点赞",
+                                    text = stringResource(R.string.vp_dm_merge_duplicates_desc),
                                     color = panelColors.supportingColor,
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -920,7 +930,7 @@ fun DanmakuSettingsPanel(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 DanmakuSliderItem(
-                                    label = "合并窗口",
+                                    label = stringResource(R.string.vp_dm_merge_window),
                                     value = duplicateMergeWindowMs.toFloat(),
                                     valueRange = 1000f..15000f,
                                     steps = 139,
@@ -935,11 +945,11 @@ fun DanmakuSettingsPanel(
                                 Spacer(modifier = Modifier.height(14.dp))
 
                                 DanmakuSliderItem(
-                                    label = "计数阈值",
+                                    label = stringResource(R.string.vp_dm_merge_threshold),
                                     value = duplicateMergeCountThreshold.toFloat(),
                                     valueRange = 2f..10f,
                                     steps = 7,
-                                    displayValue = { "${it.roundToInt()} 条" },
+                                    displayValue = { settingsContext.getString(R.string.vp_dm_count_items, it.roundToInt()) },
                                     onValueChange = {
                                         onDuplicateMergeCountThresholdChange(it.roundToInt())
                                     },
@@ -955,13 +965,13 @@ fun DanmakuSettingsPanel(
                                     SettingsManager.getDanmakuDuplicateSuppressThreshold(settingsContext)
                                 }.collectAsStateWithLifecycle(initialValue = 0)
                                 DanmakuSliderItem(
-                                    label = "屏蔽大量重复",
+                                    label = stringResource(R.string.vp_dm_block_excess_repeat),
                                     value = landscapeDuplicateSuppressThreshold.toFloat(),
                                     valueRange = 0f..20f,
                                     steps = 19,
                                     displayValue = { v ->
                                         val n = v.roundToInt()
-                                        if (n < 2) "关闭" else "≥$n 条屏蔽"
+                                        if (n < 2) settingsContext.getString(R.string.vp_dm_off) else settingsContext.getString(R.string.vp_dm_block_excess_threshold, n)
                                     },
                                     onValueChange = { v ->
                                         val target = v.roundToInt().let { if (it == 1) 2 else it }
@@ -997,13 +1007,13 @@ fun DanmakuSettingsPanel(
                             ) {
                                 Column(Modifier.weight(1f).padding(end = 16.dp)) {
                                     AppText(
-                                        text = "智能弹幕遮罩",
+                                        text = stringResource(R.string.vp_dm_smart_occlusion),
                                         color = panelColors.titleColor,
                                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     AppText(
-                                        text = "使用视频提供的遮罩避让人物，不改变显示区域；无可用遮罩时不生效",
+                                        text = stringResource(R.string.vp_dm_smart_occlusion_desc),
                                         color = panelColors.supportingColor,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -1029,76 +1039,62 @@ fun DanmakuSettingsPanel(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 AppText(
-                                    text = "屏蔽类型",
+                                    text = stringResource(R.string.vp_dm_block_types),
                                     color = panelColors.titleColor,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 AppText(
-                                    text = "关闭对应开关即可屏蔽",
+                                    text = stringResource(R.string.vp_dm_block_types_sub),
                                     color = panelColors.supportingColor,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             Spacer(modifier = Modifier.height(12.dp))
 
                             DanmakuFilterSwitchRow(
-                                label = "滚动弹幕",
+                                label = stringResource(R.string.vp_dm_block_type_scroll),
                                 checked = allowScroll,
                                 onCheckedChange = onAllowScrollChange,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
                             DanmakuFilterSwitchRow(
-                                label = "顶部弹幕",
+                                label = stringResource(R.string.vp_dm_block_type_top),
                                 checked = allowTop,
                                 onCheckedChange = onAllowTopChange,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
                             DanmakuFilterSwitchRow(
-                                label = "底部弹幕",
+                                label = stringResource(R.string.vp_dm_block_type_bottom),
                                 checked = allowBottom,
                                 onCheckedChange = onAllowBottomChange,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
                             DanmakuFilterSwitchRow(
-                                label = "彩色弹幕",
+                                label = stringResource(R.string.vp_dm_block_type_color),
                                 checked = allowColorful,
                                 onCheckedChange = onAllowColorfulChange,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
                             DanmakuFilterSwitchRow(
-                                label = "高级弹幕",
+                                label = stringResource(R.string.vp_dm_block_type_special),
                                 checked = allowSpecial,
                                 onCheckedChange = onAllowSpecialChange,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
                             DanmakuFilterSwitchRow(
-                                label = "视频内互动提示",
+                                label = stringResource(R.string.vp_dm_interactive_prompts),
                                 checked = !hideInteractiveCommands,
                                 onCheckedChange = { onHideInteractiveCommandsChange(!it) },
                                 showDivider = true,
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle
                             )
-                            DanmakuSliderItem(
-                                label = "智能云屏蔽",
-                                value = weightFilterLevel.toFloat(),
-                                valueRange = 0f..10f,
-                                steps = 9,
-                                displayValue = { value ->
-                                    val level = value.roundToInt()
-                                    if (level == 0) "关闭" else "$level 级"
-                                },
-                                onValueChange = { onWeightFilterLevelChange(it.roundToInt()) },
-                                colors = panelColors,
-                                fullscreenStyle = isFullscreenStyle,
-                                resetValue = 0f,
-                                tickCount = 11
-                            )
+                            DanmakuCloudFilterSlider(weightFilterLevel, onWeightFilterLevelChange)
                         }
                     }
                     } // showSectionBlocking
@@ -1113,7 +1109,7 @@ fun DanmakuSettingsPanel(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 AppText(
-                                    text = "自定义屏蔽词",
+                                    text = stringResource(R.string.vp_dm_custom_keywords),
                                     color = panelColors.titleColor,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                 )
@@ -1128,7 +1124,7 @@ fun DanmakuSettingsPanel(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                          AppText(
-                                            text = "屏蔽管理",
+                                            text = stringResource(R.string.vp_dm_block_manager),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
                                         )
                                         if (totalBlockRuleCount > 0) {
@@ -1150,9 +1146,9 @@ fun DanmakuSettingsPanel(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 AppText(
                                     text = if (totalBlockRuleCount > 0) {
-                                        "已维护 $totalBlockRuleCount 条规则，修改后立即生效"
+                                        stringResource(R.string.vp_dm_block_rules_count_hint, totalBlockRuleCount)
                                     } else {
-                                        "每行一个，也可粘贴 JSON：keywords / regex / userHashes"
+                                        stringResource(R.string.vp_dm_block_rules_paste_hint)
                                     },
                                     color = panelColors.supportingColor,
                                     style = MaterialTheme.typography.bodySmall
@@ -1163,7 +1159,7 @@ fun DanmakuSettingsPanel(
                                     onValueChange = onBlockRulesRawChange,
                                     placeholder = {
                                         AppText(
-                                            text = "例如：剧透\\nregex:第\\\\d+集\\n/哈{3,}/",
+                                            text = stringResource(R.string.vp_dm_block_rules_example),
                                             color = panelColors.supportingColor.copy(alpha = 0.6f),
                                             style = MaterialTheme.typography.bodySmall
                                         )
@@ -1218,6 +1214,7 @@ private fun DanmakuBlockManagerDialog(
     var userHashRules by remember(rawRules) { mutableStateOf(initialSections.userHashRules) }
     var inputValue by remember(selectedTabIndex) { mutableStateOf("") }
     var pendingImportResult by remember { mutableStateOf<DanmakuBlockRuleImportResult?>(null) }
+    var showCommunityPacksDialog by remember { mutableStateOf(false) }
     var useUidHashInput by remember { mutableStateOf(false) }
     var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
     var pendingEditIndex by remember { mutableStateOf<Int?>(null) }
@@ -1231,14 +1228,14 @@ private fun DanmakuBlockManagerDialog(
                 val raw = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
                         reader.readText()
-                    } ?: throw IOException("无法读取文件")
+                    } ?: throw IOException(context.getString(R.string.vp_dm_err_read_file))
                 }
                 parseDanmakuBlockRuleImport(raw)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 DanmakuBlockRuleImportResult(
-                    errorMessage = error.message?.takeIf(String::isNotBlank) ?: "文件读取失败"
+                    errorMessage = error.message?.takeIf(String::isNotBlank) ?: context.getString(R.string.vp_dm_err_read_file_failed)
                 )
             }
         }
@@ -1271,23 +1268,19 @@ private fun DanmakuBlockManagerDialog(
                     cloudBaseline = baseline
                     onRulesSave(persistDanmakuBlockManagerSections(baseline))
                     if (manual) {
-                        android.widget.Toast.makeText(
+                        AppStatusPillBus.showOrToast(
                             context,
-                            "已同步云端弹幕屏蔽规则（${mapped.size} 条）",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            context.getString(R.string.vp_dm_cloud_sync_ok, mapped.size))
                     }
                     result.toast?.takeIf { it.isNotBlank() }?.let {
-                        android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+                        AppStatusPillBus.showOrToast(context, it)
                     }
                 }
                 .onFailure { error ->
                     if (manual) {
-                        android.widget.Toast.makeText(
+                        AppStatusPillBus.showOrToast(
                             context,
-                            error.message?.takeIf(String::isNotBlank) ?: "云端规则同步失败",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            error.message?.takeIf(String::isNotBlank) ?: context.getString(R.string.vp_dm_cloud_sync_failed))
                     }
                 }
             cloudSyncInProgress = false
@@ -1313,43 +1306,50 @@ private fun DanmakuBlockManagerDialog(
         listOf(keywordRules.size, regexRules.size, userHashRules.size)
     }
     val currentHint = when (selectedTabIndex) {
-        0 -> "例如：剧透"
-        1 -> "例如：regex:第\\d+集"
-        else -> if (useUidHashInput) "高级：输入 UID hash" else "输入用户UID"
+        0 -> stringResource(R.string.vp_dm_ex_keyword)
+        1 -> stringResource(R.string.vp_dm_ex_regex)
+        else -> stringResource(if (useUidHashInput) R.string.vp_dm_uid_hash_hint else R.string.vp_dm_uid_hint)
     }
 
     pendingDeleteIndex?.let { index ->
         AppAlertDialog(
             onDismissRequest = { pendingDeleteIndex = null },
-            title = { AppText("删除规则") },
-            text = { AppText("确定删除「${currentRules.getOrNull(index).orEmpty()}」？") },
+            title = { AppText(stringResource(R.string.vp_dm_delete_rule_title)) },
+            text = { AppText(stringResource(R.string.vp_dm_delete_rule_confirm, currentRules.getOrNull(index).orEmpty())) },
             confirmButton = {
                 AppTextButton(onClick = {
                     updateCurrentRules { rules -> rules.filterIndexed { ruleIndex, _ -> ruleIndex != index } }
                     pendingDeleteIndex = null
-                }) { AppText("确认") }
+                }) { AppText(stringResource(R.string.common_confirm)) }
             },
-            dismissButton = { AppTextButton(onClick = { pendingDeleteIndex = null }) { AppText("取消") } },
+            dismissButton = { AppTextButton(onClick = { pendingDeleteIndex = null }) { AppText(stringResource(R.string.common_cancel)) } },
         )
     }
     pendingEditIndex?.let { index ->
         AppAlertDialog(
             onDismissRequest = { pendingEditIndex = null },
-            title = { AppText(if (selectedTabIndex == 0) "编辑关键词规则" else "编辑正则规则") },
+            title = { AppText(stringResource(if (selectedTabIndex == 0) R.string.vp_dm_edit_keyword_title else R.string.vp_dm_edit_regex_title)) },
             text = { AppOutlinedTextField(value = editRuleValue, onValueChange = { editRuleValue = it }, singleLine = true) },
             confirmButton = {
                 AppTextButton(onClick = {
                     val candidate = editRuleValue.trim()
                     val normalized = if (selectedTabIndex == 1) normalizeDanmakuRegexManagerInput(candidate) ?: candidate else candidate
                     if (candidate.isBlank() || normalized == currentRules.getOrNull(index)) {
-                        android.widget.Toast.makeText(context, "规则为空或未修改", android.widget.Toast.LENGTH_SHORT).show()
+                        AppStatusPillBus.showOrToast(context, context.getString(R.string.vp_dm_rule_empty_unchanged))
                     } else {
                         updateCurrentRules { rules -> rules.mapIndexed { ruleIndex, rule -> if (ruleIndex == index) normalized else rule }.distinct() }
                         pendingEditIndex = null
                     }
-                }) { AppText("确认") }
+                }) { AppText(stringResource(R.string.common_confirm)) }
             },
-            dismissButton = { AppTextButton(onClick = { pendingEditIndex = null }) { AppText("取消") } },
+            dismissButton = { AppTextButton(onClick = { pendingEditIndex = null }) { AppText(stringResource(R.string.common_cancel)) } },
+        )
+    }
+
+    if (showCommunityPacksDialog) {
+        CommunityDanmakuPackDialog(
+            onImportPack = { result -> pendingImportResult = result },
+            onDismiss = { showCommunityPacksDialog = false },
         )
     }
 
@@ -1357,22 +1357,22 @@ private fun DanmakuBlockManagerDialog(
         val sections = result.sections
         AppAlertDialog(
             onDismissRequest = { pendingImportResult = null },
-            title = { AppText("导入屏蔽规则") },
+            title = { AppText(stringResource(R.string.vp_dm_import_rules_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     result.errorMessage?.let { AppText(it, color = AppContentColors.error()) }
                     if (result.errorMessage == null) {
                         AppText(
-                            "关键词 ${sections.keywordRules.size} 条 · 正则 ${sections.regexRules.size} 条 · UID ${sections.userHashRules.size} 条"
+                            stringResource(R.string.vp_dm_import_rules_summary, sections.keywordRules.size, sections.regexRules.size, sections.userHashRules.size)
                         )
                         if (result.invalidEntries.isNotEmpty()) {
                             AppText(
-                                "无效规则 ${result.invalidEntries.size} 条，将跳过",
+                                stringResource(R.string.vp_dm_import_invalid_skip, result.invalidEntries.size),
                                 color = AppContentColors.error()
                             )
                         }
                         if (result.skippedDisabledCount > 0) {
-                            AppText("已跳过 ${result.skippedDisabledCount} 条禁用规则")
+                            AppText(stringResource(R.string.vp_dm_import_disabled_skip, result.skippedDisabledCount))
                         }
                     }
                 }
@@ -1387,12 +1387,12 @@ private fun DanmakuBlockManagerDialog(
                     },
                     enabled = result.canImport
                 ) {
-                    AppText("合并导入")
+                    AppText(stringResource(R.string.vp_dm_merge_import))
                 }
             },
             dismissButton = {
                 AppTextButton(onClick = { pendingImportResult = null }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -1425,13 +1425,13 @@ private fun DanmakuBlockManagerDialog(
                 ) {
                     Column {
                         AppText(
-                            text = "屏蔽管理",
+                            text = stringResource(R.string.vp_dm_block_manager),
                             color = panelColors.titleColor,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         AppText(
-                            text = "分类维护关键词、正则和 UID(hash) 规则",
+                            text = stringResource(R.string.vp_dm_block_mgr_subtitle),
                             color = panelColors.supportingColor,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -1444,7 +1444,7 @@ private fun DanmakuBlockManagerDialog(
                     ) {
                         AppIcon(
                             Icons.Outlined.Close,
-                            contentDescription = "关闭",
+                            contentDescription = stringResource(R.string.common_close),
                             tint = panelColors.resetButtonColor,
                             modifier = Modifier.size(18.dp)
                         )
@@ -1455,7 +1455,7 @@ private fun DanmakuBlockManagerDialog(
                     // Glass indicator fills the measured slot; native geometry keeps its defaults.
                     liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
                     role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
-                    options = listOf("关键词", "正则", "UID").mapIndexed { index, label ->
+                    options = listOf(stringResource(R.string.vp_dm_tab_keyword), stringResource(R.string.vp_dm_tab_regex), stringResource(R.string.vp_dm_tab_uid)).mapIndexed { index, label ->
                         AppSegmentOption(
                             index,
                             resolveDanmakuBlockManagerTabLabel(label, tabCounts[index]),
@@ -1496,13 +1496,13 @@ private fun DanmakuBlockManagerDialog(
                     shape = AppShapes.container(ContainerLevel.Card)
                 )
                 if (selectedTabIndex == 2) AppTextButton(onClick = { useUidHashInput = !useUidHashInput; inputValue = "" }) {
-                    AppText(if (useUidHashInput) "改为输入用户UID" else "高级：使用 UID 哈希")
+                    AppText(stringResource(if (useUidHashInput) R.string.vp_dm_switch_to_uid else R.string.vp_dm_switch_to_uid_hash))
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AppOutlinedButton(
                         onClick = {
@@ -1511,13 +1511,18 @@ private fun DanmakuBlockManagerDialog(
                             )
                         }
                     ) {
-                        AppText("导入文件")
+                        AppText(stringResource(R.string.vp_dm_import_file))
+                    }
+                    AppOutlinedButton(
+                        onClick = { showCommunityPacksDialog = true }
+                    ) {
+                        AppText(stringResource(R.string.vp_dm_community_packs))
                     }
                     AppOutlinedButton(
                         onClick = { syncCloudRules(manual = true) },
                         enabled = !cloudSyncInProgress
                     ) {
-                        AppText(if (cloudSyncInProgress) "同步中…" else "同步云端")
+                        AppText(stringResource(if (cloudSyncInProgress) R.string.vp_dm_syncing else R.string.vp_dm_sync_cloud))
                     }
                     AppButton(
                         onClick = {
@@ -1533,7 +1538,7 @@ private fun DanmakuBlockManagerDialog(
                         },
                         enabled = inputValue.isNotBlank()
                     ) {
-                        AppText("添加")
+                        AppText(stringResource(R.string.vp_dm_add))
                     }
                 }
 
@@ -1545,7 +1550,7 @@ private fun DanmakuBlockManagerDialog(
                     Column(modifier = Modifier.padding(16.dp)) {
                         if (currentRules.isEmpty()) {
                             AppText(
-                                text = "当前分类还没有规则",
+                                text = stringResource(R.string.vp_dm_no_rules_category),
                                 color = panelColors.supportingColor,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -1565,11 +1570,11 @@ private fun DanmakuBlockManagerDialog(
                                     if (selectedTabIndex != 2) AppTextButton(onClick = {
                                         pendingEditIndex = index
                                         editRuleValue = rule
-                                    }) { AppText("编辑") }
+                                    }) { AppText(stringResource(R.string.vp_dm_edit)) }
                                     AppTextButton(
                                         onClick = { pendingDeleteIndex = index }
                                     ) {
-                                        AppText("删除")
+                                        AppText(stringResource(R.string.common_delete))
                                     }
                                 }
                                 if (index != currentRules.lastIndex) {
@@ -1585,7 +1590,7 @@ private fun DanmakuBlockManagerDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     AppTextButton(onClick = onDismiss) {
-                        AppText("取消")
+                        AppText(stringResource(R.string.common_cancel))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     AppButton(
@@ -1621,7 +1626,7 @@ private fun DanmakuBlockManagerDialog(
                             onDismiss()
                         }
                     ) {
-                        AppText("保存")
+                        AppText(stringResource(R.string.common_save))
                     }
                 }
             }
@@ -1679,7 +1684,7 @@ private fun PortraitDanmakuDisplayAreaModeSelector(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             AppText(
-                text = "竖屏弹幕显示区域",
+                text = stringResource(R.string.vp_dm_portrait_area_title),
                 color = colors.titleColor,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
             )
@@ -1724,7 +1729,7 @@ private fun PortraitDanmakuDisplayAreaModeSelector(
                             } else {
                                 colors.titleColor
                             },
-                            style = MaterialTheme.typography.labelLarge.copy(
+                            style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle().copy(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             ),
                             textAlign = TextAlign.Center
@@ -1761,14 +1766,14 @@ private fun DanmakuAreaSelector(
     data class AreaOption(val value: Float, val label: String, val subLabel: String)
 
     val areaOptions = listOf(
-        AreaOption(0.125f, "1/8", "窄带"),
-        AreaOption(0.25f, "1/4", "顶部"),
-        AreaOption(0.375f, "3/8", "小半"),
-        AreaOption(0.5f, "1/2", "半屏"),
-        AreaOption(0.625f, "5/8", "过半"),
-        AreaOption(0.75f, "3/4", "大部"),
-        AreaOption(0.875f, "7/8", "近全"),
-        AreaOption(1.0f, "全屏", "铺满")
+        AreaOption(0.125f, "1/8", stringResource(R.string.vp_dm_area_narrow)),
+        AreaOption(0.25f, "1/4", stringResource(R.string.vp_dm_area_top)),
+        AreaOption(0.375f, "3/8", stringResource(R.string.vp_dm_area_three_eighths)),
+        AreaOption(0.5f, "1/2", stringResource(R.string.vp_dm_area_half)),
+        AreaOption(0.625f, "5/8", stringResource(R.string.vp_dm_area_five_eighths)),
+        AreaOption(0.75f, "3/4", stringResource(R.string.vp_dm_area_three_quarters)),
+        AreaOption(0.875f, "7/8", stringResource(R.string.vp_dm_area_seven_eighths)),
+        AreaOption(1.0f, stringResource(R.string.vp_dm_area_fullscreen), stringResource(R.string.vp_dm_area_fill))
     )
 
     AppSurface(
@@ -1780,7 +1785,7 @@ private fun DanmakuAreaSelector(
             modifier = Modifier.padding(16.dp)
         ) {
             AppText(
-                text = "显示区域",
+                text = stringResource(R.string.vp_dm_display_area),
                 color = colors.titleColor,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
             )
@@ -1861,6 +1866,28 @@ private fun DanmakuAreaSelector(
 }
 
 @Composable
+private fun DanmakuCloudFilterSlider(level: Int, onLevelCommit: (Int) -> Unit) {
+    val context = LocalContext.current
+    DanmakuSettingsSlider(
+        label = stringResource(R.string.vp_dm_cloud_filter),
+        value = level.toFloat(),
+        valueRange = 0f..11f,
+        steps = 10,
+        defaultValue = 0f,
+        valueText = { value ->
+            val draftLevel = value.roundToInt()
+            if (draftLevel == 0) context.getString(R.string.vp_dm_off)
+            else context.getString(R.string.vp_dm_filter_level, draftLevel)
+        },
+        onValuePreview = {},
+        onValueChangeFinished = { value ->
+            val committedLevel = value.roundToInt()
+            if (committedLevel != level) onLevelCommit(committedLevel)
+        },
+    )
+}
+
+@Composable
 private fun DanmakuSliderItem(
     label: String,
     value: Float,
@@ -1886,4 +1913,131 @@ private fun DanmakuSliderItem(
         onValueChangeFinished = onValueChange,
         commitOnDispose = true,
     )
+}
+
+@Composable
+internal fun DanmakuTextColorSelector(
+    selectedColor: Int,
+    onColorSelected: (Int) -> Unit,
+    titleColor: Color = AppContentColors.primaryText(),
+    supportingColor: Color = AppContentColors.secondaryText(),
+) {
+    val presetOptions = remember { danmakuSendColorOptions() }
+    var showCustomColorPicker by remember { mutableStateOf(false) }
+    val isOriginal = selectedColor == 0
+    val selectedRgb = if (isOriginal) -1 else (selectedColor and 0xFFFFFF)
+    val isCustomColor = !isOriginal && presetOptions.none { it.value == selectedRgb }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AppText(
+                text = stringResource(R.string.vp_dm_text_color),
+                color = titleColor,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (isOriginal) {
+                AppText(
+                    text = stringResource(R.string.vp_dm_color_original_full),
+                    color = supportingColor,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedColor))
+                            .border(1.dp, supportingColor.copy(alpha = 0.45f), CircleShape)
+                    )
+                    AppText(
+                        text = stringResource(R.string.vp_dm_color_unified_hex, "%06X".format(selectedRgb)),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            com.android.purebilibili.core.ui.components.AppFilterChip(
+                selected = isOriginal,
+                onClick = { onColorSelected(0) },
+                label = { AppText(stringResource(R.string.vp_dm_color_original_short)) },
+            )
+            com.android.purebilibili.core.ui.components.AppFilterChip(
+                selected = isCustomColor,
+                onClick = { showCustomColorPicker = true },
+                leadingIcon = if (isCustomColor) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(selectedColor))
+                                .border(1.dp, supportingColor.copy(alpha = 0.45f), CircleShape)
+                        )
+                    }
+                } else {
+                    {
+                        AppIcon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
+                label = {
+                    AppText(
+                        if (isCustomColor) stringResource(R.string.vp_dm_color_custom_hex, "%06X".format(selectedRgb)) else stringResource(R.string.vp_dm_color_custom_picker)
+                    )
+                },
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            presetOptions.forEach { option ->
+                DanmakuColorSwatchItem(
+                    colorInt = option.value,
+                    label = option.label,
+                    selected = !isOriginal && selectedRgb == option.value,
+                    onClick = { onColorSelected(option.value or 0xFF000000.toInt()) },
+                    swatchSize = 36.dp,
+                    unselectedBorderColor = supportingColor.copy(alpha = 0.28f),
+                )
+            }
+        }
+        AppText(
+            text = stringResource(R.string.vp_dm_color_override_hint),
+            color = supportingColor,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+
+    if (showCustomColorPicker) {
+        DanmakuCustomColorPickerDialog(
+            initialColor = if (!isOriginal) selectedRgb else 0xFFFFFF,
+            onConfirm = { rgb ->
+                onColorSelected(rgb or 0xFF000000.toInt())
+                showCustomColorPicker = false
+            },
+            onDismiss = { showCustomColorPicker = false },
+        )
+    }
 }

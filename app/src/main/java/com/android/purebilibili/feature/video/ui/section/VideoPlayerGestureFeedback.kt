@@ -32,12 +32,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,8 @@ import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
 import com.android.purebilibili.core.ui.rememberDecorativeAnimationGate
 import com.android.purebilibili.core.ui.transition.BlurRenderEffectCache
 import kotlinx.coroutines.delay
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 // 独立的提示渲染边界，状态与手势处理仍由播放器持有；各材质沿用原有组件与布局。
 @Composable
@@ -80,8 +84,8 @@ internal fun PlayerSeekPreview(
     videoshotData: com.android.purebilibili.data.model.response.VideoshotData?,
     player: Player,
     isPortraitFullscreen: Boolean,
-    seekTargetTime: Long,
-    startPosition: Long,
+    seekTargetTime: () -> Long,
+    startPosition: () -> Long,
     modifier: Modifier = Modifier,
 ) {
     if (visible) {
@@ -95,7 +99,7 @@ internal fun PlayerSeekPreview(
                 if (isPortraitFullscreen) {
                     com.android.purebilibili.feature.video.ui.components.CompactSeekPreview(
                         videoshotData = videoshotData,
-                        targetPositionMs = seekTargetTime,
+                        targetPositionMs = seekTargetTime(),
                         durationMs = player.duration,
                         // 使用播放器实际视频宽比，避免横屏内容预览被压扁/裁切
                         videoAspectRatio = player.videoSize.takeIf { it.width > 0 && it.height > 0 }
@@ -107,8 +111,8 @@ internal fun PlayerSeekPreview(
                     // 普通播放器保留横向预览；竖屏全屏统一使用大尺寸 9:16 预览。
                     com.android.purebilibili.feature.video.ui.components.SeekPreviewBubble(
                         videoshotData = videoshotData,
-                        targetPositionMs = seekTargetTime,
-                        currentPositionMs = startPosition,
+                        targetPositionMs = seekTargetTime(),
+                        currentPositionMs = startPosition(),
                         durationMs = player.duration,
                         offsetX = 0f,
                         containerWidth = 0f,
@@ -118,8 +122,8 @@ internal fun PlayerSeekPreview(
                 }
             } else {
                 com.android.purebilibili.feature.video.ui.components.SeekPreviewBubbleSimple(
-                    targetPositionMs = seekTargetTime,
-                    currentPositionMs = startPosition,
+                    targetPositionMs = seekTargetTime(),
+                    currentPositionMs = startPosition(),
                     offsetX = 0f,
                     containerWidth = 0f,
                     placement = com.android.purebilibili.feature.video.ui.components.SeekPreviewBubblePlacement.Centered
@@ -153,7 +157,7 @@ internal fun PlayerSeekCancelHint(
             shadowElevation = 4.dp
         ) {
             AppText(
-                text = "松开手指，取消进退",
+                text = stringResource(R.string.w10v_release_cancel_seek),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
@@ -240,18 +244,23 @@ internal fun PlayerSeekFeedback(
 @Composable
 internal fun PlayerRestorePictureButton(
     visible: Boolean,
+    scaleProvider: () -> Float,
+    showScaleBadge: Boolean,
     uiLayoutPolicy: VideoPlayerUiLayoutPolicy,
     onRestore: () -> Unit,
-    label: String = "还原画面",
     modifier: Modifier = Modifier,
 ) {
-    //  [新增] 缩放还原按钮 (仅在放大时显示)
+    val currentScale by rememberUpdatedState(scaleProvider)
+    val zoomed by remember { derivedStateOf { isPlayerViewportZoomed(currentScale()) } }
     AnimatedVisibility(
-        visible = visible,
+        visible = visible && zoomed,
         modifier = modifier,
         enter = fadeIn() + scaleIn(),
         exit = fadeOut() + scaleOut()
     ) {
+        val label by remember(showScaleBadge) {
+            derivedStateOf { formatPinchZoomRestoreLabel(currentScale(), showScaleBadge) }
+        }
         AppButton(
             onClick = onRestore,
             colors = ButtonDefaults.buttonColors(
@@ -612,7 +621,7 @@ private fun LongPressSlideSpeedRuler(
             )
             AppText(text = "0.5x", style = tinyStyle, color = Color.White.copy(alpha = 0.56f), maxLines = 1)
             AppText(
-                text = if (isContinuous) "无极 ±0.1x" else "档位换挡",
+                text = stringResource(if (isContinuous) R.string.w10v_slide_continuous else R.string.w10v_slide_stepped),
                 style = tinyStyle,
                 color = Color.White.copy(alpha = 0.68f),
                 maxLines = 1,
@@ -678,10 +687,10 @@ internal fun PlayerLongPressSpeedHint(
     val shape = AppShapes.scaledContainer(ContainerLevel.Field, longPressSpeedHintScale)
     val closeVisible = !isManualSwitchFeedback && shouldShowLongPressSpeedHintCloseButton(longPressSpeedHintCloseEnabled)
     val statusText = when {
-        isManualSwitchFeedback -> "倍速"
-        longPressSpeedLocked -> "已锁定"
-        isSlowMotion -> "慢速播放"
-        else -> "倍速播放"
+        isManualSwitchFeedback -> stringResource(R.string.w10v_speed_short)
+        longPressSpeedLocked -> stringResource(R.string.w10v_locked)
+        isSlowMotion -> stringResource(R.string.w10v_slow_playback)
+        else -> stringResource(R.string.w10v_fast_playback)
     }
 
     Box(
@@ -756,7 +765,7 @@ internal fun PlayerLongPressSpeedHint(
                         ) {
                             AppIcon(
                                 imageVector = Icons.Outlined.Close,
-                                contentDescription = "关闭倍速提示",
+                                contentDescription = stringResource(R.string.w10v_close_speed_hint),
                                 tint = Color.White.copy(alpha = 0.85f),
                                 modifier = Modifier.size(14.dp * longPressSpeedHintScale),
                             )
@@ -876,10 +885,11 @@ internal fun BindLongPressSlideSpeedEffects(
     isLongPressing: Boolean,
     longPressSpeedLocked: Boolean,
     slideMode: LongPressSpeedSlideMode,
-    effectiveLongPressSpeed: Float,
+    effectiveLongPressSpeedProvider: () -> Float,
     observedPlaybackSpeed: Float,
     onApplySpeed: (Float) -> Unit,
 ) {
+    val effectiveLongPressSpeed = effectiveLongPressSpeedProvider()
     LaunchedEffect(session.manualFeedbackGeneration) {
         if (session.manualFeedbackGeneration > 0L) {
             delay(950L)
@@ -996,7 +1006,7 @@ internal fun PlayerLongPressSpeedLockPrompt(
                 ),
             ) {
                 AppText(
-                    text = "需要长按锁定倍速吗？",
+                    text = stringResource(R.string.w10v_prompt_lock_speed),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = MaterialTheme.typography.bodyMedium.fontSize * hintScale,
                     ),
@@ -1006,13 +1016,13 @@ internal fun PlayerLongPressSpeedLockPrompt(
                         onClick = onEnableLock,
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     ) {
-                        AppText("开启锁定")
+                        AppText(stringResource(R.string.w10v_enable_lock))
                     }
                     AppTextButton(
                         onClick = onDismissForever,
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     ) {
-                        AppText("不再提示")
+                        AppText(stringResource(R.string.w10v_dont_remind))
                     }
                 }
             }

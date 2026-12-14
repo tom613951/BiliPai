@@ -45,7 +45,6 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
     private val mDrawCachePool = DrawCachePool()
     private var mWidth = 0
     private var mHeight = 0
-    private var mSaveLayerValue = 0
     private val mDrawItems = ArrayList<DrawItem<DanmakuData>>()
     private val mIncomingData = ArrayList<DanmakuData>()
     private val mDrawOrderComparator = compareBy<DrawItem<DanmakuData>>(
@@ -120,7 +119,14 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
         return onDrawingDanmakuCount
     }
 
-    fun draw(canvas: Canvas) {
+    internal fun forEachActiveData(action: (DanmakuData) -> Unit) {
+        mRenderLayers.forEach { layer ->
+            layer.forEachActiveData(action)
+        }
+    }
+
+    fun draw(canvas: Canvas, contentAlpha: Int = 255) {
+        if (contentAlpha == 0) return
         if (mController.config.debug.showBounds) {
             mRenderLayers.forEach {
                 it.drawBounds(canvas)
@@ -139,7 +145,8 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
         var layerTop = mHeight.toFloat()
         var layerRight = 0F
         var layerBottom = 0F
-        if (mController.config.mask.enable) {
+        val needsLayerBounds = mController.config.mask.enable || contentAlpha < 255
+        if (needsLayerBounds) {
             for (i in 0 until mDrawItems.size) {
                 val item = mDrawItems[i]
                 if (item.data?.layerType == LAYER_TYPE_MASK) {
@@ -158,17 +165,31 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
                 }
             }
         }
-        val left = layerLeft.coerceIn(0F, mWidth.toFloat())
-        val top = layerTop.coerceIn(0F, mHeight.toFloat())
-        val right = layerRight.coerceIn(left, mWidth.toFloat())
-        val bottom = layerBottom.coerceIn(top, mHeight.toFloat())
-        val hasActiveMask = hasVisibleDanmaku &&
+        val strokePad = if (hasVisibleDanmaku) {
+            kotlin.math.ceil(
+                maxOf(
+                    mController.config.text.strokeWidth.coerceAtLeast(0f),
+                    mController.config.underline.strokeWidth.coerceAtLeast(0f),
+                ) + mController.config.underline.marginTop.coerceAtLeast(0f) +
+                    mController.config.underline.width.coerceAtLeast(0f)
+            ).coerceAtLeast(8f)
+        } else {
+            0f
+        }
+        val left = (layerLeft - strokePad).coerceIn(0F, mWidth.toFloat())
+        val top = (layerTop - strokePad).coerceIn(0F, mHeight.toFloat())
+        val right = (layerRight + strokePad).coerceIn(left, mWidth.toFloat())
+        val bottom = (layerBottom + strokePad).coerceIn(top, mHeight.toFloat())
+        val hasLayerArea = hasVisibleDanmaku && right > left && bottom > top
+        val hasActiveMask = mController.config.mask.enable &&
+            hasLayerArea &&
             activeMaskItem != null &&
-            right > left &&
-            bottom > top &&
             activeMaskItem.drawBounds.intersects(left, top, right, bottom)
-        if (hasActiveMask) {
-            mSaveLayerValue = canvas.saveLayer(left, top, right, bottom, null)
+        val saveLayerCount = when {
+            hasActiveMask -> canvas.saveLayerAlpha(left, top, right, bottom, contentAlpha)
+            contentAlpha < 255 && hasLayerArea ->
+                canvas.saveLayerAlpha(left, top, right, bottom, contentAlpha)
+            else -> -1
         }
 
         mDrawItems.forEach {
@@ -179,8 +200,8 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
             }
         }
 
-        if (hasActiveMask) {
-            canvas.restoreToCount(mSaveLayerValue)
+        if (saveLayerCount >= 0) {
+            canvas.restoreToCount(saveLayerCount)
         }
         mDrawItems.clear()
     }
@@ -206,6 +227,10 @@ class RenderEngine(private val mController: DanmakuController) : ITouchDelegate 
                 }
             }
         }
+    }
+
+    fun trimCachePool() {
+        mDrawCachePool.clear()
     }
 
     private fun wrapData(layer: IRenderLayer, data: DanmakuData): DrawItem<DanmakuData> {

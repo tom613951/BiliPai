@@ -5,6 +5,8 @@ import coil3.intercept.Interceptor
 import coil3.request.ImageRequest
 import coil3.request.ImageResult
 import coil3.request.allowRgb565
+import coil3.request.crossfade
+import coil3.request.maxBitmapSize
 import coil3.memory.MemoryCache
 import com.android.purebilibili.core.store.SettingsManager
 
@@ -14,9 +16,10 @@ private const val QUALITY_CACHE_EXTRA = "bilipai_image_quality_v1"
 private const val WIDTH_CACHE_EXTRA = "bilipai_image_width_bucket_v1"
 private const val QUALITY_DISK_SUFFIX = "|bilipai-image-quality-v1:"
 
-/** 大图预览和原图保存不经过列表图片的压缩策略。 */
+/** 大图预览和原图保存不经过列表图片的压缩策略，并保留 4608px 原图解码上限。 */
 internal fun ImageRequest.Builder.originalBiliImage() = apply {
     extras[OriginalBiliImage] = true
+    maxBitmapSize(coil3.size.Size(4608, 4608))
 }
 
 internal fun ImageRequest.Builder.backgroundImagePreload() = apply {
@@ -28,25 +31,30 @@ internal fun ImageRequest.withBiliImageQuality(
     dataSaver: Boolean = SettingsManager.isDataSaverActive(context),
     listQuality: Int = com.android.purebilibili.core.store.ContentDisplayPreferences.imageSnapshot.listQuality,
     targetWidthPx: Int? = null,
+    disableCrossfade: Boolean = false,
 ): ImageRequest {
-    if (extras[OriginalBiliImage] == true) return this
+    if (extras[OriginalBiliImage] == true) {
+        return if (disableCrossfade) newBuilder().crossfade(false).build() else this
+    }
     val normalizedQuality = com.android.purebilibili.core.store.ContentDisplayPreferences.normalizeQuality(listQuality)
     val selectedQuality = if (dataSaver) BiliImageQualityPolicy.DATA_SAVER_QUALITY
         else normalizedQuality.takeIf { it > 0 } ?: BiliImageQualityPolicy.HIGH_QUALITY
     return applyBiliImageQualityTransform(
         selectedQuality = selectedQuality,
         targetWidthPx = targetWidthPx,
+        disableCrossfade = disableCrossfade,
     )
 }
 
 private fun ImageRequest.applyBiliImageQualityTransform(
     selectedQuality: Int,
     targetWidthPx: Int?,
+    disableCrossfade: Boolean = false,
 ): ImageRequest {
     val url = when (val value = data) {
         is String -> value
         is android.net.Uri -> value.toString()
-        else -> return this
+        else -> return if (disableCrossfade) newBuilder().crossfade(false).build() else this
     }
     val resolution = BiliImageQualityPolicy.resolveUrlWithMetadata(url, selectedQuality, targetWidthPx)
     val resolved = resolution.url
@@ -56,14 +64,19 @@ private fun ImageRequest.applyBiliImageQualityTransform(
     val widthBucket = resolution.appliedWidthBucket?.toString()
         ?: memoryCacheKeyExtras[WIDTH_CACHE_EXTRA]
     val widthTag = widthBucket?.let { "_w$it" }.orEmpty()
-    if (resolved == url && QUALITY_CACHE_EXTRA !in memoryCacheKeyExtras) return this
+    if (resolved == url && QUALITY_CACHE_EXTRA !in memoryCacheKeyExtras) {
+        return if (disableCrossfade) newBuilder().crossfade(false).build() else this
+    }
     if (resolved == url && memoryCacheKeyExtras[QUALITY_CACHE_EXTRA] == quality &&
         memoryCacheKeyExtras[WIDTH_CACHE_EXTRA] == widthBucket
-    ) return this
+    ) {
+        return if (disableCrossfade) newBuilder().crossfade(false).build() else this
+    }
     return newBuilder()
         .data(resolved)
         .memoryCacheKeyExtra(QUALITY_CACHE_EXTRA, quality)
         .apply {
+            if (disableCrossfade) crossfade(false)
             if (widthBucket != null) memoryCacheKeyExtra(WIDTH_CACHE_EXTRA, widthBucket)
             this@applyBiliImageQualityTransform.diskCacheKey?.let { key ->
                 diskCacheKey(key.substringBefore(QUALITY_DISK_SUFFIX) + QUALITY_DISK_SUFFIX + quality + widthTag)

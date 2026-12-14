@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,7 +41,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.feature.home.UserState
@@ -53,20 +56,24 @@ internal fun HomeTopAvatarContent(
     if (user.isLogin && displayFace.isNotEmpty()) {
         val imageFallbackColor = fallbackBackgroundColor.takeIf { it.alpha > 0.01f }
             ?: MaterialTheme.colorScheme.surfaceVariant
+        val avatarContext = LocalContext.current
+        val avatarRequest = remember(avatarContext, displayFace) {
+            ImageRequest.Builder(avatarContext)
+                .data(FormatUtils.fixImageUrl(displayFace))
+                .size(128, 128)
+                // 共享元素回收时首帧必须直接绘制缓存头像，淡入会露出黑色底。
+                .crossfade(false)
+                .build()
+        }
         androidx.compose.foundation.layout.Box(
             modifier = modifier
                 .fillMaxSize()
                 .clip(shape)
                 .background(imageFallbackColor),
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(FormatUtils.fixImageUrl(displayFace))
-                    .size(128, 128)
-                    // 共享元素回收时首帧必须直接绘制缓存头像，淡入会露出黑色底。
-                    .crossfade(false)
-                    .build(),
-                contentDescription = "用户头像",
+            PageAwareAsyncImage(
+                model = avatarRequest,
+                contentDescription = stringResource(R.string.home_user_avatar),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -81,7 +88,9 @@ internal fun HomeTopAvatarContent(
         ) {
             AppIcon(
                 imageVector = Icons.Filled.Person,
-                contentDescription = if (user.isLogin) "用户头像" else "未登录，点击登录",
+                contentDescription = stringResource(
+                    if (user.isLogin) R.string.home_user_avatar else R.string.home_not_logged_in_tap
+                ),
                 tint = AppContentColors.accent(),
                 modifier = Modifier.fillMaxSize(0.6f),
             )
@@ -108,7 +117,7 @@ internal fun HomeTopSearchPillContent(
         ) {
             AppIcon(
                 imageVector = searchIcon,
-                contentDescription = "搜索",
+                contentDescription = stringResource(R.string.common_search),
                 tint = contentColor,
                 modifier = Modifier
                     .size(AppSpacingTokens.Large + AppSpacingTokens.Micro)

@@ -1,17 +1,26 @@
 package com.android.purebilibili.feature.video.screen
 
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.lifecycle.PendingResource
+import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.LocalVisualWorkAllowed
 import com.android.purebilibili.data.model.response.BgmInfo
+import com.android.purebilibili.feature.video.LocalVideoDetailEntryCover
+import com.android.purebilibili.feature.video.rememberVideoDetailEntryCover
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.feature.video.state.shouldReuseMiniPlayerAtEntry
+import com.android.purebilibili.feature.video.ui.components.LocalPlayerPipEntryAction
+import com.android.purebilibili.feature.video.ui.components.resolvePlayerPipEntryAction
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackViewModel
 
 /**
@@ -66,6 +75,7 @@ internal fun VideoDetailScreen(
     onPlaybackIdentityChanged: (String, Long) -> Unit = { _, _ -> },
     onBgmClick: (BgmInfo) -> Unit = {},
     preparedPlayer: PendingResource<ExoPlayer>? = null,
+    sourceClickNs: Long? = null,
 ) {
     val context = LocalContext.current
     val reuseAtEntry = remember(context, bvid, cid) {
@@ -88,9 +98,19 @@ internal fun VideoDetailScreen(
         canPrepare = isVisible || isPlaybackSessionActive,
     )
     val horizontalAdaptationEnabled = rememberVideoDetailHorizontalAdaptation(context)
+    val appOrientationPolicy = com.android.purebilibili.core.util.LocalAppOrientationPolicy.current
+    val effectiveHorizontalAdaptation =
+        com.android.purebilibili.core.util.resolveEffectiveHorizontalAdaptationEnabled(
+            horizontalAdaptationEnabled = horizontalAdaptationEnabled.value,
+            appOrientationPolicy = appOrientationPolicy,
+        )
+    val openingSeed = com.android.purebilibili.feature.video.LocalVideoDetailOpeningSeed.current
+    val entryCover = rememberVideoDetailEntryCover(
+        bvid, sourceClickNs ?: openingSeed?.takeIf { it.bvid == bvid }?.clickNs,
+    )
     if (!reuseAtEntry && pending == null) {
         VideoDetailOpeningPreview(
-            bvid = bvid,
+            entryCover = entryCover,
             coverUrl = coverUrl,
             isVertical = initialVerticalFromRoute,
             fullscreen = startInFullscreen || isInPipMode || (
@@ -101,15 +121,33 @@ internal fun VideoDetailScreen(
                     directPortraitEntryFromRoute = directPortraitEntryFromRoute,
                 )
             ),
-            horizontalAdaptationEnabled = horizontalAdaptationEnabled.value,
+            horizontalAdaptationEnabled = effectiveHorizontalAdaptation,
+            directPortraitEntry = directPortraitEntryFromRoute,
         )
         return
     }
 
+    val miniPlayerMode by remember(context) {
+        SettingsManager.getMiniPlayerMode(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) { SettingsManager.getMiniPlayerModeSync(context) }
+    )
+    val systemPipSupported = remember(context) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+    val pipEntryAction = remember(miniPlayerMode, systemPipSupported) {
+        resolvePlayerPipEntryAction(
+            mode = miniPlayerMode,
+            systemPipSupported = systemPipSupported,
+        )
+    }
     val viewModel: VideoPlaybackViewModel = viewModel()
     val takePreparedPlayer = remember(pending) { pending?.let { it::take } }
     val visualWorkAllowed = LocalVisualWorkAllowed.current && isVisible && !keepLoadedContentForBackPreview
     CompositionLocalProvider(
+        LocalVideoDetailEntryCover provides entryCover,
+        LocalPlayerPipEntryAction provides pipEntryAction,
         LocalVisualWorkAllowed provides visualWorkAllowed,
     ) {
         ProvideVideoUiWork(viewModel) {

@@ -1,9 +1,3 @@
-/*
- * Adapted from Kyant AndroidLiquidGlass LiquidToggle, LiquidSlider and DampedDragAnimation.
- * Copyright 2025 Kyant. Apache-2.0; see assets/licenses/AndroidLiquidGlass.LICENSE.
- * BiliPai: native theme fallback, safe sibling track capture, horizontal gesture ownership,
- * discrete values, accessibility actions, and interruption-safe coroutine jobs.
- */
 package com.android.purebilibili.core.ui.components
 
 import com.android.purebilibili.core.ui.animation.LiquidIndicatorMotion
@@ -13,14 +7,20 @@ import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.innerShadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,7 +56,9 @@ import com.android.purebilibili.core.theme.calculateContrastRatio
 import com.android.purebilibili.core.theme.opaqueCompositeOver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -66,40 +70,57 @@ import top.yukonga.miuix.kmp.material.EdgeStrokes
 import top.yukonga.miuix.kmp.material.drawEdgeStroke
 import androidx.compose.ui.res.colorResource
 import com.android.purebilibili.designsystem.R
+import com.android.purebilibili.core.ui.AppHapticScene
 import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import com.android.purebilibili.core.ui.MediaContrastPalette
+import com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed
+import com.android.purebilibili.core.ui.rememberAppHapticFeedback
+import com.android.purebilibili.core.ui.wallpaper.LocalGlobalWallpaperBackdropSource
 import kotlin.math.roundToInt
 
-/** A row can record explicit intent without treating persisted state restoration as input. */
-internal class LiquidSwitchIntent {
-    var requested: Boolean? = null
+internal class LiquidSwitchActivation {
+    var activate: (() -> Unit)? = null
 }
-internal val LocalLiquidSwitchIntent = compositionLocalOf<LiquidSwitchIntent?> { null }
 
-private class LiquidValueMotion(private val scope: CoroutineScope, initial: Float, private val motionEnabled: Boolean) {
+internal val LocalLiquidSwitchActivation = compositionLocalOf<LiquidSwitchActivation?> { null }
+private const val LiquidSwitchPreviewMillis = 500L
+private const val LiquidSwitchPressedScale = 1.5f
+private const val LiquidSwitchVelocityDivisor = 50f
+
+private class LiquidValueMotion(
+    private val scope: CoroutineScope,
+    initial: Float,
+    private val motionEnabled: Boolean,
+    private val springDrag: Boolean = false,
+) {
     private val value = Animatable(initial)
     private var pointerValue by mutableStateOf<Float?>(null)
-    // Read in graphicsLayer/drawBehind: pointer updates bypass coroutine/frame scheduling.
+    // Read during drawing. Sliders can publish direct pointer positions while switches use a spring.
     val position: Float get() = pointerValue ?: value.value
     val press = Animatable(0f)
     val scaleX = Animatable(1f)
     val scaleY = Animatable(1f)
-    val velocity = LiquidIndicatorVelocity(scope)
+    private val velocity = LiquidIndicatorVelocity(scope)
+    val stretchVelocity: Float
+        get() = velocity.value * if (springDrag) {
+            LiquidIndicatorMotion.VelocityDivisor / LiquidSwitchVelocityDivisor
+        } else 1f
     var target = initial
         private set
     private var valueJob: Job? = null
     private var pressJob: Job? = null
     private var releaseJob: Job? = null
-    private var selectionPulseJob: Job? = null
+    private var gestureActive = false
     private var lastFrameNanos = 0L
     private var lastFrameValue = initial
 
     fun beginGesture() {
-        selectionPulseJob?.cancel()
         val current = position
         valueJob?.cancel()
         velocity.freeze()
-        pointerValue = current
+        gestureActive = true
+        if (!springDrag || !motionEnabled) pointerValue = current
         target = current
         lastFrameNanos = System.nanoTime()
         lastFrameValue = current
@@ -107,6 +128,10 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
 
     fun trackPointer(next: Float) {
         val bounded = next.coerceIn(0f, 1f)
+        if (springDrag && motionEnabled) {
+            if (target != bounded) animatePosition(bounded)
+            return
+        }
         target = bounded
         pointerValue = bounded
         if (motionEnabled) {
@@ -122,6 +147,7 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
     }
 
     fun finishGesture(next: Float) {
+        gestureActive = false
         val current = pointerValue
         if (current == null) {
             update(next)
@@ -146,18 +172,24 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
     fun update(next: Float) {
         // Parent callbacks/setting flows may echo snapped or earlier values during a gesture.
         // The pointer owns the visual position until release or cancellation.
-        if (pointerValue != null) return
+        if (gestureActive || pointerValue != null) return
+        animatePosition(next)
+    }
+
+    private fun animatePosition(next: Float) {
         target = next.coerceIn(0f, 1f)
+        val initialVelocity = if (springDrag) value.velocity else 0f
         valueJob?.cancel()
+        val settledTarget = target
         valueJob = scope.launch {
             if (!motionEnabled) {
                 velocity.snapTo(0f)
-                value.snapTo(target)
+                value.snapTo(settledTarget)
                 return@launch
             }
             lastFrameNanos = 0L
             lastFrameValue = value.value
-            value.animateTo(target, LiquidIndicatorMotion.positionSpec()) {
+            value.animateTo(settledTarget, LiquidIndicatorMotion.positionSpec(), initialVelocity) {
                 val now = System.nanoTime()
                 if (lastFrameNanos != 0L) {
                     val deltaSeconds = (now - lastFrameNanos) / 1_000_000_000f
@@ -174,14 +206,20 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
     }
 
     fun synchronize(next: Float) {
-        if (pointerValue != null || abs(target - next) < 0.001f) return
+        if (gestureActive || pointerValue != null || abs(target - next) < 0.001f) return
+        if (springDrag && motionEnabled) animatePosition(next) else snapSelection(next)
+    }
+
+    fun snapSelection(next: Float) {
+        gestureActive = false
         target = next.coerceIn(0f, 1f)
-        selectionPulseJob?.cancel()
         valueJob?.cancel()
         releaseJob?.cancel()
         pressJob?.cancel()
-        valueJob = scope.launch {
+        pointerValue = target
+        valueJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             value.snapTo(target)
+            pointerValue = null
             velocity.snapTo(0f)
             press.snapTo(0f)
             scaleX.snapTo(1f)
@@ -189,25 +227,14 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
         }
     }
 
-    /** Preference rows can toggle checked without sending pointer events to the thumb. */
-    fun animateSelection(next: Float) {
-        if (pointerValue != null || abs(target - next) < 0.001f) return
-        selectionPulseJob?.cancel()
-        update(next)
-        if (!motionEnabled) return
-        pressed(true)
-        selectionPulseJob = scope.launch {
-            valueJob?.join()
-            pressed(false)
-        }
-    }
-
     private fun animatePress(active: Boolean) {
         pressJob?.cancel()
+        val expandedScale = if (springDrag) LiquidSwitchPressedScale else LiquidIndicatorMotion.pressedScale
+        val scale = if (active) expandedScale else 1f
         pressJob = scope.launch {
             launch { press.animateTo(if (active) 1f else 0f, LiquidIndicatorMotion.pressSpec()) }
-            launch { scaleX.animateTo(if (active) LiquidIndicatorMotion.pressedScale else 1f, LiquidIndicatorMotion.scaleXSpec()) }
-            launch { scaleY.animateTo(if (active) LiquidIndicatorMotion.pressedScale else 1f, LiquidIndicatorMotion.scaleYSpec()) }
+            launch { scaleX.animateTo(scale, LiquidIndicatorMotion.scaleXSpec()) }
+            launch { scaleY.animateTo(scale, LiquidIndicatorMotion.scaleYSpec()) }
         }
     }
 
@@ -223,15 +250,20 @@ private class LiquidValueMotion(private val scope: CoroutineScope, initial: Floa
         if (active) {
             animatePress(true)
         } else {
-            // Let a short tap expose the lens before taking over its expansion job.
-            // A new pointer cancels this waiter, so release cannot interrupt a new hold.
+            if (press.value == 0f && pressJob?.isActive != true) return
+            // A new press cancels this waiter before taking ownership of the lens.
             releaseJob = scope.launch {
-                withTimeoutOrNull(LiquidIndicatorMotion.BloomWaitMillis) {
-                    snapshotFlow { minOf(scaleX.value, scaleY.value) }
-                        .first { it >= LiquidIndicatorMotion.pressedScale }
-                }
-                withTimeoutOrNull(LiquidIndicatorMotion.SettleWaitMillis) {
-                    snapshotFlow { position }.first { abs(it - target) <= LiquidIndicatorMotion.SettleTolerance }
+                if (springDrag) {
+                    withFrameNanos { }
+                    snapshotFlow { abs(position - target) }.first { it <= LiquidIndicatorMotion.ReleaseDistanceFraction }
+                } else {
+                    withTimeoutOrNull(LiquidIndicatorMotion.BloomWaitMillis) {
+                        snapshotFlow { minOf(scaleX.value, scaleY.value) }
+                            .first { it >= LiquidIndicatorMotion.pressedScale }
+                    }
+                    withTimeoutOrNull(LiquidIndicatorMotion.SettleWaitMillis) {
+                        snapshotFlow { position }.first { abs(it - target) <= LiquidIndicatorMotion.SettleTolerance }
+                    }
                 }
                 animatePress(false)
             }
@@ -310,8 +342,9 @@ private class LiquidValueBackdrop(
     private val background: Color,
     private val press: () -> Float,
     private val compressTrack: Boolean,
+    private val scene: Backdrop? = null,
 ) : Backdrop {
-    override val isCoordinatesDependent: Boolean = track.isCoordinatesDependent
+    override val isCoordinatesDependent: Boolean = track.isCoordinatesDependent || scene?.isCoordinatesDependent == true
     override val offsetResidualX: Float get() = track.offsetResidualX
     override val offsetResidualY: Float get() = track.offsetResidualY
 
@@ -324,6 +357,9 @@ private class LiquidValueBackdrop(
         // The effect's recording scope includes refraction/blur padding. Cover all of it;
         // a 6dp slider track alone leaves the enlarged lens sampling transparent pixels.
         drawRect(background)
+        if (scene != null) {
+            with(scene) { drawBackdrop(density, coordinates, layerBlock, downscaleFactor) }
+        }
         if (compressTrack) {
             val progress = press().coerceIn(0f, 1f)
             scale(
@@ -347,11 +383,13 @@ private val liquidValueThumbRim = EdgeStrokes.MiddleLight.copy(
 private fun LiquidValueThumb(
     motion: LiquidValueMotion, track: Backdrop, modifier: Modifier, thumbSize: DpSize,
     opticsActive: Boolean,
-    thumbColor: Color = appControlThumbColor(),
+    thumbColor: () -> Color,
     content: (@Composable () -> Unit)? = null,
 ) {
     val lensScale = (minOf(thumbSize.width, thumbSize.height) / 24.dp).coerceAtMost(1f)
-    val surfaceModifier = if (opticsActive) {
+    val qualityTier = com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier.current.value
+    val lowBlurBudgetForced = com.android.purebilibili.core.ui.blur.LocalAppLowBlurBudgetForced.current.value
+    val surfaceModifier = if (opticsActive && !lowBlurBudgetForced && qualityTier.allowsRefraction) {
         Modifier
             .drawBackdrop(
                 backdrop = track,
@@ -369,11 +407,13 @@ private fun LiquidValueThumb(
                 },
                 onDrawFront = { drawEdgeStroke(CircleShape, liquidValueThumbRim, motion.press.value.coerceIn(0f, 1f)) },
                 layerBlock = {
-                    val velocity = motion.velocity.value
+                    val velocity = motion.stretchVelocity
                     scaleX = LiquidIndicatorMotion.scaleX(motion.scaleX.value, velocity)
                     scaleY = LiquidIndicatorMotion.scaleY(motion.scaleY.value, velocity)
                 },
-                onDrawSurface = { drawRect(thumbColor.copy(alpha = 1f - motion.press.value.coerceIn(0f, 1f))) },
+                onDrawSurface = {
+                    drawRect(thumbColor().copy(alpha = 1f - motion.press.value.coerceIn(0f, 1f)))
+                },
             )
             .innerShadow(CircleShape) {
                 radius = 4.dp.toPx() * motion.press.value
@@ -384,11 +424,11 @@ private fun LiquidValueThumb(
         // 静止态圆钮 100% 不透明，直接绘制实色表面，避免空转 drawBackdrop 与内阴影通道。
         Modifier
             .graphicsLayer {
-                val velocity = motion.velocity.value
+                val velocity = motion.stretchVelocity
                 scaleX = LiquidIndicatorMotion.scaleX(motion.scaleX.value, velocity)
                 scaleY = LiquidIndicatorMotion.scaleY(motion.scaleY.value, velocity)
             }
-            .background(thumbColor, CircleShape)
+            .drawBehind { drawRoundRect(thumbColor(), cornerRadius = CornerRadius(size.minDimension / 2f)) }
     }
     Box(
         modifier
@@ -415,19 +455,22 @@ internal fun AppLiquidSwitch(
         val inset = (geometry.switchInset.value * thisDensity).coerceAtMost((trackWidthPx - thumb) / 2f)
         return (trackWidthPx - thumb - inset * 2f).coerceAtLeast(0f)
     }
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val hapticsEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.hapticFeedbackEnabled
+    val haptic = rememberAppHapticFeedback(AppHapticScene.CONTROLS)
     val scope = rememberCoroutineScope()
     val motionEnabled = LocalComponentMotionEnabled.current
-    val motion = remember(scope, motionEnabled) { LiquidValueMotion(scope, if (checked) 1f else 0f, motionEnabled) }
+    val motion = remember(scope, motionEnabled) {
+        LiquidValueMotion(scope, if (checked) 1f else 0f, motionEnabled, springDrag = true)
+    }
     val interactive = enabled && onCheckedChange != null
     val latestChecked by rememberUpdatedState(checked)
     val latestChange by rememberUpdatedState(onCheckedChange)
+    var requestedChecked by remember(motion, interactive) { mutableStateOf<Boolean?>(null) }
+    val displayedChecked = requestedChecked ?: checked
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
-    val latestLtr by rememberUpdatedState(isLtr)
     val opticsActive by remember(motion) { derivedStateOf { motion.press.value > 0.001f } }
+    val allowBackdrop = LocalChromeBackdropRecordingAllowed.current
     val trackSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
-        recordingEnabled = opticsActive && com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+        recordingEnabled = opticsActive && allowBackdrop,
     )
     val track = trackSource.backdrop
     val active = if (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidControlsUseThemeColor) {
@@ -441,67 +484,189 @@ internal fun AppLiquidSwitch(
         calculateContrastRatio(Color.Black, activeTrackColor) >=
         calculateContrastRatio(Color.White, activeTrackColor)
     ) Color.Black else Color.White
-    val switchThumbColor = when (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidSwitchThumbMode) {
-        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.THEME ->
-            if (checked) activeThumbColor else appControlThumbColor()
-        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.DARK -> Color(0xFF202124)
-        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.LIGHT -> Color.White
+    val restingThumbColor = appControlThumbColor()
+    val switchThumbColor: () -> Color = when (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidSwitchThumbMode) {
+        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.THEME -> {
+            { lerp(restingThumbColor, activeThumbColor, motion.position.coerceIn(0f, 1f)) }
+        }
+        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.DARK -> { { Color(0xFF202124) } }
+        com.android.purebilibili.core.ui.LiquidSwitchThumbMode.LIGHT -> { { Color.White } }
     }
-    val switchBackdrop = remember(track, background, motion) {
-        LiquidValueBackdrop(track, background, { motion.press.value }, compressTrack = true)
+    val menuBackdrop = LocalAppGlassMenuBackdrop.current
+    val wallpaperSource = LocalGlobalWallpaperBackdropSource.current
+    val wallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
+    val sceneBackdrop = if (opticsActive && allowBackdrop) {
+        menuBackdrop ?: wallpaperSource?.takeIf { wallpaperVisible && it.isReady }?.backdrop
+    } else null
+    val switchBackdrop = remember(track, background, motion, sceneBackdrop) {
+        LiquidValueBackdrop(track, background, { motion.press.value }, compressTrack = true, scene = sceneBackdrop)
     }
-    val rowIntent = LocalLiquidSwitchIntent.current
-    LaunchedEffect(checked, motion, rowIntent) {
-        val next = if (checked) 1f else 0f
-        if (rowIntent != null && rowIntent.requested == checked) {
-            rowIntent.requested = null
-            motion.animateSelection(next)
-        } else {
-            motion.synchronize(next)
+    val rowActivation = LocalLiquidSwitchActivation.current
+    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+    var previewJob by remember(motion) { mutableStateOf<Job?>(null) }
+    val dragSession = remember(motion) {
+        object {
+            var dragging = false
+            var cancelled = false
+            var startChecked = checked
+            var maxProgressAway = 0f
         }
     }
-    fun select(next: Boolean) {
-        if (hapticsEnabled && next != latestChecked) haptic.performHapticFeedback(if (next) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff)
-        motion.finishGesture(if (next) 1f else 0f)
-        latestChange?.invoke(next)
+    val dragInteractionSource = remember(resolvedInteractionSource, dragSession) {
+        object : MutableInteractionSource by resolvedInteractionSource {
+            private fun observe(interaction: Interaction) {
+                when (interaction) {
+                    is DragInteraction.Start -> dragSession.cancelled = false
+                    is DragInteraction.Cancel -> dragSession.cancelled = true
+                }
+            }
+
+            override suspend fun emit(interaction: Interaction) {
+                observe(interaction)
+                resolvedInteractionSource.emit(interaction)
+            }
+
+            override fun tryEmit(interaction: Interaction): Boolean {
+                observe(interaction)
+                return resolvedInteractionSource.tryEmit(interaction)
+            }
+        }
     }
-    fun activate() { motion.pressed(true); select(!latestChecked); motion.pressed(false) }
+    LaunchedEffect(resolvedInteractionSource, motion) {
+        resolvedInteractionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> motion.pressed(true)
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    if (!dragSession.dragging) motion.pressed(false)
+                }
+            }
+        }
+    }
+    LaunchedEffect(checked, motion) {
+        if (requestedChecked == null) motion.synchronize(if (checked) 1f else 0f)
+    }
+    fun currentSelection() = requestedChecked ?: latestChecked
+    fun select(next: Boolean) {
+        val position = if (next) 1f else 0f
+        if (motionEnabled) motion.finishGesture(position) else motion.snapSelection(position)
+        if (next == currentSelection()) return
+
+        haptic.performHapticFeedback(if (next) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+        val alreadyChecked = next == latestChecked
+        requestedChecked = next
+        previewJob?.cancel()
+        latestChange?.invoke(next)
+        previewJob = scope.launch {
+            if (alreadyChecked) {
+                // A rapid reversal can match the old value before either request is confirmed.
+                delay(LiquidSwitchPreviewMillis)
+            } else {
+                withTimeoutOrNull(LiquidSwitchPreviewMillis) {
+                    snapshotFlow { latestChecked }.first { it == next }
+                }
+            }
+            requestedChecked = null
+            motion.synchronize(if (latestChecked) 1f else 0f)
+        }
+    }
+    fun activate() {
+        motion.pressed(true)
+        select(!currentSelection())
+        motion.pressed(false)
+    }
+    if (rowActivation != null && interactive) {
+        val latestActivate by rememberUpdatedState(::activate)
+        DisposableEffect(rowActivation, motion) {
+            rowActivation.activate = { latestActivate() }
+            onDispose { rowActivation.activate = null }
+        }
+    }
+    LaunchedEffect(motion, interactive) {
+        if (!interactive) {
+            previewJob?.cancel()
+            motion.snapSelection(if (latestChecked) 1f else 0f)
+        }
+    }
+    val draggableState = rememberDraggableState { delta ->
+        val travel = switchTravel()
+        if (travel > 0f) {
+            motion.trackPointer(motion.target + delta / travel)
+            val startPosition = if (dragSession.startChecked) 1f else 0f
+            dragSession.maxProgressAway = maxOf(
+                dragSession.maxProgressAway,
+                abs(motion.target - startPosition),
+            )
+        }
+    }
+    val switchInteractionModifier = if (interactive) {
+        // 使用原生 toggleable（外层）+ draggable（内层），确保直接点按胶囊与点击整行一样稳定，
+        // 同时横向拖动越过 slop 后平滑接管并取消点按，纵向列表滚动不受干扰。
+        Modifier
+            .toggleable(
+                value = displayedChecked,
+                enabled = true,
+                role = Role.Switch,
+                interactionSource = resolvedInteractionSource,
+                indication = null,
+                onValueChange = { activate() },
+            )
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                enabled = true,
+                interactionSource = dragInteractionSource,
+                reverseDirection = !isLtr,
+                onDragStarted = {
+                    dragSession.dragging = true
+                    dragSession.cancelled = false
+                    dragSession.startChecked = currentSelection()
+                    dragSession.maxProgressAway = 0f
+                    motion.beginGesture()
+                    motion.pressed(true)
+                },
+                onDragStopped = {
+                    dragSession.dragging = false
+                    if (dragSession.cancelled) {
+                        motion.finishGesture(if (currentSelection()) 1f else 0f)
+                    } else {
+                        select(
+                            resolveLiquidSwitchTargetChecked(
+                                initialChecked = dragSession.startChecked,
+                                dragged = true,
+                                finalPosition = motion.target,
+                                maxProgressAway = dragSession.maxProgressAway,
+                            ),
+                        )
+                    }
+                    motion.pressed(false)
+                },
+            )
+    } else {
+        Modifier.semantics {
+            role = Role.Switch
+            toggleableState = if (displayedChecked) ToggleableState.On else ToggleableState.Off
+            if (!enabled) disabled()
+        }
+    }
     Box(modifier
         .sizeIn(minWidth = geometry.switchTrack.width, minHeight = geometry.controlHeight)
         .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
-        .semantics {
-            role = Role.Switch
-            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
-            if (!enabled) disabled()
-            if (interactive) onClick { activate(); true }
-        }
-        .onKeyEvent {
-            if (interactive && it.type == KeyEventType.KeyUp && (it.key == Key.Spacebar || it.key == Key.Enter || it.key == Key.DirectionCenter)) {
-                activate(); true
-            } else false
-        }
-        .focusable(enabled = interactive)
-        .then(if (interactive) Modifier.liquidValueGesture(
-            motion,
-            absoluteDrag = false,
-            onDrag = LiquidValueDrag { delta, _ ->
-                val travel = switchTravel()
-                if (travel > 0f) motion.trackPointer(motion.target + delta / travel * if (latestLtr) 1f else -1f)
-            },
-            onFinish = { dragged, _, _ -> select(if (dragged) motion.target >= 0.5f else !latestChecked) },
-            onCancel = { motion.finishGesture(if (latestChecked) 1f else 0f) },
-            interactionSource = interactionSource,
-        ) else Modifier), contentAlignment = Alignment.CenterStart) {
+        .then(switchInteractionModifier), contentAlignment = Alignment.CenterStart) {
         Box(Modifier.align(Alignment.CenterStart).size(geometry.switchTrack)
             .onSizeChanged { trackWidthPx = it.width.toFloat() }
             .then(trackSource.modifier).clip(CircleShape)
             .drawBehind { drawRect(lerp(inactive, active, motion.position.coerceIn(0f, 1f))) })
         Box(Modifier.matchParentSize()) {
-            LiquidValueThumb(motion, switchBackdrop, Modifier.align(Alignment.CenterStart).graphicsLayer {
-                val fraction = if (isLtr) motion.position else 1f - motion.position
+            val thumbPosition = Modifier.align(Alignment.CenterStart).graphicsLayer {
+                val fraction = motion.position.coerceIn(0f, 1f)
                 val inset = geometry.switchInset.toPx().coerceAtMost((trackWidthPx - size.width).coerceAtLeast(0f) / 2f)
-                translationX = inset + (trackWidthPx - size.width - inset * 2f).coerceAtLeast(0f) * fraction
-            }, geometry.thumb, opticsActive = opticsActive, thumbColor = switchThumbColor, content = thumbContent)
+                val offset = inset + (trackWidthPx - size.width - inset * 2f).coerceAtLeast(0f) * fraction
+                translationX = if (isLtr) offset else -offset
+            }
+            LiquidValueThumb(
+                motion, switchBackdrop, thumbPosition, geometry.thumb,
+                opticsActive = opticsActive, thumbColor = switchThumbColor, content = thumbContent,
+            )
         }
     }
 }
@@ -606,11 +771,12 @@ internal fun AppLiquidSlider(
                 drawRect(active, topLeft = Offset(left, 0f), size = androidx.compose.ui.geometry.Size(size.width * progress, size.height))
             })
         }
+        val sliderThumbColor = colors?.thumbColor ?: appControlThumbColor()
         LiquidValueThumb(motion, sliderBackdrop, Modifier.graphicsLayer {
             val progress = if (isLtr) motion.position else 1f - motion.position
             val insetPx = sliderInsetPx(sliderWidthPx)
             val travel = (sliderWidthPx - insetPx * 2f).coerceAtLeast(0f)
             translationX = insetPx - size.width / 2f + travel * progress
-        }, thumbSize, opticsActive = opticsActive, thumbColor = colors?.thumbColor ?: appControlThumbColor())
+        }, thumbSize, opticsActive = opticsActive, thumbColor = { sliderThumbColor })
     }
 }

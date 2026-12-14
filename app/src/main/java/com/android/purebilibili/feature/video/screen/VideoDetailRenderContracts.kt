@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.video.screen
 
+import kotlinx.coroutines.flow.SharedFlow
+import com.android.purebilibili.feature.video.viewmodel.PlaybackEndResult
+import com.android.purebilibili.feature.video.viewmodel.SponsorContributionEditorAction
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import com.android.purebilibili.data.model.response.FavFolder
@@ -12,6 +15,7 @@ import com.android.purebilibili.feature.video.viewmodel.CommentSortMode
 internal data class VideoDetailPlaybackActions(
     val resolveNextWatch: () -> com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion? = { null },
     val playNextWatch: (com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion) -> Boolean = { false },
+    val playbackEnds: SharedFlow<PlaybackEndResult<Pair<String, Long>>>,
     val changeQuality: (Int) -> Unit,
     val reloadVideo: () -> Unit,
     val switchCdn: () -> Unit,
@@ -26,12 +30,12 @@ internal data class VideoDetailPlaybackActions(
     val showDanmakuSendDialog: () -> Unit,
     val sendSameDanmaku: (String, (Result<Unit>) -> Unit) -> Unit,
     val skipSponsorSegment: () -> Unit,
+    val skipListedSponsorSegment: (String) -> Unit,
     val dismissSponsorSkipButton: () -> Unit,
     val voteSponsorSegment: (Int) -> Unit,
-    val markSponsorContributionBoundary: () -> Unit,
+    val openSponsorContributionEditor: () -> Unit,
     val markWholeVideoAsSponsor: () -> Unit,
-    val setSponsorContributionCategory: (String) -> Unit,
-    val setSponsorContributionActionType: (String) -> Unit,
+    val editSponsorContribution: (SponsorContributionEditorAction) -> Unit,
     val submitSponsorContribution: () -> Unit,
     val cancelSponsorContribution: () -> Unit,
     val notifyExplicitSeek: (Long) -> Unit,

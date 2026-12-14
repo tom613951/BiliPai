@@ -15,6 +15,7 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.Logger
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
 
 internal fun shouldStartForegroundWithFallback(primaryNotification: Any?): Boolean {
     return primaryNotification == null
@@ -38,6 +39,16 @@ internal fun shouldStopPlaybackServiceForStartId(
 internal fun resolvePlaybackServiceFallbackIconRes(iconKey: String): Int {
     return resolveNotificationSmallIconRes(iconKey)
 }
+
+internal fun shouldDismissPlaybackOnUnexpectedServiceDestroy(
+    wasForegroundStarted: Boolean,
+    isMiniPlayerActive: Boolean,
+    isRemoteAudioActive: Boolean,
+    isPlayerActive: Boolean,
+): Boolean = wasForegroundStarted &&
+    isMiniPlayerActive &&
+    !isRemoteAudioActive &&
+    isPlayerActive
 
 /** 媒体服务负责会话通知的状态、动作和前台生命周期，启动阶段保留准备通知。 */
 class PlaybackService : MediaSessionService() {
@@ -101,7 +112,7 @@ class PlaybackService : MediaSessionService() {
             ACTION_START_FOREGROUND, ACTION_MEDIA_CONTROL -> {
                 if (shouldRefreshPlaybackServiceForeground(action, isForegroundStarted)) {
                     try {
-                        // 启动时复用最近的媒体通知；尚未生成时使用准备通知。
+                        // 启动时复用最近的媒体通知；尚未生成时使用带 MediaStyle 的准备通知。
                         val primaryNotification = MiniPlayerManager.getInstance(applicationContext).currentNotification
                         val notification = if (shouldStartForegroundWithFallback(primaryNotification)) {
                             Logger.w(TAG, "Primary notification missing, starting foreground with fallback notification")
@@ -145,13 +156,26 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // 切后台继续播放；只有从最近任务移除时才关闭当前播放会话。
-        MiniPlayerManager.getInstanceOrNull()?.dismissForTaskRemoval()
         isForegroundStarted = false
+        MiniPlayerManager.getInstanceOrNull()?.dismissForTaskRemoval()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        val owner = notificationOwner ?: MiniPlayerManager.getInstanceOrNull()
+        val isPlayerActive = owner?.player?.let { it.isPlaying || it.playWhenReady } == true
+        if (shouldDismissPlaybackOnUnexpectedServiceDestroy(
+                wasForegroundStarted = isForegroundStarted,
+                isMiniPlayerActive = owner?.isActive == true,
+                isRemoteAudioActive = owner?.isRemoteAudioActive == true,
+                isPlayerActive = isPlayerActive,
+            )
+        ) {
+            Logger.w(TAG, "onDestroy while foreground playback active; dismissing playback session")
+            isForegroundStarted = false
+            owner?.dismissForTaskRemoval()
+        }
         bindNotificationOwner(null)
         super.onDestroy()
         isForegroundStarted = false
@@ -174,14 +198,21 @@ class PlaybackService : MediaSessionService() {
 
     private fun buildFallbackNotification(): Notification {
         ensureNotificationChannel()
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val owner = notificationOwner ?: MiniPlayerManager.getInstanceOrNull()
+        val title = owner?.currentTitle?.takeIf { it.isNotBlank() } ?: "BiliPai"
+        val text = owner?.currentOwner?.takeIf { it.isNotBlank() }
+            ?: getString(com.android.purebilibili.R.string.w10b_preparing_playback_controls)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(resolveNotificationIconRes(SettingsManager.getAppIconSync(this)))
-            .setContentTitle("BiliPai")
-            .setContentText("正在准备播放控件")
+            .setContentTitle(title)
+            .setContentText(text)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setSilent(true)
-            .build()
+        owner?.mediaSession?.let { session ->
+            builder.setStyle(MediaStyleNotificationHelper.MediaStyle(session))
+        }
+        return builder.build()
     }
 
     private fun ensureNotificationChannel() {
@@ -190,10 +221,10 @@ class PlaybackService : MediaSessionService() {
         if (notificationManager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "小窗播放",
+            getString(com.android.purebilibili.R.string.w10b_pip_playback),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "小窗播放控制"
+            description = getString(com.android.purebilibili.R.string.w10b_pip_playback_desc)
             setShowBadge(false)
             setSound(null, null)
         }

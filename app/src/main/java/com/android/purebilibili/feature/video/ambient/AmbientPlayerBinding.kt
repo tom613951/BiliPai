@@ -108,8 +108,14 @@ internal fun BindPlayerAmbient(
         val texture = (surface as? TextureView)?.takeIf { surfaceObservationActive }
         val observer = texture?.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-            textureIdentity = texture?.surfaceTexture
-            surfaceAvailable = texture?.isAvailable == true
+            val currentTexture = texture?.surfaceTexture
+            if (textureIdentity !== currentTexture) {
+                textureIdentity = currentTexture
+            }
+            val currentAvailable = texture?.isAvailable == true
+            if (surfaceAvailable != currentAvailable) {
+                surfaceAvailable = currentAvailable
+            }
             true
         }
         observer?.addOnPreDrawListener(listener)
@@ -186,7 +192,8 @@ internal fun BindPlayerAmbient(
                 height,
                 onFrame = statusBarFrame?.let { frame ->
                     { sample: ImageBitmap? ->
-                        if (latestStatusBarSampling.value) frame.value = sample
+                        // 临时取帧失败时保留本集最后一张状态栏采样，避免来回切回封面。
+                        if (sample != null && latestStatusBarSampling.value) frame.value = sample
                     }
                 },
             ) { latestPolicy.value() }

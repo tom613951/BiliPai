@@ -294,8 +294,13 @@ object PlaylistManager {
     private var nextOverrideIndex: Int? = null
     val hasQueuedNext: Boolean
         get() = nextOverrideIndex?.let { it in _playlist.value.indices && it != _currentIndex.value } == true
-    var userEdited: Boolean = false
-        private set
+    private val _userEdited = MutableStateFlow(false)
+    val isUserEdited = _userEdited.asStateFlow()
+    var userEdited: Boolean
+        get() = _userEdited.value
+        private set(value) {
+            _userEdited.value = value
+        }
 
     private val transportPreferences = PlaylistTransportPreferences()
     private val _savedTransport = MutableStateFlow(transportPreferences.saved)
@@ -676,7 +681,11 @@ object PlaylistManager {
      */
     /** Adopt an already playing detail item without starting playback or replacing its queue. */
     fun adoptCurrentPlayback(item: PlaylistItem) {
-        val index = _playlist.value.indexOfFirst { it.bvid == item.bvid }
+        val index = _playlist.value.indexOfFirst {
+            it.bvid == item.bvid && item.cid > 0L && it.cid == item.cid
+        }.takeIf { it >= 0 }
+            ?: _playlist.value.indexOfFirst { it.bvid == item.bvid && it.cid == 0L }.takeIf { it >= 0 }
+            ?: _playlist.value.indexOfFirst { it.bvid == item.bvid }
         if (index < 0) {
             addToPlaylist(item)
             playAt(_playlist.value.lastIndex)
@@ -685,6 +694,7 @@ object PlaylistManager {
             val existing = _playlist.value.getOrNull(index)
             if (existing != null) {
                 val updated = item.copy(
+                    cid = item.cid.takeIf { it > 0L } ?: existing.cid,
                     ownerFace = item.ownerFace.ifBlank { existing.ownerFace },
                     playCount = item.playCount ?: existing.playCount,
                     commentCount = item.commentCount ?: existing.commentCount,
@@ -693,8 +703,11 @@ object PlaylistManager {
                 if (existing != updated) {
                     didUpdate = true
                     _playlist.update { list ->
-                        val targetIndex = list.indexOfFirst { it.bvid == item.bvid }
-                        if (targetIndex < 0) list else list.toMutableList().also { it[targetIndex] = updated }
+                        if (index !in list.indices || list[index].bvid != item.bvid) {
+                            list
+                        } else {
+                            list.toMutableList().also { it[index] = updated }
+                        }
                     }
                 }
             }
@@ -870,10 +883,10 @@ object PlaylistManager {
      */
     fun getPlayModeText(): String {
         return when (_playMode.value) {
-            PlayMode.SEQUENTIAL -> "顺序播放"
-            PlayMode.SHUFFLE -> "随机播放"
-            PlayMode.REPEAT_ONE -> "单曲循环"
-            PlayMode.REPEAT_ALL -> "列表循环"
+            PlayMode.SEQUENTIAL -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10b_play_mode_seq) ?: "顺序播放"
+            PlayMode.SHUFFLE -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10b_play_mode_shuffle) ?: "随机播放"
+            PlayMode.REPEAT_ONE -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10b_play_mode_repeat_one) ?: "单曲循环"
+            PlayMode.REPEAT_ALL -> com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10b_play_mode_repeat_all) ?: "列表循环"
         }
     }
     

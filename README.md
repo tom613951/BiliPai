@@ -7,7 +7,7 @@
 基于 [jay3-yy/BiliPai](https://github.com/jay3-yy/BiliPai) 同步的第三方 Bilibili Android 客户端
 
 <a href="https://github.com/jay3-yy/BiliPai"><img src="https://img.shields.io/badge/upstream-jay3--yy%2FBiliPai-FF9500?style=flat-square" alt="Upstream" /></a>
-<img src="https://img.shields.io/badge/source-v0.11.1%20(632)-007AFF?style=flat-square" alt="Source v0.11.1 (632)" />
+<img src="https://img.shields.io/badge/source-v0.13.3%20(668)-007AFF?style=flat-square" alt="Source v0.13.3 (668)" />
 <img src="https://img.shields.io/badge/license-GPLv3-FF3B30?style=flat-square" alt="GPLv3" />
 
 </div>
@@ -16,7 +16,7 @@
 
 跟随上游同步源码，叠加少量个人补丁。**只同步代码，不提供预编译 APK。**
 
-当前基线：上游 **v0.11.1**（`eb292f138`，versionCode 632）。
+当前基线：上游 **v0.13.3**（`ac4f46574`，versionCode 668）。
 
 ## 个人改动
 

@@ -27,6 +27,19 @@ class SearchTopBarLayoutPolicyTest {
     }
 
     @Test
+    fun stackedGlassResultsKeepConsistentVerticalPadding() {
+        val resultPadding = resolveSearchTopBarVerticalPaddingDp(liquidGlassEnabled = true, showResults = true)
+        val landingPadding = resolveSearchTopBarVerticalPaddingDp(liquidGlassEnabled = true, showResults = false)
+        val nativePadding = resolveSearchTopBarVerticalPaddingDp(liquidGlassEnabled = false, showResults = true)
+
+        assertEquals(52, resolveSearchTopBarRowMinHeightDp(inputHeightDp = 40, verticalPaddingDp = resultPadding))
+        assertEquals(60, resolveSearchTopBarRowMinHeightDp(inputHeightDp = 56, verticalPaddingDp = resultPadding))
+        assertEquals(52, resolveSearchTopBarRowMinHeightDp(inputHeightDp = 40, verticalPaddingDp = landingPadding))
+        assertEquals(landingPadding, resultPadding)
+        assertEquals(landingPadding, nativePadding)
+    }
+
+    @Test
     fun inputHeight_doesNotGrowWhenTypographyFits() {
         val minimumHeightDp = 48
         assertEquals(minimumHeightDp, resolveSearchInputHeightDp(minimumHeightDp, lineHeightDp = 20f, fontSizeDp = 16f))

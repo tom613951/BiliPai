@@ -1,6 +1,13 @@
 // 文件路径: feature/bangumi/BangumiDetailScreen.kt
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.StatusBarScrollableContent
+import com.android.purebilibili.app.rememberStatusBarLazyGridState
+
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.resolveFilledButtonContainerColor
@@ -48,7 +55,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.theme.resolveAdaptivePrimaryAccentColors
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
@@ -129,10 +135,10 @@ fun BangumiDetailScreen(
                 it.seasonType == 10
             } == true
             AppTopBar(
-                title = if (isCourse) "课程详情" else "番剧详情",
+                title = stringResource(if (isCourse) R.string.sm_bgm_course_detail else R.string.sm_bgm_detail),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -175,7 +181,7 @@ fun BangumiDetailScreen(
                                     )
                                 }
                             ) {
-                                AppText("重试")
+                                AppText(stringResource(R.string.common_retry))
                             }
                         }
                     }
@@ -251,7 +257,7 @@ private fun BangumiDetailActionRow(
                     .heightIn(min = 48.dp)
                     .then(review.modifier),
             ) {
-                AppText("点评", maxLines = 1, softWrap = false)
+                AppText(stringResource(R.string.sm_bgm_review), maxLines = 1, softWrap = false)
             }
         }
     }
@@ -268,7 +274,9 @@ private fun TabletBangumiDetailContent(
     onReviewsClick: (Long, String) -> Unit,
     onUserClick: (Long) -> Unit = {}
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     // 状态管理
+    val context = LocalContext.current
     val isFollowing = isBangumiFollowed(detail.userStatus)
     val coverUrl = if (detail.seasonType == 10) {
         FormatUtils.resolveVideoCoverUrl(detail.cover, useLowQuality = false)
@@ -326,7 +334,7 @@ private fun TabletBangumiDetailContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Cover
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             colorFilter = rememberContentImageDimFilter(),
                             model = coverUrl,
                             contentDescription = detail.title,
@@ -367,7 +375,7 @@ private fun TabletBangumiDetailContent(
                                             fontWeight = FontWeight.Bold
                                         )
                                         AppText(
-                                            text = " (${rating.count}人评分)",
+                                            text = stringResource(R.string.sm_bgm_rating_count, rating.count),
                                             color = AppContentColors.secondaryText(),
                                             style = MaterialTheme.typography.bodySmall
                                         )
@@ -378,9 +386,9 @@ private fun TabletBangumiDetailContent(
                             // Stats
                             detail.stat?.let { stat ->
                                 val isCourse = detail.seasonType == 10
-                                val followVerb = if (isCourse) "收藏" else "追番"
+                                val followVerb = stringResource(if (isCourse) R.string.sm_bgm_verb_collect else R.string.sm_bgm_verb_follow)
                                 AppText(
-                                    text = "${FormatUtils.formatStat(stat.views)}播放 · ${FormatUtils.formatStat(stat.favorites)}$followVerb",
+                                    text = stringResource(R.string.sm_bgm_stats_line, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.views), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.favorites), followVerb),
                                     color = AppContentColors.secondaryText(),
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -401,7 +409,7 @@ private fun TabletBangumiDetailContent(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
+                            PageAwareAsyncImage(
                                 model = FormatUtils.fixImageUrl(up.avatar),
                                 contentDescription = up.uname,
                                 modifier = Modifier
@@ -419,7 +427,7 @@ private fun TabletBangumiDetailContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val subText = if (up.follower > 0L) {
-                                    "${FormatUtils.formatStat(up.follower)}粉丝"
+                                    stringResource(R.string.sm_bgm_followers, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, up.follower))
                                 } else {
                                     up.brief.orEmpty()
                                 }
@@ -472,9 +480,9 @@ private fun TabletBangumiDetailContent(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 val playLabel = if (isCourse) {
-                                    if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) "继续学习" else "开始学习"
+                                    stringResource(if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) R.string.sm_bgm_continue_learn else R.string.sm_bgm_start_learn)
                                 } else {
-                                    if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) "继续观看" else "立即播放"
+                                    stringResource(if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) R.string.sm_bgm_continue_watch else R.string.sm_bgm_play_now)
                                 }
                                 AppText(
                                     text = playLabel,
@@ -512,7 +520,7 @@ private fun TabletBangumiDetailContent(
                             Spacer(modifier = Modifier.width(8.dp))
                             AppText(
                                 text = if (isCourse) {
-                                    if (isFollowing) "已收藏" else "收藏"
+                                    stringResource(if (isFollowing) R.string.sm_bgm_collected else R.string.sm_bgm_verb_collect)
                                 } else {
                                     resolveBangumiFollowStatusLabel(detail.userStatus)
                                 },
@@ -533,7 +541,7 @@ private fun TabletBangumiDetailContent(
                     item {
                         Column {
                             AppText(
-                                text = "简介",
+                                text = stringResource(R.string.sm_bgm_synopsis),
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium
                             )
@@ -555,14 +563,14 @@ private fun TabletBangumiDetailContent(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AppText(
-                                text = "课程概述",
+                                text = stringResource(R.string.sm_bgm_course_overview),
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium
                             )
                             detail.briefImgs.orEmpty().forEach { briefImg ->
                                 if (briefImg.url.isNotBlank()) {
                                     val ratio = (1f / briefImg.aspectRatio.coerceAtLeast(0.1f)).coerceIn(0.2f, 5f)
-                                    AsyncImage(
+                                    PageAwareAsyncImage(
                                         colorFilter = rememberContentImageDimFilter(),
                                         model = FormatUtils.resolveVideoCoverUrl(
                                             briefImg.url,
@@ -600,6 +608,7 @@ private fun TabletBangumiDetailContent(
         ) {
             // Re-implementing correctly using a single LazyVerticalGrid
             LazyVerticalGrid(
+                state = rememberStatusBarLazyGridState(),
                 columns = GridCells.Adaptive(160.dp),
                 contentPadding = PaddingValues(24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -608,14 +617,14 @@ private fun TabletBangumiDetailContent(
             ) {
                  // Header: Episodes Title
                  if (allEpisodes.isNotEmpty()) {
-                     item(span = { GridItemSpan(maxLineSpan) }) {
+                     item(key = "episode_header", contentType = "episode_header", span = { GridItemSpan(maxLineSpan) }) {
                          Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom=8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AppText(
-                                text = "选集 (${allEpisodes.size})",
+                                text = stringResource(R.string.sm_bgm_episodes_count, allEpisodes.size),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -623,20 +632,20 @@ private fun TabletBangumiDetailContent(
                                 AppTextButton(onClick = {
                                     episodesDescending = !episodesDescending
                                     selectedEpisodePage = 0
-                                }) { AppText(if (episodesDescending) "倒序" else "正序") }
+                                }) { AppText(stringResource(if (episodesDescending) R.string.sm_bgm_order_desc else R.string.sm_bgm_order_asc)) }
                                 AppTextButton(onClick = {
                                     jumpInputText = ""
                                     jumpErrorMessage = null
                                     showJumpDialog = true
-                                }) { AppText("跳转") }
+                                }) { AppText(stringResource(R.string.sm_bgm_jump)) }
                             }
                         }
                      }
 
                      if (episodePageCount > 1) {
-                         item(span = { GridItemSpan(maxLineSpan) }) {
+                         item(key = "episode_pages", contentType = "episode_pages", span = { GridItemSpan(maxLineSpan) }) {
                              LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                 items(episodePageCount, key = { it }) { page ->
+                                 items(episodePageCount, key = { it }, contentType = { "bangumi_episode_page_chip" }) { page ->
                                      val selected = page == selectedEpisodePage
                                      AppSurface(
                                          onClick = { selectedEpisodePage = page },
@@ -660,7 +669,7 @@ private fun TabletBangumiDetailContent(
                          }
                      }
 
-                     items(displayedEpisodes, key = { it.id }) { episode ->
+                     items(displayedEpisodes, key = { "episode_${it.id}" }, contentType = { "episode_chip" }) { episode ->
                          EpisodeChip(
                              seasonId = detail.seasonId,
                              episode = episode,
@@ -674,7 +683,8 @@ private fun TabletBangumiDetailContent(
                  detail.section.orEmpty()
                      .filter { !it.episodes.isNullOrEmpty() }
                      .forEachIndexed { index, section ->
-                         item(span = { GridItemSpan(maxLineSpan) }) {
+                         val sectionKey = section.id.takeIf { it > 0L }?.toString() ?: "position_$index"
+                         item(key = "section_header_$sectionKey", contentType = "section_header", span = { GridItemSpan(maxLineSpan) }) {
                              AppText(
                                  text = resolveBangumiSectionTitle(section, index),
                                  modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
@@ -683,7 +693,7 @@ private fun TabletBangumiDetailContent(
                              )
                          }
 
-                         items(section.episodes.orEmpty(), key = { it.id }) { episode ->
+                         items(section.episodes.orEmpty(), key = { "section_${sectionKey}_episode_${it.id}" }, contentType = { "episode_chip" }) { episode ->
                              EpisodeChip(
                                  seasonId = detail.seasonId,
                                  episode = episode,
@@ -696,16 +706,16 @@ private fun TabletBangumiDetailContent(
 
                  // Related Seasons
                  if (!detail.seasons.isNullOrEmpty() && detail.seasons.orEmpty().size > 1) {
-                     item(span = { GridItemSpan(maxLineSpan) }) {
+                     item(key = "related_seasons_header", contentType = "section_header", span = { GridItemSpan(maxLineSpan) }) {
                          AppText(
-                            text = "相关季度",
+                            text = stringResource(R.string.sm_bgm_related_seasons),
                             modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                      }
 
-                     items(detail.seasons.orEmpty(), key = { it.seasonId }) { season ->
+                     items(detail.seasons.orEmpty(), key = { "related_season_${it.seasonId}" }, contentType = { "related_season" }) { season ->
                          val isCurrentSeason = season.seasonId == detail.seasonId
                          AppSurface(
                             onClick = { if (!isCurrentSeason) onSeasonClick(season.seasonId) },
@@ -734,7 +744,7 @@ private fun TabletBangumiDetailContent(
     if (showJumpDialog && !detail.episodes.isNullOrEmpty()) {
          AppAlertDialog(
             onDismissRequest = { showJumpDialog = false },
-            title = { AppText("跳转到第几集") },
+            title = { AppText(stringResource(R.string.sm_bgm_jump_dialog_title)) },
             text = {
                 Column {
                     AppOutlinedTextField(
@@ -743,7 +753,7 @@ private fun TabletBangumiDetailContent(
                             jumpInputText = it.filter { char -> char.isDigit() }
                             jumpErrorMessage = null
                         },
-                        label = { AppText("集数 (1-${detail.episodes.orEmpty().size})") },
+                        label = { AppText(stringResource(R.string.sm_bgm_jump_field_label, detail.episodes.orEmpty().size)) },
                         singleLine = true,
                         isError = jumpErrorMessage != null,
                         modifier = Modifier.fillMaxWidth()
@@ -763,7 +773,7 @@ private fun TabletBangumiDetailContent(
                     onClick = {
                         val epNumber = jumpInputText.toIntOrNull()
                         if (epNumber == null || epNumber < 1 || epNumber > detail.episodes.orEmpty().size) {
-                            jumpErrorMessage = "请输入 1-${detail.episodes.orEmpty().size} 之间的数字"
+                            jumpErrorMessage = context.getString(R.string.sm_bgm_jump_range_err, detail.episodes.orEmpty().size)
                         } else {
                             val targetEpisode = detail.episodes.orEmpty().getOrNull(epNumber - 1)
                             if (targetEpisode != null) {
@@ -772,10 +782,10 @@ private fun TabletBangumiDetailContent(
                             showJumpDialog = false
                         }
                     }
-                ) { AppText("跳转") }
+                ) { AppText(stringResource(R.string.sm_bgm_jump)) }
             },
             dismissButton = {
-                AppTextButton(onClick = { showJumpDialog = false }) { AppText("取消") }
+                AppTextButton(onClick = { showJumpDialog = false }) { AppText(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -804,7 +814,9 @@ private fun MobileBangumiDetailContent(
     onReviewsClick: (Long, String) -> Unit,
     onUserClick: (Long) -> Unit = {}
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     //  [修复] 使用 detail 本身作为 key，这样当 ViewModel 更新 detail 时，状态会正确同步
+    val context = LocalContext.current
     val isFollowing = isBangumiFollowed(detail.userStatus)
     val coverUrl = if (detail.seasonType == 10) {
         FormatUtils.resolveVideoCoverUrl(detail.cover, useLowQuality = false)
@@ -830,6 +842,7 @@ private fun MobileBangumiDetailContent(
     }
 
     val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    StatusBarScrollableContent(detailListState)
     val heroHeight = 320.dp
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -851,7 +864,7 @@ private fun MobileBangumiDetailContent(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         // 封面背景（模糊）
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             colorFilter = rememberContentImageDimFilter(),
                             model = coverUrl,
                             contentDescription = null,
@@ -883,7 +896,7 @@ private fun MobileBangumiDetailContent(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         // 封面图
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             colorFilter = rememberContentImageDimFilter(),
                             model = coverUrl,
                             contentDescription = detail.title,
@@ -927,7 +940,7 @@ private fun MobileBangumiDetailContent(
                                             fontWeight = FontWeight.Bold
                                         )
                                         AppText(
-                                            text = " (${rating.count}人评分)",
+                                            text = stringResource(R.string.sm_bgm_rating_count, rating.count),
                                             color = Color.White.copy(alpha = 0.7f),
                                             style = MaterialTheme.typography.bodySmall
                                         )
@@ -951,9 +964,9 @@ private fun MobileBangumiDetailContent(
                             // 播放量
                             detail.stat?.let { stat ->
                                 val isCourse = detail.seasonType == 10
-                                val followVerb = if (isCourse) "收藏" else "追番"
+                                val followVerb = stringResource(if (isCourse) R.string.sm_bgm_verb_collect else R.string.sm_bgm_verb_follow)
                                 AppText(
-                                    text = "${FormatUtils.formatStat(stat.views)}播放 · ${FormatUtils.formatStat(stat.favorites)}$followVerb",
+                                    text = stringResource(R.string.sm_bgm_stats_line, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.views), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.favorites), followVerb),
                                     color = Color.White.copy(alpha = 0.7f),
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -976,7 +989,7 @@ private fun MobileBangumiDetailContent(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             model = FormatUtils.fixImageUrl(up.avatar),
                             contentDescription = up.uname,
                             modifier = Modifier
@@ -994,7 +1007,7 @@ private fun MobileBangumiDetailContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subText = if (up.follower > 0L) {
-                                "${FormatUtils.formatStat(up.follower)}粉丝"
+                                stringResource(R.string.sm_bgm_followers, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, up.follower))
                             } else {
                                 up.brief.orEmpty()
                             }
@@ -1049,9 +1062,9 @@ private fun MobileBangumiDetailContent(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             val playLabel = if (isCourse) {
-                                if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) "继续学习" else "开始学习"
+                                stringResource(if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) R.string.sm_bgm_continue_learn else R.string.sm_bgm_start_learn)
                             } else {
-                                if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) "继续观看" else "立即播放"
+                                stringResource(if ((detail.userStatus?.progress?.lastEpId ?: 0L) > 0L) R.string.sm_bgm_continue_watch else R.string.sm_bgm_play_now)
                             }
                             AppText(
                                 text = playLabel,
@@ -1089,7 +1102,7 @@ private fun MobileBangumiDetailContent(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             AppText(
-                                text = if (isCourse) "已收藏" else resolveBangumiFollowStatusLabel(detail.userStatus),
+                                text = if (isCourse) stringResource(R.string.sm_bgm_collected) else localizedBangumiFollowStatusLabel(detail.userStatus),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -1119,7 +1132,7 @@ private fun MobileBangumiDetailContent(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             AppText(
-                                text = if (isCourse) "收藏" else "追番",
+                                text = stringResource(if (isCourse) R.string.sm_bgm_verb_collect else R.string.sm_bgm_verb_follow),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -1149,7 +1162,7 @@ private fun MobileBangumiDetailContent(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         AppText(
-                            text = "简介",
+                            text = stringResource(R.string.sm_bgm_synopsis),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -1181,14 +1194,14 @@ private fun MobileBangumiDetailContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AppText(
-                            text = "课程概述",
+                            text = stringResource(R.string.sm_bgm_course_overview),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         detail.briefImgs.orEmpty().forEach { briefImg ->
                             if (briefImg.url.isNotBlank()) {
                                 val ratio = (1f / briefImg.aspectRatio.coerceAtLeast(0.1f)).coerceIn(0.2f, 5f)
-                                AsyncImage(
+                                PageAwareAsyncImage(
                                     colorFilter = rememberContentImageDimFilter(),
                                     model = FormatUtils.resolveVideoCoverUrl(
                                         briefImg.url,
@@ -1231,7 +1244,7 @@ private fun MobileBangumiDetailContent(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         AppText(
-                            text = "选集 (${allEpisodes.size})",
+                            text = stringResource(R.string.sm_bgm_episodes_count, allEpisodes.size),
                             modifier = Modifier
                                 .clip(AppShapes.container(ContainerLevel.Pill))
                                 .clickable {
@@ -1249,7 +1262,7 @@ private fun MobileBangumiDetailContent(
                                 episodesDescending = !episodesDescending
                                 selectedPreviewPage = 0
                             }) {
-                                AppText(if (episodesDescending) "倒序" else "正序")
+                                AppText(stringResource(if (episodesDescending) R.string.sm_bgm_order_desc else R.string.sm_bgm_order_asc))
                             }
                             if (allEpisodes.size > 12) {
                                 AppSurface(
@@ -1262,9 +1275,9 @@ private fun MobileBangumiDetailContent(
                                     color = Color.Transparent
                                 ) {
                                     AppText(
-                                        text = "跳转",
+                                        text = stringResource(R.string.sm_bgm_jump),
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
                                         color = AppContentColors.secondaryText()
                                     )
                                 }
@@ -1275,7 +1288,7 @@ private fun MobileBangumiDetailContent(
 
                 //  分页选择器（超过50集时显示）
                 if (detail.episodes.orEmpty().size > 50) {
-                    item {
+                    item(key = "episode_preview_pages", contentType = "episode_pages") {
                         val pageHaptic = rememberHapticFeedback(AppHapticScene.MENUS)
                         val episodesPerPage = 50
                         val allEpisodes = detail.episodes.orEmpty()
@@ -1326,7 +1339,7 @@ private fun MobileBangumiDetailContent(
                 }
 
                 //  剧集预览（只显示前6个，点击展开完整列表）
-                item {
+                item(key = "episode_preview", contentType = "episode_preview") {
                     val previewHaptic = rememberHapticFeedback(AppHapticScene.MENUS)
                     val progressLookup = rememberBangumiEpisodeProgressLookup()
                     val previewEpisodes = if (detail.episodes.orEmpty().size > 50) {
@@ -1345,7 +1358,7 @@ private fun MobileBangumiDetailContent(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(previewEpisodes, key = { it.id }) { episode ->
+                        items(previewEpisodes, key = { it.id }, contentType = { "bangumi_episode_chip" }) { episode ->
                             EpisodeChip(
                                 seasonId = detail.seasonId,
                                 episode = episode,
@@ -1376,11 +1389,11 @@ private fun MobileBangumiDetailContent(
                                         ) {
                                             AppIcon(
                                                 Icons.Outlined.MoreHoriz,
-                                                contentDescription = "更多",
+                                                contentDescription = stringResource(R.string.common_more),
                                                 tint = AppContentColors.secondaryText()
                                             )
                                             AppText(
-                                                text = "全部${detail.episodes.orEmpty().size}集",
+                                                text = stringResource(R.string.sm_bgm_all_episodes, detail.episodes.orEmpty().size),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = AppContentColors.secondaryText()
                                             )
@@ -1396,7 +1409,8 @@ private fun MobileBangumiDetailContent(
             detail.section.orEmpty()
                 .filter { !it.episodes.isNullOrEmpty() }
                 .forEachIndexed { index, section ->
-                    item {
+                    val sectionKey = section.id.takeIf { it > 0L }?.toString() ?: "position_$index"
+                    item(key = "section_preview_$sectionKey", contentType = "section_preview") {
                         BangumiSectionPreview(
                             seasonId = detail.seasonId,
                             title = resolveBangumiSectionTitle(section, index),
@@ -1409,9 +1423,9 @@ private fun MobileBangumiDetailContent(
 
             // 相关季度
             if (!detail.seasons.isNullOrEmpty() && detail.seasons.orEmpty().size > 1) {
-                item {
+                item(key = "related_seasons_header", contentType = "section_header") {
                     AppText(
-                        text = "相关季度",
+                        text = stringResource(R.string.sm_bgm_related_seasons),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
@@ -1461,7 +1475,7 @@ private fun MobileBangumiDetailContent(
             val submitJump: () -> Unit = {
                 val epNumber = jumpInputText.toIntOrNull()
                 if (epNumber == null || epNumber < 1 || epNumber > totalEpisodes) {
-                    jumpErrorMessage = "请输入 1-$totalEpisodes 之间的数字"
+                    jumpErrorMessage = context.getString(R.string.sm_bgm_jump_range_err, totalEpisodes)
                 } else {
                     val targetEpisode = detail.episodes.orEmpty().getOrNull(epNumber - 1)
                     if (targetEpisode != null) {
@@ -1472,7 +1486,7 @@ private fun MobileBangumiDetailContent(
             }
             com.android.purebilibili.core.ui.AppAlertDialog(
                 onDismissRequest = { showJumpDialog = false },
-                title = { AppText("跳转到第几集") },
+                title = { AppText(stringResource(R.string.sm_bgm_jump_dialog_title)) },
                 text = {
                     Column {
                         AppOutlinedTextField(
@@ -1481,7 +1495,7 @@ private fun MobileBangumiDetailContent(
                                 jumpInputText = it.filter { char -> char.isDigit() }
                                 jumpErrorMessage = null
                             },
-                            label = { AppText("集数 (1-$totalEpisodes)") },
+                            label = { AppText(stringResource(R.string.sm_bgm_jump_field_label, totalEpisodes)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Number,
@@ -1506,12 +1520,12 @@ private fun MobileBangumiDetailContent(
                 },
                 confirmButton = {
                     com.android.purebilibili.core.ui.AppDialogAction(onClick = submitJump) {
-                        AppText("跳转")
+                        AppText(stringResource(R.string.sm_bgm_jump))
                     }
                 },
                 dismissButton = {
                     com.android.purebilibili.core.ui.AppDialogAction(onClick = { showJumpDialog = false }) {
-                        AppText("取消")
+                        AppText(stringResource(R.string.common_cancel))
                     }
                 }
             )
@@ -1604,15 +1618,15 @@ private fun BangumiCreditsSection(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             AppText(
-                text = "演职人员",
+                text = stringResource(R.string.sm_bgm_credits),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             detail.actors.takeIf { it.isNotBlank() }?.let { actors ->
-                BangumiCreditRow(label = "声优 / 演员", value = actors)
+                BangumiCreditRow(label = stringResource(R.string.sm_bgm_actors), value = actors)
             }
             detail.staff.takeIf { it.isNotBlank() }?.let { staff ->
-                BangumiCreditRow(label = "制作人员", value = staff)
+                BangumiCreditRow(label = stringResource(R.string.sm_bgm_staff), value = staff)
             }
         }
     }
@@ -1683,7 +1697,7 @@ private fun BangumiFollowStatusDialog(
 ) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText(if (isCourse) "收藏状态" else "追番状态") },
+        title = { AppText(stringResource(if (isCourse) R.string.sm_bgm_collect_status else R.string.sm_bgm_follow_status)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BANGUMI_FOLLOW_STATUS_OPTIONS.forEach { option ->
@@ -1710,12 +1724,12 @@ private fun BangumiFollowStatusDialog(
         },
         confirmButton = {
             AppTextButton(onClick = { onSelect(BANGUMI_FOLLOW_STATUS_UNFOLLOW) }) {
-                AppText(if (isCourse) "取消收藏" else "取消追番")
+                AppText(stringResource(if (isCourse) R.string.sm_bgm_uncollect else R.string.sm_bgm_unfollow))
             }
         },
         dismissButton = {
             AppTextButton(onClick = onDismiss) {
-                AppText("关闭")
+                AppText(stringResource(R.string.common_close))
             }
         }
     )
@@ -1756,7 +1770,7 @@ private fun EpisodeChip(
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             Box {
-                AsyncImage(
+                PageAwareAsyncImage(
                     colorFilter = rememberContentImageDimFilter(),
                     model = FormatUtils.fixImageUrl(episode.cover),
                     contentDescription = null,
@@ -1885,7 +1899,7 @@ internal fun EpisodeSelectionSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 AppText(
-                    text = "选集 (${detail.episodes?.size ?: 0})",
+                    text = stringResource(R.string.sm_bgm_episodes_count, detail.episodes?.size ?: 0),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -1896,7 +1910,7 @@ internal fun EpisodeSelectionSheet(
                             selectionHaptic(HapticType.LIGHT)
                             selectedPage = currentEpisodePage
                         }) {
-                            AppText("定位当前")
+                            AppText(stringResource(R.string.sm_bgm_locate_current))
                         }
                     }
                     AppTextButton(onClick = {
@@ -1914,12 +1928,12 @@ internal fun EpisodeSelectionSheet(
                             0
                         }
                     }) {
-                        AppText(if (episodesDescending) "倒序" else "正序")
+                        AppText(stringResource(if (episodesDescending) R.string.sm_bgm_order_desc else R.string.sm_bgm_order_asc))
                     }
                     AppIconButton(onClick = onDismiss) {
                         AppIcon(
                             Icons.Outlined.Close,
-                            contentDescription = "关闭",
+                            contentDescription = stringResource(R.string.common_close),
                             tint = AppContentColors.secondaryText()
                         )
                     }
@@ -2049,6 +2063,7 @@ internal fun EpisodeSelectionSheet(
                     initialFirstVisibleItemIndex = displayEpisodes.indexOfFirst { it.id == currentEpisodeId }.coerceAtLeast(0),
                 )
             }
+            StatusBarScrollableContent(episodeGridState, overlay = true)
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(172.dp),
                 state = episodeGridState,
@@ -2114,7 +2129,7 @@ private fun EpisodeListItem(
                     .aspectRatio(16f / 9f)
                     .clip(AppShapes.container(ContainerLevel.Tag))
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     colorFilter = rememberContentImageDimFilter(),
                     model = FormatUtils.fixImageUrl(episode.cover),
                     contentDescription = null,
@@ -2207,5 +2222,19 @@ private fun EpisodeListItem(
                 )
             }
         }
+    }
+}
+
+
+@Composable
+private fun localizedBangumiFollowStatusLabel(
+    userStatus: com.android.purebilibili.data.model.response.UserStatus?,
+): String {
+    if (userStatus?.follow != 1) return stringResource(R.string.sm_bgm_verb_follow)
+    return when (userStatus.followStatus) {
+        1 -> stringResource(R.string.sm_bgm_status_want)
+        2 -> stringResource(R.string.sm_bgm_status_watching)
+        3 -> stringResource(R.string.sm_bgm_status_watched)
+        else -> stringResource(R.string.sm_bgm_status_followed)
     }
 }

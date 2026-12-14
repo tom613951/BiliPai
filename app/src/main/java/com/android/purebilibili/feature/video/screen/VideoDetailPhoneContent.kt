@@ -1,5 +1,12 @@
 package com.android.purebilibili.feature.video.screen
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.Color
+import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
+import com.android.purebilibili.feature.video.ui.components.VideoDetailSkeleton
+import com.android.purebilibili.feature.video.ui.components.VideoDetailSkeletonLayer
+import com.android.purebilibili.feature.video.ui.components.rememberCommentDockBackdrop
 import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.feature.video.viewmodel.CommentSubjectKey
 import com.android.purebilibili.feature.video.viewmodel.resolveReplyCount
@@ -11,10 +18,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -63,6 +71,8 @@ import com.android.purebilibili.feature.video.viewmodel.CommentUiState
 import com.android.purebilibili.feature.video.viewmodel.VideoEngagementUiState
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
 import com.android.purebilibili.feature.video.viewmodel.withEngagementUiState
+import com.android.purebilibili.feature.video.viewmodel.toEngagementSeed
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.feature.video.player.PlaylistItem
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -71,6 +81,172 @@ import com.android.purebilibili.core.ui.blur.hazeEffectCompat
 import dev.chrisbanes.haze.blur.materials.HazeMaterials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+
+@Composable
+internal fun VideoDetailPhoneBody(
+    currentBvid: String,
+    uiState: VideoPlaybackUiState,
+    detailContentState: VideoPlaybackUiState.Success?,
+    detailShellSharedBoundsEnabled: Boolean,
+    navigationOwnsEntryMotion: Boolean,
+    keepLoadedContentForBackPreview: Boolean,
+    suppressEnterFadeAfterBackPreview: Boolean,
+    isTransitionFinished: Boolean,
+    isLeaving: Boolean,
+    deferVideoDetailEntryContent: Boolean,
+    entryRelatedReady: Boolean,
+    danmakuSettingReady: Boolean,
+    detailRelatedVisibility: DetailRelatedVisibility,
+    suppressPhoneDetailBodyForDirectPortrait: Boolean,
+    detachSecondaryContentForReturn: Boolean,
+    isPhoneTheaterActive: Boolean,
+    phoneTheaterController: TabletTheaterModeController?,
+    onRetry: () -> Unit,
+    modifier: Modifier,
+    successContent: @Composable (VideoPlaybackUiState.Success, Boolean, Boolean, State<Float>, VideoDetailPhoneEntrySettings) -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val showVideoDetailCommentCount by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getShowVideoDetailCommentCount(context)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val showOnlineCount by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getShowOnlineCount(context)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val entrySettingsReady = showVideoDetailCommentCount != null && showOnlineCount != null && danmakuSettingReady
+    // 「竖屏直达」morph 期间不绘制详情 body，避免先露出简介/评论再跳竖全屏。
+    // 错误态仍展示，避免黑屏无法重试。
+    key(currentBvid) {
+        val navigationOwnsContentVisibility =
+            detailShellSharedBoundsEnabled || navigationOwnsEntryMotion
+        val keepContentVisibleAfterBackPreview =
+            keepLoadedContentForBackPreview || suppressEnterFadeAfterBackPreview
+        val detailContentVisible = shouldShowVideoDetailContent(
+            isTransitionFinished = isTransitionFinished || keepContentVisibleAfterBackPreview,
+            isLeaving = isLeaving,
+            rootTransitionOwnsContentAlpha = navigationOwnsContentVisibility,
+            keepContentVisibleAfterBackPreview = keepContentVisibleAfterBackPreview,
+            deferFreshEntryContent = deferVideoDetailEntryContent,
+        )
+        val readyForSkeletonReveal = shouldRevealPhoneDetailContentFromSkeleton(
+            hasDetailContent = detailContentState != null,
+            detailContentVisible = detailContentVisible && entrySettingsReady,
+            entryRelatedReady = entryRelatedReady,
+            relatedAlreadyLoaded = detailContentState?.relatedLoadState ==
+                VideoPlaybackUiState.RelatedLoadState.READY,
+            showRelatedSection = detailRelatedVisibility == DetailRelatedVisibility.VISIBLE,
+        )
+        val skeletonHandoffReveal = rememberVideoDetailLateContentReveal(
+            animateOnMount = false,
+            contentVisible = readyForSkeletonReveal,
+        )
+        val skeletonHandoffActive by remember(skeletonHandoffReveal) {
+            derivedStateOf { skeletonHandoffReveal.value < 1f }
+        }
+        val showBody = (!suppressPhoneDetailBodyForDirectPortrait &&
+            !detachSecondaryContentForReturn) || uiState is VideoPlaybackUiState.Error
+        val loadingState = uiState as? VideoPlaybackUiState.Loading
+        val showSkeleton = showBody && if (detailContentState != null) {
+            skeletonHandoffActive || (!detailContentVisible && !isLeaving)
+        } else loadingState?.retryAttempt == 0
+        val phoneTheaterBodyAlpha by animateFloatAsState(
+            targetValue = if (isPhoneTheaterActive) PHONE_THEATER_BODY_DIM_ALPHA else 1f,
+            label = "phoneTheaterBodyAlpha",
+        )
+        // 保留同一骨架节点直到正文盖住它，避免首帧重新创建与测量整套占位。
+        Column(
+            modifier = modifier
+                .then(if (isPhoneTheaterActive) Modifier.background(Color.Black) else Modifier)
+        ) {
+            if (isPhoneTheaterActive) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(
+                        text = "影院暗场模式",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.72f),
+                    )
+                    AppText(
+                        text = "退出影院",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier
+                            .clip(AppShapes.container(ContainerLevel.Pill))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable { phoneTheaterController?.toggle() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = phoneTheaterBodyAlpha }
+            ) {
+                if (showSkeleton) {
+                    // 骨架保持满不透明，由上方带不透明底色的正文 0→1 覆盖淡入，
+                    // 避免两层同时半透明在 t=0.5 出现 25% 透明下陷闪底色。
+                    VideoDetailSkeletonLayer(loading = detailContentState == null && !isLeaving) {
+                        VideoDetailSkeleton(
+                            showRelatedSkeleton = detailRelatedVisibility == DetailRelatedVisibility.VISIBLE,
+                        )
+                    }
+                }
+                when {
+                    !showBody -> Unit
+                    detailContentState == null && loadingState != null &&
+                        loadingState.retryAttempt > 0 -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AdaptiveLoadingIndicator()
+                                Spacer(Modifier.height(16.dp))
+                                AppText(
+                                    text = "正在重试 ${loadingState.retryAttempt}/${loadingState.maxAttempts}...",
+                                    color = AppContentColors.secondaryText(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+
+                    detailContentState != null -> successContent(
+                        detailContentState,
+                        detailContentVisible,
+                        navigationOwnsContentVisibility,
+                        skeletonHandoffReveal,
+                        VideoDetailPhoneEntrySettings(
+                            showCommentCount = showVideoDetailCommentCount == true,
+                            showOnlineCount = showOnlineCount == true,
+                        ),
+                    )
+
+                    uiState is VideoPlaybackUiState.Error -> {
+                        VideoDetailErrorContent(
+                            errorState = uiState,
+                            onRetry = onRetry,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal data class VideoDetailPhoneEntrySettings(
+    val showCommentCount: Boolean,
+    val showOnlineCount: Boolean,
+)
 
 @Composable
 internal fun VideoDetailPhoneSuccessContentLayer(
@@ -88,7 +264,6 @@ internal fun VideoDetailPhoneSuccessContentLayer(
     context: Context,
     sortPreferenceScope: CoroutineScope,
     playerState: VideoPlayerState,
-    motionSpec: VideoDetailMotionSpec,
     hazeState: HazeState,
     detailContentVisible: Boolean,
     relatedContentReady: Boolean = true,
@@ -132,10 +307,13 @@ internal fun VideoDetailPhoneSuccessContentLayer(
     commentThreadCoveredBlurProgressProvider: () -> Float = { 0f },
     commentPullToRefreshEnabled: Boolean = true,
     contentReveal: androidx.compose.runtime.State<Float>,
+    entrySettings: VideoDetailPhoneEntrySettings,
     onBodyPlaced: () -> Unit,
+    detailRelatedVisibility: DetailRelatedVisibility = rememberDetailRelatedVisibility(),
 ) {
-    val detailRelatedVisibility = rememberDetailRelatedVisibility()
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val engagementSuccess = success.withEngagementUiState(engagementState)
+    val engagementPresentation = engagementSuccess.toEngagementSeed()
     var pendingVideoShare by remember { mutableStateOf<VideoSharePayload?>(null) }
     val shareAnchorState = remember(success.info.bvid) { com.android.purebilibili.feature.video.share.VideoShareAnchorState() }
     // Android 16 ART 曾拒绝校验 VideoDetailScreen 中捕获过多状态的匿名 Compose lambda。
@@ -154,11 +332,6 @@ internal fun VideoDetailPhoneSuccessContentLayer(
             Box(
                 modifier = Modifier.fillMaxSize()
             ) {
-                val detailContentRevealEnter = fadeIn(
-                    com.android.purebilibili.core.ui.motion.continuityTween(
-                        motionSpec.contentRevealFadeDurationMillis
-                    )
-                )
                 val detailContentExitFade = fadeOut(
                     tween(
                         durationMillis = 180,
@@ -169,30 +342,23 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                 AnimatedVisibility(
                     modifier = Modifier.graphicsLayer { alpha = contentReveal.value },
                     visible = detailContentVisible,
-                    // 普通导航已负责整页入场，正文只保留一次骨架交接淡入。
-                    enter = if (navigationOwnsContentVisibility) {
-                        EnterTransition.None
-                    } else {
-                        detailContentRevealEnter
-                    },
+                    enter = EnterTransition.None,
                     exit = if (navigationOwnsContentVisibility) {
                         ExitTransition.None
                     } else {
                         detailContentExitFade
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize().onPlaced { onBodyPlaced() }) {
+                    // 带不透明表面底色盖在底层骨架上淡入，保证交接全程总覆盖率为 100%。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AppSurfaceTokens.surface())
+                            .onPlaced { onBodyPlaced() }
+                    ) {
                         val floatingLiquidBottomInputBar = shouldUseFloatingLiquidBottomInputBar(
                             androidNativeLiquidGlassEnabled = androidNativeLiquidGlassEnabled
                         )
-                        // Capture scrolling detail content only; BottomInputBar stays outside
-                        // the source so neither blur nor backdrop samples the bar itself.
-                        val bottomInputBarBackdropSource = if (floatingLiquidBottomInputBar) {
-                            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
-                        } else {
-                            null
-                        }
-                        val bottomInputBarBackdrop = bottomInputBarBackdropSource?.backdrop
                         val showExternalPlaylistQueueBarOnCurrentTab =
                             shouldShowExternalPlaylistQueueBarOnContentTab(
                                 queueAvailable = shouldShowExternalPlaylistQueueBar,
@@ -208,6 +374,36 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                             isFavoriteFolderDialogVisible = showFavoriteFolderDialog,
                             isExternalPlaylistQueueBarVisible = showExternalPlaylistQueueBarOnCurrentTab
                         )
+
+                        // 底栏可见度跟随翻页进度:滑动过程中连续淡入淡出,而不是过半时瞬间弹出。
+                        val commentBarProgress = remember(videoContentPagerState) {
+                            derivedStateOf {
+                                resolveVideoDetailCommentBarProgress(
+                                    pagerPosition = videoContentPagerState.currentPage +
+                                        videoContentPagerState.currentPageOffsetFraction,
+                                    commentTabIndex = VIDEO_CONTENT_COMMENT_TAB_INDEX,
+                                )
+                            }
+                        }
+                        val commentBarVisible by remember(commentBarProgress, showFrozenCommentBar) {
+                            derivedStateOf { showFrozenCommentBar || commentBarProgress.value > 0f }
+                        }
+                        val showCommentEntry = if (floatingLiquidBottomInputBar) {
+                            commentBarVisible
+                        } else {
+                            showFrozenCommentBar && !isCommentThreadVisible
+                        }
+                        val commentDockVisibility = remember(showCommentEntry) {
+                            MutableTransitionState(showCommentEntry)
+                        }
+                        val bottomInputBarBackdropSource = if (floatingLiquidBottomInputBar) {
+                            rememberCommentDockBackdrop(
+                                visibilityState = commentDockVisibility,
+                                contentReady = showCommentEntry,
+                                otherConsumerVisible = showExternalPlaylistQueueBarOnCurrentTab,
+                            )
+                        } else null
+                        val bottomInputBarBackdrop = bottomInputBarBackdropSource?.backdrop
                         val showInteractionActions = shouldShowVideoDetailActionButtons()
                         val videoContentBottomPadding = resolveBottomInputBarContentBottomPadding(
                             showBar = showFrozenCommentBar,
@@ -251,23 +447,23 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                             detailCount = engagementSuccess.info.stat.reply,
                                         ) ?: engagementSuccess.info.stat.reply,
                                         emoteMap = success.emoteMap,
-                                        followingMids = engagementState.followingMids,
+                                        followingMids = engagementPresentation.followingMids,
                                         videoTags = success.videoTags,
                                         bgmInfo = success.bgmInfo,
                                         bgmInfoList = success.bgmInfoList,
                                     ),
                                     engagementState = VideoContentEngagementState(
                                         isLoggedIn = success.isLoggedIn,
-                                        isFollowing = engagementState.isFollowing,
-                                        followStatusKnown = engagementState.followStatusKnown,
-                                        isFavorited = engagementState.isFavorited,
-                                        isLiked = engagementState.isLiked,
-                                        likeStatusKnown = engagementState.likeStatusKnown,
-                                        isDisliked = engagementState.isDisliked,
-                                        coinCount = engagementState.coinCount,
+                                        isFollowing = engagementPresentation.isFollowing,
+                                        followStatusKnown = engagementPresentation.followStatusKnown,
+                                        isFavorited = engagementPresentation.isFavorited,
+                                        isLiked = engagementPresentation.isLiked,
+                                        likeStatusKnown = engagementPresentation.likeStatusKnown,
+                                        isDisliked = engagementPresentation.isDisliked,
+                                        coinCount = engagementPresentation.coinCount,
                                         currentPageIndex = currentPageIndex,
                                         downloadProgress = currentDownloadProgress,
-                                        isInWatchLater = engagementState.isInWatchLater,
+                                        isInWatchLater = engagementPresentation.isInWatchLater,
                                     ),
                                     commentState = VideoContentCommentState(
                                         isRepliesLoading = commentState.isRepliesLoading,
@@ -299,7 +495,8 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         sourceRouteForSharedElement = sourceRouteForSharedElement,
                                         isPlayerCollapsed = isPlayerCollapsed,
                                         onlineCount = success.onlineCount,
-                                        showOnlineCount = true,
+                                        showOnlineCount = entrySettings.showOnlineCount,
+                                        showVideoDetailCommentCount = entrySettings.showCommentCount,
                                         ownerFollowerCount = success.ownerFollowerCount,
                                         ownerVideoCount = success.ownerVideoCount,
                                         showUpBadge = homeUpBadgesVisible,
@@ -333,7 +530,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                                 authorId = success.info.owner.mid,
                                                 coverUrl = success.info.pic,
                                                 upName = success.info.owner.name,
-                                                playCountText = FormatUtils.formatStat(success.info.stat.view.toLong()),
+                                                playCountText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, success.info.stat.view.toLong()),
                                             )
                                         },
                                         onTimestampClick = { positionMs -> seekPlayerFromUserAction(playerState.player, positionMs) },
@@ -403,25 +600,6 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                 )
                             }
                         }
-
-                        // 底栏可见度跟随翻页进度:滑动过程中连续淡入淡出,而不是过半时瞬间弹出。
-                        val commentBarProgress = remember(videoContentPagerState) {
-                            derivedStateOf {
-                                resolveVideoDetailCommentBarProgress(
-                                    pagerPosition = videoContentPagerState.currentPage +
-                                        videoContentPagerState.currentPageOffsetFraction,
-                                    commentTabIndex = VIDEO_CONTENT_COMMENT_TAB_INDEX,
-                                )
-                            }
-                        }
-                        val commentBarVisible by remember(commentBarProgress, showFrozenCommentBar) {
-                            derivedStateOf { showFrozenCommentBar || commentBarProgress.value > 0f }
-                        }
-                        val showCommentEntry = if (floatingLiquidBottomInputBar) {
-                            commentBarVisible
-                        } else {
-                            showFrozenCommentBar && !isCommentThreadVisible
-                        }
                         if (showCommentEntry) {
                             BottomInputBar(
                                 modifier = Modifier
@@ -432,10 +610,11 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         translationY = (1f - progress) * 32f
                                     },
                                 floatingLiquidGlass = floatingLiquidBottomInputBar,
-                                isLiked = engagementState.isLiked,
-                                likeStatusKnown = engagementState.likeStatusKnown,
-                                isFavorited = engagementState.isFavorited,
-                                isCoined = engagementState.coinCount > 0,
+                                glassVisibilityState = commentDockVisibility,
+                                isLiked = engagementPresentation.isLiked,
+                                likeStatusKnown = engagementPresentation.likeStatusKnown,
+                                isFavorited = engagementPresentation.isFavorited,
+                                isCoined = engagementPresentation.coinCount > 0,
                                 onLikeClick = engagementActions.toggleLike,
                                 onFavoriteClick = {
                                     openFavoriteFolders(VideoFavoriteEntryPoint.BottomInputBar, false)
@@ -453,7 +632,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         authorId = success.info.owner.mid,
                                         coverUrl = success.info.pic,
                                         upName = success.info.owner.name,
-                                        playCountText = FormatUtils.formatStat(success.info.stat.view.toLong()),
+                                        playCountText = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, success.info.stat.view.toLong()),
                                     )
                                 },
                                 onCommentClick = {
@@ -477,7 +656,28 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                             )
                         }
 
-                        if (showExternalPlaylistQueueBarOnCurrentTab) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showExternalPlaylistQueueBarOnCurrentTab,
+                            enter = androidx.compose.animation.fadeIn(
+                                com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec()
+                            ) + androidx.compose.animation.slideInVertically(
+                                com.android.purebilibili.core.ui.motion.AppMotionTokens.emphasizedSpec()
+                            ) { it / 2 },
+                            exit = androidx.compose.animation.fadeOut(
+                                com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec()
+                            ) + androidx.compose.animation.slideOutVertically(
+                                com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec()
+                            ) { it / 2 },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 8.dp,
+                                    bottom = 24.dp,
+                                ),
+                        ) {
                             ExternalPlaylistQueueCollapsedBar(
                                 title = externalPlaylistQueueTitle,
                                 videoCount = playlistItems.size,
@@ -490,15 +690,6 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         commentListState.isScrollInProgress ||
                                         videoContentPagerState.isScrollInProgress
                                 },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .navigationBarsPadding()
-                                    .padding(
-                                        start = 12.dp,
-                                        end = 12.dp,
-                                        top = 8.dp,
-                                        bottom = 24.dp,
-                                    )
                             )
                         }
                     }
@@ -542,6 +733,7 @@ private fun ExternalPlaylistQueueCollapsedBar(
             drawShellLens = true,
             shellLensIntensity = resolveFloatingDockGeometryScale(minBarHeight.value),
             isScrollInProgressProvider = isScrollInProgressProvider,
+            captureShellForContent = false,
         ) {
             ExternalPlaylistQueueCollapsedBarContent(
                 title = title,
@@ -609,7 +801,7 @@ private fun ExternalPlaylistQueueCollapsedBarContent(
             )
             Spacer(modifier = Modifier.width(8.dp))
             AppText(
-                text = "${videoCount}个视频",
+                text = stringResource(R.string.w10v_videos_count_compact_fmt, videoCount),
                 color = AppContentColors.accent(),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
@@ -618,7 +810,7 @@ private fun ExternalPlaylistQueueCollapsedBarContent(
             Spacer(modifier = Modifier.width(4.dp))
             AppIcon(
                 imageVector = rememberAppChevronUpIcon(),
-                contentDescription = "展开${title}队列",
+                contentDescription = stringResource(R.string.w10v_expand_queue_fmt, title),
                 tint = AppContentColors.secondaryText()
             )
         }

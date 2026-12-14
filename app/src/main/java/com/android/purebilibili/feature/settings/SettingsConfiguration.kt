@@ -19,7 +19,15 @@ internal const val SETTINGS_ICON_GLYPHS_SETTING_ID = "appearance.settings_icon_g
 internal val SettingsIconGlyphs.labelResId: Int
     get() = when (this) {
         SettingsIconGlyphs.PHOSPHOR -> R.string.appearance_settings_icon_glyphs_phosphor
+        SettingsIconGlyphs.PHOSPHOR_GLOBAL -> R.string.appearance_settings_icon_glyphs_phosphor_global
         SettingsIconGlyphs.ORIGINAL -> R.string.appearance_settings_icon_glyphs_original
+    }
+
+internal val SettingsIconGlyphs.descriptionResId: Int
+    get() = when (this) {
+        SettingsIconGlyphs.PHOSPHOR -> R.string.appearance_settings_icon_glyphs_phosphor_desc
+        SettingsIconGlyphs.PHOSPHOR_GLOBAL -> R.string.appearance_settings_icon_glyphs_phosphor_global_desc
+        SettingsIconGlyphs.ORIGINAL -> R.string.appearance_settings_icon_glyphs_original_desc
     }
 
 // 导航宿主在真实配置加载后提供原始保存值，设置页首帧与当前外壳一致。
@@ -65,7 +73,7 @@ internal fun rememberSettingsHomeConfiguration(): HomeSettings {
     // 独立页面及预览没有导航宿主，保留原有存储读取路径。
     val context = LocalContext.current
     val settings by remember(context) { SettingsManager.getHomeSettings(context) }
-        .collectAsStateWithLifecycle(initialValue = HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialHomeSettings() })
     return settings
 }
 
@@ -75,6 +83,6 @@ internal fun rememberSettingsNavigationConfiguration(): AppNavigationSettings {
     if (provided != null) return provided
     val context = LocalContext.current
     val settings by remember(context) { SettingsManager.getAppNavigationSettings(context) }
-        .collectAsStateWithLifecycle(initialValue = AppNavigationSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialAppNavigationSettings() })
     return settings
 }

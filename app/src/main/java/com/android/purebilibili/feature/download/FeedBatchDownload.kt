@@ -24,8 +24,10 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.core.store.player.PlayerSettingsStore
 import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import com.android.purebilibili.core.util.MediaUtils
+import com.android.purebilibili.core.util.VideoTrackCapabilities
 import com.android.purebilibili.data.model.response.BangumiDetail
 import com.android.purebilibili.data.model.response.BangumiEpisode
 import com.android.purebilibili.data.model.response.PlayUrlData
@@ -37,6 +39,9 @@ import com.android.purebilibili.data.repository.VideoRepository
 import com.android.purebilibili.feature.bangumi.bangumiAllEpisodes
 import com.android.purebilibili.feature.bangumi.resolveBangumiQualityOptions
 import com.android.purebilibili.feature.bangumi.resolveBangumiPlaybackEpisodes
+import com.android.purebilibili.feature.video.playback.audio.collectAudioStreamCandidates
+import com.android.purebilibili.feature.video.playback.audio.resolveAudioStreamSelection
+import com.android.purebilibili.feature.video.playback.audio.resolveRequestedAudioQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -46,6 +51,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 internal data class FeedDownloadVideo(val bvid: String, val title: String)
 
@@ -78,8 +86,10 @@ internal fun FeedBatchDownloadModalHost(
     groupKeyOverride: String? = null,
     groupTitleOverride: String? = null,
 ) {
-    val scope = rememberCoroutineScope()
     var submitting by remember { mutableStateOf(false) }
+    if (!submitting && request == null) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     if (submitting) {
         BatchDownloadQueueingDialog()
@@ -108,7 +118,7 @@ internal fun FeedBatchDownloadModalHost(
                     modifier = Modifier.padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AppText(if (loaded == null) "正在读取分 P 和下载画质…" else "未获取到可下载画质")
+                    AppText(stringResource(if (loaded == null) R.string.w13_dl_loading_parts_quality else R.string.w13_dl_no_download_quality))
                     if (loaded != null) {
                         if (loaded.failures.isNotEmpty()) {
                             Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
@@ -118,7 +128,7 @@ internal fun FeedBatchDownloadModalHost(
                         AppTextButton(onClick = {
                             input = null
                             retry++
-                        }) { AppText("重试") }
+                        }) { AppText(stringResource(R.string.w13_retry)) }
                     }
                 }
             }
@@ -126,6 +136,9 @@ internal fun FeedBatchDownloadModalHost(
             val tasks by DownloadManager.tasks.collectAsStateWithLifecycle()
             val existingIds = remember(tasks) {
                 tasks.values.filter { !it.isFailed && !it.isAudioOnly }.map { "${it.bvid}#${it.cid}" }.toSet()
+            }
+            val audioDownloadedIds = remember(tasks) {
+                tasks.values.filter { !it.isFailed && it.isAudioOnly }.map { "${it.bvid}#${it.cid}" }.toSet()
             }
             val collectionInfo = loaded.collectionInfo
             val collectionSeason = collectionInfo?.ugc_season
@@ -152,7 +165,7 @@ internal fun FeedBatchDownloadModalHost(
                 collectionSeason?.title?.takeIf(String::isNotBlank)
             } ?: dialogTitle?.takeIf(String::isNotBlank)
                 ?: request.singleOrNull()?.title
-                ?: "已选 ${request.size} 个视频"
+                ?: stringResource(R.string.w13_dl_selected_videos_fmt, request.size)
             val dialogCandidates = expandedCollectionResult?.candidates ?: loaded.candidates
             BatchDownloadDialog(
                 title = resolvedTitle,
@@ -160,6 +173,7 @@ internal fun FeedBatchDownloadModalHost(
                 qualityOptions = loaded.qualities,
                 currentQuality = loaded.preferredQuality,
                 downloadedIds = existingIds,
+                audioDownloadedIds = audioDownloadedIds,
                 isLoadingCandidates = isExpandingCollection,
                 failedExpansionCount = expandedCollectionResult?.failedBvids?.size ?: 0,
                 onRetryExpansion = ::expandCollection,
@@ -171,9 +185,9 @@ internal fun FeedBatchDownloadModalHost(
                 ) {
                     val seasonName = collectionSeason?.title?.takeIf(String::isNotBlank)
                     if (seasonName != null) {
-                        "展开合集《$seasonName》（共 $collectionEpisodeCount 集）"
+                        stringResource(R.string.w13_dl_expand_season_named_fmt, seasonName, collectionEpisodeCount)
                     } else {
-                        "展开所属合集（共 $collectionEpisodeCount 集）"
+                        stringResource(R.string.w13_dl_expand_season_fmt, collectionEpisodeCount)
                     }
                 } else {
                     null
@@ -188,13 +202,13 @@ internal fun FeedBatchDownloadModalHost(
                     null
                 },
                 candidateLoadNotice = loaded.failures.takeIf { it.isNotEmpty() }
-                    ?.let { "有 ${it.size} 个视频未能读取分 P，其余视频可继续下载。" },
+                    ?.let { stringResource(R.string.w13_dl_failed_parts_partial_fmt, it.size) },
                 onDismiss = onDismissRequest,
                 onConfirm = { qualityId, options, candidates ->
                     if (!submitting) {
                         submitting = true
                         onDismissRequest()
-                        val quality = loaded.qualities.first { it.first == qualityId }
+                        val quality = resolveConfirmedBatchDownloadQuality(loaded.qualities, qualityId)
                         scope.launch {
                             val queued = try {
                                 enqueueFeedBatchDownload(quality, options, candidates)
@@ -217,7 +231,7 @@ private fun BatchDownloadQueueingDialog() {
     AppAlertDialog(
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        title = { AppText("正在加入下载队列…") },
+        title = { AppText(stringResource(R.string.w13_dl_enqueueing)) },
     )
 }
 
@@ -225,7 +239,7 @@ private fun BatchDownloadQueueingDialog() {
 internal fun BatchDownloadReportDialog(
     report: FeedBatchDownloadReport,
     onDismiss: () -> Unit,
-    confirmLabel: String = "确定",
+    confirmLabel: String = stringResource(R.string.w13_ok),
     onConfirm: (() -> Unit)? = null,
 ) {
     AppAlertDialog(
@@ -243,7 +257,7 @@ internal fun BatchDownloadReportDialog(
         },
         dismissButton = if (onConfirm != null) {
             {
-                AppTextButton(onClick = onDismiss) { AppText("关闭") }
+                AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.w13_close)) }
             }
         } else {
             null
@@ -287,15 +301,55 @@ internal suspend fun resolveBangumiEpisodeDownloadTask(
     val owner = detail.upInfo
     val normalizedBvid = episode.bvid.ifBlank { "ep${episode.id}" }
     val fallbackLabel = if (isCourse) {
-        "第${episodeSortIndex.coerceAtLeast(1)}讲"
+        localizedString(R.string.w13_dl_lec_fmt, localizedString(R.string.w13_dl_lec_fmt, "第${episodeSortIndex.coerceAtLeast(1)}讲", episodeSortIndex.coerceAtLeast(1)), episodeSortIndex.coerceAtLeast(1))
     } else {
-        "第${episodeSortIndex.coerceAtLeast(1)}集"
+        localizedString(R.string.w13_dl_ep_fmt, localizedString(R.string.w13_dl_ep_fmt, "第${episodeSortIndex.coerceAtLeast(1)}集", episodeSortIndex.coerceAtLeast(1)), episodeSortIndex.coerceAtLeast(1))
     }
     val episodeLabel = listOf(episode.title, episode.longTitle)
         .filter { it.isNotBlank() }
         .joinToString(" ")
         .ifBlank { fallbackLabel }
     val groupPrefix = if (isCourse) "course" else "bangumi"
+    if (isBatchAudioDownloadQuality(requestedQuality)) {
+        val playResult = BangumiRepository.getBangumiPlayUrl(
+            epId = episode.id,
+            qn = 80,
+            cid = episode.cid,
+            bvid = episode.bvid,
+            seasonId = detail.seasonId,
+            aid = episode.aid,
+            isCourse = isCourse,
+        )
+        playResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        val dash = playResult.getOrNull()?.dash ?: return null
+        val dolbySupported = NetworkModule.appContext?.let { MediaUtils.isDolbyAtmosAudioSupported() } ?: true
+        val (audioUrl, audioBackups) = dash.downloadAudioForBatch(dolbySupported) ?: return null
+        return DownloadTask(
+            aid = episode.aid,
+            bvid = normalizedBvid,
+            cid = episode.cid,
+            title = detail.title.ifBlank { episode.title },
+            episodeLabel = episodeLabel,
+            groupKey = "bangumi-audio:${detail.seasonId}",
+            groupTitle = detail.title,
+            episodeSortIndex = episodeSortIndex,
+            episodeCount = episodeCount,
+            cover = episode.cover.ifBlank { detail.cover },
+            ownerName = owner?.uname.orEmpty(),
+            ownerFace = owner?.avatar.orEmpty(),
+            duration = (episode.duration / 1000L).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            quality = BATCH_DOWNLOAD_AUDIO_QUALITY_ID,
+            qualityDesc = localizedString(R.string.w12_audio, "音频"),
+            videoUrl = "",
+            audioUrl = audioUrl,
+            audioBackupUrls = audioBackups,
+            isAudioOnly = true,
+            pgcEpisodeId = episode.id,
+            pgcSeasonId = detail.seasonId,
+            isCourse = isCourse,
+            options = options,
+        )
+    }
     var targetQn = requestedQuality.takeIf { it > 0 } ?: 80
     var playResult = BangumiRepository.getBangumiPlayUrl(
         epId = episode.id,
@@ -322,28 +376,41 @@ internal suspend fun resolveBangumiEpisodeDownloadTask(
     val playData = playResult.getOrNull() ?: return null
     if (requireExactQuality && (playData.isDrm || playData.isPreview)) return null
     val dash = playData.dash ?: return null
-    val availableVideo = if (requireExactQuality) dash.copy(video = dash.video.filter { it.id == targetQn }) else dash
-    val preferCodec = if (isCourse) {
-        "avc1"
-    } else if (MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext)) {
-        "hev1"
-    } else {
-        "avc1"
+    val context = NetworkModule.appContext ?: return null
+    val supportsDolbyVision = MediaUtils.isDolbyVisionSupported(context)
+    val eligibleVideos = dash.video.filter { track ->
+        (!requireExactQuality || track.id == targetQn) && (track.id != 126 || supportsDolbyVision)
     }
+    val availableVideo = dash.copy(video = withContext(Dispatchers.Default) {
+        VideoTrackCapabilities.filterForPlayback(context, eligibleVideos)
+    })
+    val supportsHevc = MediaUtils.isHevcSupportedForPlayback(context)
+    val preferCodec = if (!isCourse && supportsHevc) "hev1" else "avc1"
     val videoTrack = availableVideo.getBestVideo(
         targetQn,
         preferCodec = preferCodec,
-        isHevcSupported = MediaUtils.isHevcSupportedForPlayback(NetworkModule.appContext),
+        isHevcSupported = supportsHevc,
+        isAv1Supported = MediaUtils.isAv1SupportedForPlayback(context),
+        isDolbyVisionSupported = supportsDolbyVision,
     ) ?: return null
     val videoUrl = videoTrack.getValidUrl().takeIf { it.isNotBlank() }
         ?: videoTrack.backupUrl?.firstOrNull { it.isNotBlank() }
         ?: return null
-    val allAudios = dash.allDownloadAudioTracks()
-    val audioTrack = allAudios.firstOrNull { it.getValidUrl().isNotBlank() }
-        ?: allAudios.firstOrNull { !it.backupUrl.isNullOrEmpty() }
-    val audioUrl = audioTrack?.getValidUrl().orEmpty()
-        .ifBlank { audioTrack?.backupUrl?.firstOrNull { it.isNotBlank() }.orEmpty() }
-    if (requireExactQuality && audioUrl.isBlank()) return null
+    val requestedAudioQuality = withContext(Dispatchers.IO) {
+        resolveRequestedAudioQuality(
+            defaultAudioQuality = PlayerSettingsStore.getCachedDefaultAudioQuality(context),
+            rememberedAudioQuality = PlayerSettingsStore.getCachedLastSelectedAudioQuality(context),
+        )
+    }
+    val supportsDolbyAudio = MediaUtils.isDolbyAtmosAudioSupported()
+    val audioTrack = resolveAudioStreamSelection(
+        dash = dash,
+        requestedAudioQuality = requestedAudioQuality,
+        isDolbyAudioSupported = supportsDolbyAudio,
+        isDolbyAudioSoftwareDecoded = MediaUtils.isDolbySoftwareAudioDecoderRequired(),
+    ).selected?.track ?: collectAudioStreamCandidates(dash, isDolbyAudioSupported = supportsDolbyAudio)
+        .firstOrNull()?.track ?: return null
+    val audioUrl = audioTrack.getValidUrl()
     val resolvedQuality = videoTrack.id
     val qualityIndex = playData.acceptQuality.orEmpty().indexOf(resolvedQuality)
     val qualityDesc = playData.acceptDescription.orEmpty().getOrNull(qualityIndex)
@@ -368,7 +435,7 @@ internal suspend fun resolveBangumiEpisodeDownloadTask(
         videoUrl = videoUrl,
         audioUrl = audioUrl,
         videoBackupUrls = dash.video.downloadVideoBackupUrls(videoUrl),
-        audioBackupUrls = allAudios.downloadAudioBackupUrls(audioUrl),
+        audioBackupUrls = audioTrack.downloadBackupUrls(audioUrl),
         pgcEpisodeId = episode.id,
         pgcSeasonId = detail.seasonId,
         isCourse = isCourse,
@@ -393,11 +460,12 @@ private suspend fun enqueueBangumiBatchDownload(
                 (item.bvid.ifBlank { "ep${item.id}" } == candidate.bvid)
         }
         if (ep == null) {
-            failures += FeedDownloadFailure(candidate.label, "未匹配到剧集信息")
+            failures += FeedDownloadFailure(candidate.label, localizedString(R.string.w13_dl_unmatched_episode, localizedString(R.string.w13_dl_unmatched_episode, "未匹配到剧集信息")))
             return@forEach
         }
-        val existing = DownloadManager.getVideoTask(candidate.bvid, candidate.cid)
-        if (existing != null && !existing.isFailed) {
+        val audioOnly = isBatchAudioDownloadQuality(qualityId)
+        val existing = DownloadManager.findActiveDownload(candidate.bvid, candidate.cid, audioOnly)
+        if (existing != null) {
             skippedExisting++
             return@forEach
         }
@@ -412,9 +480,13 @@ private suspend fun enqueueBangumiBatchDownload(
             requireExactQuality = true,
         )
         if (task == null) {
-            failures += FeedDownloadFailure(candidate.label, "未取得 $qualityLabel 的完整音视频流")
+            failures += FeedDownloadFailure(candidate.label, localizedString(R.string.w13_dl_no_av_stream_fmt, localizedString(R.string.w13_dl_no_av_stream_fmt, "未取得 $qualityLabel 的完整音视频流", qualityLabel), qualityLabel))
         } else {
-            tasksToEnqueue += task.copy(groupKey = candidate.groupKey, groupTitle = candidate.groupTitle)
+            tasksToEnqueue += if (task.isAudioOnly) {
+                task.copy(groupTitle = candidate.groupTitle.ifBlank { task.groupTitle.orEmpty() })
+            } else {
+                task.copy(groupKey = candidate.groupKey, groupTitle = candidate.groupTitle)
+            }
         }
     }
     val (added, duplicates) = DownloadManager.addTasks(tasksToEnqueue)
@@ -471,11 +543,11 @@ internal suspend fun loadGroupSupplementInput(
                 )
             }
             val probeCandidate = undownloaded.firstOrNull() ?: rawCandidates.firstOrNull()
-                ?: return Result.failure(IllegalStateException("未获取到可下载的分集"))
+                ?: return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_no_downloadable_eps, localizedString(R.string.w13_dl_no_downloadable_eps, "未获取到可下载的分集"))))
             val probeEp = episodes.firstOrNull { ep ->
                 ep.cid == probeCandidate.cid &&
                     (ep.bvid.ifBlank { "ep${ep.id}" } == probeCandidate.bvid)
-            } ?: return Result.failure(IllegalStateException("未能定位试探剧集"))
+            } ?: return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_probe_ep_missing, localizedString(R.string.w13_dl_probe_ep_missing, "未能定位试探剧集"))))
             val probeStream = BangumiRepository.getBangumiPlayUrl(
                 epId = probeEp.id,
                 qn = group.primaryTask.quality.takeIf { it > 0 } ?: 80,
@@ -488,7 +560,7 @@ internal suspend fun loadGroupSupplementInput(
             val qualityOptions = resolveBangumiQualityOptions(probeStream)
             val qualities = qualityOptions.ids.zip(qualityOptions.labels)
             if (qualities.isEmpty()) {
-                return Result.failure(IllegalStateException("未获取到可用下载画质"))
+                return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_no_available_quality, localizedString(R.string.w13_dl_no_available_quality, "未获取到可用下载画质"))))
             }
             val preferredQuality = qualities.firstOrNull { it.first == group.primaryTask.quality }?.first
                 ?: qualities.first().first
@@ -513,7 +585,7 @@ internal suspend fun loadGroupSupplementInput(
     }
 
     if (group.bvid.isBlank()) {
-        return Result.failure(IllegalStateException("缺少视频 BV 号，无法补全分集"))
+        return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_missing_bvid, localizedString(R.string.w13_dl_missing_bvid, "缺少视频 BV 号，无法补全分集"))))
     }
     return try {
         val detail = VideoRepository.getVideoInfoOnly(group.bvid).getOrThrow()
@@ -553,11 +625,11 @@ internal suspend fun loadGroupSupplementInput(
             )
         }
         val probeCandidate = undownloaded.firstOrNull() ?: loadResult.candidates.firstOrNull()
-            ?: return Result.failure(IllegalStateException("未获取到可下载的分集"))
+            ?: return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_no_downloadable_eps, localizedString(R.string.w13_dl_no_downloadable_eps, "未获取到可下载的分集"))))
         val stream = VideoRepository.getPlayUrlDataForDownload(probeCandidate.bvid, probeCandidate.cid)
         val qualities = stream?.downloadQualities().orEmpty().sortedByDescending { it.first }
         if (qualities.isEmpty()) {
-            return Result.failure(IllegalStateException("未获取到可用下载画质"))
+            return Result.failure(IllegalStateException(localizedString(R.string.w13_dl_no_available_quality, localizedString(R.string.w13_dl_no_available_quality, "未获取到可用下载画质"))))
         }
         val preferredQuality = qualities.firstOrNull { it.first == group.primaryTask.quality }?.first
             ?: qualities.first().first
@@ -585,6 +657,7 @@ internal fun DownloadGroupSupplementModalHost(
     onCompleted: (FeedBatchDownloadReport) -> Unit,
     onAllCached: (String) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var submitting by remember { mutableStateOf(false) }
 
@@ -595,6 +668,9 @@ internal fun DownloadGroupSupplementModalHost(
         val existingIds = remember(tasks) {
             tasks.values.filter { !it.isFailed && !it.isAudioOnly }.map { "${it.bvid}#${it.cid}" }.toSet()
         }
+        val audioDownloadedIds = remember(tasks) {
+            tasks.values.filter { !it.isFailed && it.isAudioOnly }.map { "${it.bvid}#${it.cid}" }.toSet()
+        }
         var loadResult by remember(targetGroup.groupKey) {
             mutableStateOf<Result<GroupSupplementInput>?>(null)
         }
@@ -603,7 +679,7 @@ internal fun DownloadGroupSupplementModalHost(
             val result = loadGroupSupplementInput(targetGroup, existingIds)
             val value = result.getOrNull()
             if (value != null && value.allAlreadyCached) {
-                onAllCached("「${targetGroup.groupTitle}」已全部缓存，暂无缺集")
+                onAllCached(context.getString(R.string.w13_dl_all_cached_fmt, targetGroup.groupTitle))
                 onDismissRequest()
             } else {
                 loadResult = result
@@ -620,9 +696,9 @@ internal fun DownloadGroupSupplementModalHost(
                 ) {
                     AppText(
                         if (currentResult == null) {
-                            "正在对比线上分集与本地缓存…"
+                            stringResource(R.string.w13_dl_comparing_episodes)
                         } else {
-                            failureMessage ?: "无法读取分集列表"
+                            failureMessage ?: stringResource(R.string.w13_dl_ep_list_failed)
                         }
                     )
                     if (currentResult != null) {
@@ -630,7 +706,7 @@ internal fun DownloadGroupSupplementModalHost(
                             loadResult = null
                             retry++
                         }) {
-                            AppText("重试")
+                            AppText(stringResource(R.string.w13_retry))
                         }
                     }
                 }
@@ -642,6 +718,7 @@ internal fun DownloadGroupSupplementModalHost(
                 qualityOptions = loaded.qualities,
                 currentQuality = loaded.preferredQuality,
                 downloadedIds = existingIds,
+                audioDownloadedIds = audioDownloadedIds,
                 failedExpansionCount = loaded.failedExpansionCount,
                 onRetryExpansion = {
                     loadResult = null
@@ -653,7 +730,7 @@ internal fun DownloadGroupSupplementModalHost(
                     if (!submitting) {
                         submitting = true
                         onDismissRequest()
-                        val quality = loaded.qualities.first { it.first == qualityId }
+                        val quality = resolveConfirmedBatchDownloadQuality(loaded.qualities, qualityId)
                         scope.launch {
                             val queued = try {
                                 val pgcContext = loaded.pgcContext
@@ -696,7 +773,7 @@ internal suspend fun loadFeedBatchDownloadInput(
                     return@withPermit FeedDownloadDetails(
                         candidates = emptyList(),
                         qualities = emptyList(),
-                        failure = FeedDownloadFailure(video.title, it.message ?: "无法获取视频详情"),
+                        failure = FeedDownloadFailure(video.title, it.message ?: localizedString(R.string.w13_dl_video_detail_failed, "无法获取视频详情")),
                     )
                 }
                 val candidates = resolveFeedDownloadParts(detail)
@@ -704,7 +781,7 @@ internal suspend fun loadFeedBatchDownloadInput(
                     ?: return@withPermit FeedDownloadDetails(
                         candidates = emptyList(),
                         qualities = emptyList(),
-                        failure = FeedDownloadFailure(video.title, "未获取到可下载的分 P"),
+                        failure = FeedDownloadFailure(video.title, localizedString(R.string.w13_dl_no_downloadable_parts, localizedString(R.string.w13_dl_no_downloadable_parts, "未获取到可下载的分 P"))),
                     )
                 val stream = try {
                     VideoRepository.getPlayUrlDataForDownload(firstPart.bvid, firstPart.cid)
@@ -783,7 +860,7 @@ private fun PlayUrlData.downloadQualities(): List<Pair<Int, String>> =
         .map { id ->
             id to (acceptDescription.getOrNull(acceptQuality.indexOf(id))
                 ?: com.android.purebilibili.data.model.VideoQuality.fromCode(id)?.description
-                ?: "${id} 档")
+                ?: localizedString(R.string.w13_dl_quality_tier_fmt, "${id} 档", id))
         }
 
 internal suspend fun enqueueFeedBatchDownload(
@@ -792,6 +869,7 @@ internal suspend fun enqueueFeedBatchDownload(
     candidates: List<BatchDownloadCandidate>,
 ): FeedBatchDownloadReport {
     val (qualityId, qualityLabel) = quality
+    val audioOnly = isBatchAudioDownloadQuality(qualityId)
     val telemetry = DownloadTelemetry()
     var added = 0
     var existing = 0
@@ -806,10 +884,7 @@ internal suspend fun enqueueFeedBatchDownload(
         } else {
             candidate.title
         }
-        if (DownloadManager.tasks.value.values.any {
-                !it.isFailed && !it.isAudioOnly && it.bvid == candidate.bvid && it.cid == candidate.cid
-            }
-        ) {
+        if (DownloadManager.findActiveDownload(candidate.bvid, candidate.cid, audioOnly) != null) {
             telemetry.record(DownloadStage.QUEUE, DownloadOutcome.DUPLICATE)
             existing++
             continue
@@ -817,20 +892,44 @@ internal suspend fun enqueueFeedBatchDownload(
         try {
             val task = observeDownloadStreamResolution {
                 // 按所选档位取流，其他稿件可用画质不同，不能将降级的流标为用户选中的画质。
-                val stream = VideoRepository.getPlayUrlDataForDownload(candidate.bvid, candidate.cid, qualityId)
-                    ?: throw DownloadStreamUnavailableException("无法获取下载地址，请检查网络或视频权限")
-                val video = stream.dash?.video.orEmpty().firstOrNull { track ->
-                    track.id == qualityId && track.getValidUrl().isNotBlank()
-                } ?: throw DownloadStreamUnavailableException("此分 P 无法下载 $qualityLabel")
-                val audio = stream.dash?.audio.orEmpty().firstOrNull { it.getValidUrl().isNotBlank() }
-                    ?: throw DownloadStreamUnavailableException("未取得音频流")
+                val stream = VideoRepository.getPlayUrlDataForDownload(
+                    candidate.bvid,
+                    candidate.cid,
+                    if (audioOnly) 80 else qualityId,
+                ) ?: throw DownloadStreamUnavailableException(localizedString(R.string.w13_dl_url_fetch_check_net, localizedString(R.string.w13_dl_url_fetch_check_net, "无法获取下载地址，请检查网络或视频权限")))
+                val resolvedAudio = if (audioOnly) {
+                    val dolbySupported = NetworkModule.appContext?.let { MediaUtils.isDolbyAtmosAudioSupported() } ?: true
+                    stream.dash?.downloadAudioForBatch(dolbySupported)
+                        ?: throw DownloadStreamUnavailableException(localizedString(R.string.w13_dl_no_audio_stream, localizedString(R.string.w13_dl_no_audio_stream, "未取得音频流")))
+                } else {
+                    null
+                }
+                val video = if (audioOnly) {
+                    null
+                } else {
+                    stream.dash?.video.orEmpty().firstOrNull { track ->
+                        track.id == qualityId && track.getValidUrl().isNotBlank()
+                    } ?: throw DownloadStreamUnavailableException(localizedString(R.string.w13_dl_part_quality_unavail_fmt, localizedString(R.string.w13_dl_part_quality_unavail_fmt, "此分 P 无法下载 $qualityLabel", qualityLabel), qualityLabel))
+                }
+                val audio = if (audioOnly) {
+                    null
+                } else {
+                    stream.dash?.audio.orEmpty().firstOrNull { it.getValidUrl().isNotBlank() }
+                        ?: throw DownloadStreamUnavailableException(localizedString(R.string.w13_dl_no_audio_stream, localizedString(R.string.w13_dl_no_audio_stream, "未取得音频流")))
+                }
                 DownloadTask(
                     aid = candidate.aid,
                     bvid = candidate.bvid,
                     cid = candidate.cid,
                     title = title,
                     episodeLabel = candidate.label.takeIf { candidate.episodeCount > 1 },
-                    groupKey = candidate.groupKey.takeIf(String::isNotBlank),
+                    groupKey = candidate.groupKey.takeIf(String::isNotBlank)?.let { key ->
+                        if (audioOnly && !key.endsWith(":audio") && !key.startsWith("bangumi-audio:")) {
+                            "$key:audio"
+                        } else {
+                            key
+                        }
+                    },
                     groupTitle = candidate.groupTitle.takeIf(String::isNotBlank),
                     episodeSortIndex = candidate.episodeSortIndex,
                     episodeCount = candidate.episodeCount,
@@ -840,10 +939,11 @@ internal suspend fun enqueueFeedBatchDownload(
                     duration = candidate.durationSeconds,
                     quality = qualityId,
                     qualityDesc = qualityLabel,
-                    videoUrl = video.getValidUrl(),
-                    audioUrl = audio.getValidUrl(),
-                    videoBackupUrls = video.downloadBackupUrls(),
-                    audioBackupUrls = audio.downloadBackupUrls(),
+                    videoUrl = if (audioOnly) "" else video!!.getValidUrl(),
+                    audioUrl = if (audioOnly) resolvedAudio!!.first else audio!!.getValidUrl(),
+                    videoBackupUrls = if (audioOnly) emptyList() else video!!.downloadBackupUrls(),
+                    audioBackupUrls = if (audioOnly) resolvedAudio!!.second else audio!!.downloadBackupUrls(),
+                    isAudioOnly = audioOnly,
                     isVerticalVideo = candidate.isVerticalVideo,
                     options = options,
                 )
@@ -852,8 +952,17 @@ internal suspend fun enqueueFeedBatchDownload(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            failures += FeedDownloadFailure(title, error.message ?: "无法加入下载队列")
+            failures += FeedDownloadFailure(title, error.message ?: localizedString(R.string.w13_dl_enqueue_failed, "无法加入下载队列"))
         }
     }
     return FeedBatchDownloadReport(BatchDownloadQueueResult(added, existing, failures.size), failures)
+}
+
+private fun resolveConfirmedBatchDownloadQuality(
+    qualities: List<Pair<Int, String>>,
+    qualityId: Int,
+): Pair<Int, String> {
+    qualities.firstOrNull { it.first == qualityId }?.let { return it }
+    check(isBatchAudioDownloadQuality(qualityId))
+    return qualityId to localizedString(R.string.w12_audio, "音频")
 }

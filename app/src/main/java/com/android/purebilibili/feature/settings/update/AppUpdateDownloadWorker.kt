@@ -1,9 +1,10 @@
 package com.android.purebilibili.feature.settings
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
-import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -15,7 +16,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.android.purebilibili.app.DOWNLOAD_NOTIFICATION_CHANNEL_ID
+import com.android.purebilibili.MainActivity
+import com.android.purebilibili.R
+import com.android.purebilibili.core.notification.liveupdate.LiveUpdateDownloadState
+import com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -34,6 +38,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import com.android.purebilibili.core.util.localizedString
 
 private const val APP_UPDATE_WORK_NAME = "app_update_download"
 private const val APP_UPDATE_WORK_TAG = "app_update_download"
@@ -49,7 +54,7 @@ private const val KEY_FILE_PATH = "file_path"
 private const val KEY_ERROR_MESSAGE = "error_message"
 private const val KEY_GITHUB_FALLBACK = "github_fallback"
 
-private class AppUpdateChecksumException : IOException("安装包 SHA-256 校验失败")
+private class AppUpdateChecksumException : IOException(localizedString(R.string.w16a_upd_sha_fail, "安装包 SHA-256 校验失败"))
 
 internal class AppUpdateDownloadWorker(
     context: Context,
@@ -58,17 +63,18 @@ internal class AppUpdateDownloadWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val assetName = inputData.getString(KEY_ASSET_NAME)?.takeIf(String::isNotBlank)
-            ?: return@withContext Result.failure(errorData("更新安装包名称缺失"))
+            ?: return@withContext Result.failure(errorData(localizedString(R.string.w16a_upd_missing_name, "更新安装包名称缺失")))
         val assetUrl = inputData.getString(KEY_ASSET_URL)?.takeIf(String::isNotBlank)
-            ?: return@withContext Result.failure(errorData("更新下载地址缺失"))
+            ?: return@withContext Result.failure(errorData(localizedString(R.string.w16a_upd_missing_url, "更新下载地址缺失")))
         val expectedSha256 = inputData.getString(KEY_EXPECTED_SHA256)
             ?.lowercase()
             ?.takeIf(String::isNotBlank)
         val mirrorUrl = inputData.getString(KEY_MIRROR_URL)?.takeIf(String::isNotBlank)
         if (mirrorUrl != null && !isAppUpdateSha256(expectedSha256)) {
-            return@withContext Result.failure(errorData("此版本未提供 SHA-256，请使用 GitHub 下载"))
+            return@withContext Result.failure(errorData(localizedString(R.string.w16a_upd_no_sha_gh, "此版本未提供 SHA-256，请使用 GitHub 下载")))
         }
         val declaredSize = inputData.getLong(KEY_ASSET_SIZE, 0L).coerceAtLeast(0L)
+        val releaseVersion = inputData.getString(KEY_RELEASE_VERSION).orEmpty().trim()
         val updateDir = resolveAppUpdateCacheDir(applicationContext.cacheDir).apply { mkdirs() }
         val outputFile = File(updateDir, sanitizeAppUpdateFileName(assetName))
         val officialPartFile = File(updateDir, "$id.part")
@@ -76,21 +82,29 @@ internal class AppUpdateDownloadWorker(
         val workContext = currentCoroutineContext()
 
         try {
-            setForeground(createForegroundInfo())
+            setForeground(createForegroundInfo(releaseVersion = releaseVersion, progressPercent = 0))
             var completedPart = officialPartFile
             var usedGitHubFallback = false
             val totalBytes = if (mirrorUrl == null) {
-                downloadApk(assetUrl, officialPartFile, declaredSize, expectedSha256)
+                downloadApk(assetUrl, officialPartFile, declaredSize, expectedSha256, releaseVersion)
             } else {
                 try {
-                    downloadApk(mirrorUrl, mirrorPartFile, declaredSize, expectedSha256).also {
+                    downloadApk(mirrorUrl, mirrorPartFile, declaredSize, expectedSha256, releaseVersion).also {
                         completedPart = mirrorPartFile
                     }
                 } catch (error: IOException) {
                     workContext.ensureActive()
                     mirrorPartFile.delete()
                     usedGitHubFallback = true
-                    downloadApk(assetUrl, officialPartFile, declaredSize, expectedSha256, usedGitHubFallback = true)
+                    setForeground(createForegroundInfo(releaseVersion, progressPercent = 0))
+                    downloadApk(
+                        url = assetUrl,
+                        partFile = officialPartFile,
+                        declaredSize = declaredSize,
+                        expectedSha256 = expectedSha256,
+                        releaseVersion = releaseVersion,
+                        usedGitHubFallback = true,
+                    )
                 }
             }
             workContext.ensureActive()
@@ -115,7 +129,7 @@ internal class AppUpdateDownloadWorker(
         } catch (error: Exception) {
             officialPartFile.delete()
             mirrorPartFile.delete()
-            Result.failure(errorData(error.message ?: "更新下载失败"))
+            Result.failure(errorData(error.message ?: localizedString(R.string.w8s_update_download_failed_msg, "更新下载失败")))
         } finally {
             if (!workContext.isActive) {
                 officialPartFile.delete()
@@ -129,6 +143,7 @@ internal class AppUpdateDownloadWorker(
         partFile: File,
         declaredSize: Long,
         expectedSha256: String?,
+        releaseVersion: String,
         usedGitHubFallback: Boolean = false,
     ): Long {
         val downloadContext = currentCoroutineContext()
@@ -146,11 +161,11 @@ internal class AppUpdateDownloadWorker(
             }
             val partialResponse = responseCode == HttpURLConnection.HTTP_PARTIAL
             if (responseCode != HttpURLConnection.HTTP_OK && !partialResponse) {
-                throw IOException("更新下载失败: HTTP $responseCode")
+                throw IOException(localizedString(R.string.w16a_upd_dl_http_fmt, "更新下载失败: HTTP $responseCode", responseCode))
             }
             if (partialResponse && connection.getHeaderField("Content-Range")?.startsWith("bytes $existingBytes-") != true) {
                 partFile.delete()
-                throw IOException("更新下载的续传范围不匹配")
+                throw IOException(localizedString(R.string.w16a_upd_range_mismatch, "更新下载的续传范围不匹配"))
             }
             if (!partialResponse) existingBytes = 0L
             val totalBytes = declaredSize.takeIf { it > 0L }
@@ -158,7 +173,12 @@ internal class AppUpdateDownloadWorker(
                 ?: 0L
             var downloadedBytes = existingBytes
             var lastProgressReport = SystemClock.elapsedRealtime()
+            var lastNotifiedPercent = resolveDownloadPercent(downloadedBytes, totalBytes)
+            var lastNotificationReport = lastProgressReport
             setProgress(progressData(downloadedBytes, totalBytes, usedGitHubFallback))
+            if (lastNotifiedPercent > 0) {
+                setForeground(createForegroundInfo(releaseVersion, lastNotifiedPercent))
+            }
             connection.inputStream.use { input ->
                 FileOutputStream(partFile, partialResponse && existingBytes > 0L).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -168,19 +188,27 @@ internal class AppUpdateDownloadWorker(
                         if (read < 0) break
                         downloadedBytes += read
                         if (totalBytes > 0L && downloadedBytes > totalBytes) {
-                            throw IOException("安装包超过预期大小")
+                            throw IOException(localizedString(R.string.w16a_upd_size_exceeded, "安装包超过预期大小"))
                         }
                         output.write(buffer, 0, read)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastProgressReport >= 250L) {
                             setProgress(progressData(downloadedBytes, totalBytes, usedGitHubFallback))
                             lastProgressReport = now
+                            val currentPercent = resolveDownloadPercent(downloadedBytes, totalBytes)
+                            if (currentPercent != lastNotifiedPercent &&
+                                (currentPercent >= 100 || now - lastNotificationReport >= 500L)
+                            ) {
+                                lastNotifiedPercent = currentPercent
+                                lastNotificationReport = now
+                                setForeground(createForegroundInfo(releaseVersion, currentPercent))
+                            }
                         }
                     }
                 }
             }
             if (downloadedBytes == 0L || (totalBytes > 0L && downloadedBytes != totalBytes)) {
-                throw IOException("安装包下载不完整")
+                throw IOException(localizedString(R.string.w16a_upd_incomplete, "安装包下载不完整"))
             }
             if (expectedSha256 != null && !sha256(partFile).equals(expectedSha256, ignoreCase = true)) {
                 throw AppUpdateChecksumException()
@@ -191,21 +219,44 @@ internal class AppUpdateDownloadWorker(
         }
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo()
+    override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo(
+        releaseVersion = inputData.getString(KEY_RELEASE_VERSION).orEmpty().trim(),
+        progressPercent = 0,
+    )
 
-    private fun createForegroundInfo(): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("正在下载应用更新")
-            .setContentText("下载完成后可在应用内安装")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .build()
+    private fun createForegroundInfo(
+        releaseVersion: String = "",
+        progressPercent: Int = 0,
+    ): ForegroundInfo {
         val notificationId = APP_UPDATE_WORK_NAME.hashCode()
+        val baseTitle = applicationContext.getString(R.string.live_update_app_update_title)
+        val title = if (releaseVersion.isNotEmpty()) "$baseTitle v$releaseVersion" else baseTitle
+        val launchIntent = PendingIntent.getActivity(
+            applicationContext,
+            notificationId,
+            Intent(applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = LiveUpdateNotificationFactory.buildDownloadNotification(
+            context = applicationContext,
+            state = LiveUpdateDownloadState(
+                title = title,
+                progressPercent = progressPercent,
+            ),
+            contentIntent = launchIntent,
+        )
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(notificationId, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             ForegroundInfo(notificationId, notification)
         }
+    }
+
+    private fun resolveDownloadPercent(downloadedBytes: Long, totalBytes: Long): Int {
+        if (totalBytes <= 0L) return 0
+        return ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
     }
 
     private fun openDownloadConnection(url: String, existingBytes: Long): HttpURLConnection {

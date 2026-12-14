@@ -1,6 +1,10 @@
 // 聊天详情页面
 package com.android.purebilibili.feature.message
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.transition.AppTopBarBackCapsule
+import com.android.purebilibili.core.ui.transition.LocalNavBackButtonAutoLabel
+import com.android.purebilibili.core.ui.transition.NavBackButtonLabelSpec
 import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
 import com.android.purebilibili.core.ui.AppContentColors
 import android.os.Build
@@ -15,9 +19,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import com.android.purebilibili.core.ui.components.appInteractiveImeScroll
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -74,7 +80,6 @@ import com.android.purebilibili.core.store.HomeWallpaperEffectMode
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.FeedTitleHierarchy
@@ -87,6 +92,12 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.ui.transition.LocalVideoCardSharedElementSourceRoute
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.ChatSpaceBackBoundsRef
+import com.android.purebilibili.navigation3.chatSpaceAvatarSourceVisibility
+import com.android.purebilibili.navigation3.chatSpaceBackButtonSource
+import com.android.purebilibili.navigation3.navigationSharedContainerSourceModifier
+import com.android.purebilibili.navigation3.rememberChatSpaceSource
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.VideoCardSourceChromeSnapshot
 import com.android.purebilibili.core.ui.transition.VideoCardSourceCoverPresentation
@@ -261,7 +272,7 @@ fun ChatScreen(
     }
     actionMessage?.let { message ->
         val own = message.sender_uid == viewModel.currentUserMid
-        MessageActionDialog(actions = listOf(MessageAction(if (own) "撤回" else "举报") {
+        MessageActionDialog(actions = listOf(MessageAction(stringResource(if (own) R.string.pm_msg_withdraw else R.string.pm_msg_report)) {
             if (own) viewModel.withdrawMessage(message) else { viewModel.clearReportError(); reportMessage = message }
         }), onDismiss = { actionMessage = null })
     }
@@ -294,7 +305,9 @@ fun ChatScreen(
     }
 
     val chatWallpaperBackdropSource = if (chatThemeConfig.liquidGlassEnabled) {
-        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+            rasterizeContent = !lowBlurBudget,
+        )
     } else {
         null
     }
@@ -309,12 +322,71 @@ fun ChatScreen(
         null
     }
     val miniPlayerBottomAvoidance = resolveChatMiniPlayerBottomAvoidance()
-    val emotePanelHeight = (LocalConfiguration.current.screenHeightDp * 0.36f).dp.coerceIn(140.dp, 260.dp)
-    val emoteBottomAvoidance = if (showEmotes) emotePanelHeight else 0.dp
+    val configuration = LocalConfiguration.current
+    val imeHandoff = com.android.purebilibili.core.ui.components.rememberImePanelHandoffState(
+        active = !showSettings,
+        showPanel = showEmotes,
+        orientationKey = configuration.orientation,
+        sessionKey = "${talkerId}_$sessionType",
+    )
+    val fallbackEmoteHeightDp = (configuration.screenHeightDp * 0.36f).toInt().coerceIn(140, 260)
+    val maxEmoteHeightDp = (configuration.screenHeightDp * 0.48f).toInt().coerceAtLeast(180)
+    val resolvedEmoteHeightDp = imeHandoff.resolvePanelHeightDp(
+        fallbackHeightDp = fallbackEmoteHeightDp,
+        availableHeightDp = maxEmoteHeightDp,
+    )
+    val hostReservesImeSpace = !showEmotes
+    val bottomSlotHeightDp = imeHandoff.resolveSlotHeightDp(
+        showPanel = showEmotes,
+        panelHeightDp = resolvedEmoteHeightDp,
+        imeSpaceReservedByHost = hostReservesImeSpace,
+    )
+    val emotePanelHeight = resolvedEmoteHeightDp.dp
+    val bottomSlotHeight = bottomSlotHeightDp.dp
 
     ChatWallpaperHost(
         wallpaperBackdropSource = chatWallpaperBackdropSource,
     ) { wallpaperContent ->
+    val peerName = if (sessionType == 1) uiState.userInfo?.name?.takeIf { it.isNotBlank() } ?: userName else userName
+    val face = uiState.userInfo?.face?.takeIf { it.isNotBlank() } ?: userFace
+    val foregroundMessageSnapshot by ForegroundMessageSync.snapshot.collectAsStateWithLifecycle()
+    val accountUnreadTotal = foregroundMessageSnapshot
+        ?.takeIf { it.identity == accountIdentity }
+        ?.unread
+        ?.total
+    val chatBackLabel = resolveChatBackUnreadLabel(
+        unreadTotal = accountUnreadTotal,
+        showCloseButton = showCloseButton,
+        screenWidthDp = LocalConfiguration.current.screenWidthDp,
+    ) ?: if (!showCloseButton) LocalNavBackButtonAutoLabel.current else null
+    val chatBackBoundsRef = remember(accountIdentity, talkerId, face) { ChatSpaceBackBoundsRef() }
+    val canOpenPeerSpace = canOpenChatPeerSpace(
+        sessionType = sessionType,
+        talkerId = talkerId,
+        hasSpaceProfile = uiState.userInfo?.hasSpaceProfile,
+    )
+    val peerSource = if (canOpenPeerSpace) {
+        rememberChatSpaceSource(
+            mid = talkerId,
+            account = accountIdentity,
+            name = peerName,
+            face = face,
+            glass = chatThemeConfig.liquidGlassEnabled,
+            backdrop = chatWallpaperBackdropSource,
+            contentSource = chatContentBackdropSource,
+            combinedBackdrop = chatInputBackdrop,
+            backBoundsRef = chatBackBoundsRef,
+            chatBackIsClose = showCloseButton,
+            chatBackLabel = chatBackLabel,
+        )
+    } else null
+    val openPeer: () -> Unit = {
+        if (canOpenPeerSpace) {
+            peerSource?.activate(BiliPaiNavKey.Space(talkerId))
+            onOpenBilibiliLink("bilibili://space/$talkerId")
+        }
+    }
+    val openPeerProfileLabel = stringResource(R.string.pm_msg_peer_profile)
     AppScaffold(
         containerColor = Color.Transparent,
         topBarSurfaceColor = AppSurfaceTokens.chromeBackground(),
@@ -324,25 +396,78 @@ fun ChatScreen(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = if (sessionType == 1) uiState.userInfo?.name?.takeIf { it.isNotBlank() } ?: userName else userName,
-                modifier = if (sessionType == 1) Modifier.clickable { onOpenBilibiliLink("bilibili://space/$talkerId") } else Modifier,
+                title = peerName,
+                modifier = if (canOpenPeerSpace) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = openPeerProfileLabel,
+                        onClick = openPeer,
+                    )
+                } else Modifier,
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppIconButton(onClick = onBack) {
-                            if (showCloseButton) {
-                                AppIcon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.message_close_conversation),
-                                )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (chatThemeConfig.liquidGlassEnabled) 10.dp else 4.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppTopBarBackCapsule(
+                            onClick = onBack,
+                            contentDescription = if (showCloseButton) {
+                                stringResource(R.string.message_close_conversation)
                             } else {
-                                AppIcon(rememberAppBackIcon(), contentDescription = "返回")
-                            }
-                        }
+                                stringResource(R.string.common_back)
+                            },
+                            modifier = Modifier.chatSpaceBackButtonSource(chatBackBoundsRef),
+                            label = chatBackLabel,
+                            icon = if (showCloseButton) Icons.Filled.Close else rememberAppBackIcon(),
+                            isCloseIcon = showCloseButton,
+                        )
                         if (sessionType == 1) {
-                            val face = uiState.userInfo?.face?.takeIf { it.isNotBlank() } ?: userFace
-                            AppIconButton(onClick = { onOpenBilibiliLink("bilibili://space/$talkerId") }) {
-                                if (face.isBlank()) AppIcon(Icons.Default.Person, "对方资料")
-                                else AsyncImage(model = face, contentDescription = "对方头像", modifier = Modifier.size(32.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                            val anchor = if (canOpenPeerSpace) {
+                                navigationSharedContainerSourceModifier(peerSource, CircleShape, recordSourceLayer = false)
+                            } else {
+                                Modifier
+                            }
+                            if (canOpenPeerSpace) {
+                                CompositionLocalProvider(
+                                    com.android.purebilibili.core.ui.components.LocalAppTopBarNavBackAutoCapsuleActive provides false,
+                                ) {
+                                    AppIconButton(
+                                        onClick = openPeer,
+                                        modifier = Modifier.chatSpaceAvatarSourceVisibility(chatBackBoundsRef),
+                                    ) {
+                                        Box(Modifier.size(32.dp).then(anchor), contentAlignment = Alignment.Center) {
+                                            if (face.isBlank()) {
+                                                AppIcon(Icons.Default.Person, stringResource(R.string.pm_msg_peer_profile))
+                                            } else {
+                                                PageAwareAsyncImage(
+                                                    model = face,
+                                                    onSuccess = { chatBackBoundsRef.avatarPainter = it.painter },
+                                                    contentDescription = stringResource(R.string.pm_msg_peer_avatar),
+                                                    modifier = Modifier.size(32.dp).clip(CircleShape),
+                                                    contentScale = ContentScale.Crop,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                                        if (face.isBlank()) {
+                                            AppIcon(Icons.Default.Person, stringResource(R.string.pm_msg_peer_avatar))
+                                        } else {
+                                            PageAwareAsyncImage(
+                                                model = face,
+                                                contentDescription = stringResource(R.string.pm_msg_peer_avatar),
+                                                modifier = Modifier.size(32.dp).clip(CircleShape),
+                                                contentScale = ContentScale.Crop,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -353,18 +478,18 @@ fun ChatScreen(
                             val info = uiState.sessionControlInfo
                             val enabled = !uiState.isSessionControlLoading && !uiState.isSessionControlUpdating
                             AppWindowActionMenu(groups = listOf(buildList {
-                                add(AppWindowAction(label = if (info.isDnd == true) "关闭免打扰" else "开启免打扰", enabled = enabled && info.isDnd != null, onClick = viewModel::toggleDnd))
-                                if (info.showPushSetting) add(AppWindowAction(label = if (info.pushMuted == true) "接收推送" else "关闭推送", enabled = enabled && info.pushMuted != null, onClick = viewModel::togglePushMuted))
-                                add(AppWindowAction(label = if (info.isPinned == true) "取消置顶" else "置顶聊天", enabled = enabled && info.isPinned != null, onClick = viewModel::togglePinned))
-                                add(AppWindowAction(label = if (info.followStatus == 128) "移出黑名单" else "加入黑名单", enabled = enabled && info.followStatus != null, onClick = { if (info.followStatus == 128) viewModel.toggleBlocked() else showBlockConfirm = true }))
-                                add(AppWindowAction(label = if (info.isIntercept == true) "移出拦截" else "移入拦截", enabled = enabled && info.isIntercept != null, onClick = { if (info.isIntercept == true) viewModel.toggleIntercept() else showInterceptConfirm = true }))
-                                add(AppWindowAction(label = "聊天设置", onClick = { showSettings = true }))
-                                if (info.isLimit == true) add(AppWindowAction(label = "会话受限", enabled = false))
-                                if (info.reportLimit == true) add(AppWindowAction(label = "举报受限", enabled = false))
-                                add(AppWindowAction(label = "刷新状态", enabled = enabled, onClick = viewModel::loadSessionControlInfo))
-                            })) { AppIcon(Icons.Default.Settings, "聊天设置") }
+                                add(AppWindowAction(label = stringResource(if (info.isDnd == true) R.string.pm_msg_dnd_off else R.string.pm_msg_dnd_on), enabled = enabled && info.isDnd != null, onClick = viewModel::toggleDnd))
+                                if (info.showPushSetting) add(AppWindowAction(label = stringResource(if (info.pushMuted == true) R.string.pm_msg_push_on else R.string.pm_msg_push_off), enabled = enabled && info.pushMuted != null, onClick = viewModel::togglePushMuted))
+                                add(AppWindowAction(label = stringResource(if (info.isPinned == true) R.string.pm_msg_unpin_chat else R.string.pm_msg_pin_chat), enabled = enabled && info.isPinned != null, onClick = viewModel::togglePinned))
+                                add(AppWindowAction(label = stringResource(if (info.followStatus == 128) R.string.pm_msg_unblock else R.string.pm_msg_block), enabled = enabled && info.followStatus != null, onClick = { if (info.followStatus == 128) viewModel.toggleBlocked() else showBlockConfirm = true }))
+                                add(AppWindowAction(label = stringResource(if (info.isIntercept == true) R.string.pm_msg_unintercept else R.string.pm_msg_intercept), enabled = enabled && info.isIntercept != null, onClick = { if (info.isIntercept == true) viewModel.toggleIntercept() else showInterceptConfirm = true }))
+                                add(AppWindowAction(label = stringResource(R.string.pm_msg_chat_settings), onClick = { showSettings = true }))
+                                if (info.isLimit == true) add(AppWindowAction(label = stringResource(R.string.pm_msg_session_limited), enabled = false))
+                                if (info.reportLimit == true) add(AppWindowAction(label = stringResource(R.string.pm_msg_report_limited), enabled = false))
+                                add(AppWindowAction(label = stringResource(R.string.pm_msg_refresh_status), enabled = enabled, onClick = viewModel::loadSessionControlInfo))
+                            })) { AppIcon(Icons.Default.Settings, stringResource(R.string.pm_msg_chat_settings)) }
                         } else {
-                            AppIconButton(onClick = { showSettings = true }) { AppIcon(Icons.Default.Settings, "聊天设置") }
+                            AppIconButton(onClick = { showSettings = true }) { AppIcon(Icons.Default.Settings, stringResource(R.string.pm_msg_chat_settings)) }
                         }
                     } else ChatSessionControlMenu(
                         sessionType = sessionType,
@@ -409,9 +534,6 @@ fun ChatScreen(
                         bottom = paddingValues.calculateBottomPadding(),
                     )
                     .consumeWindowInsets(paddingValues)
-                    // 消息列表和输入栏共同避让键盘，避免仅抬高输入栏后遮住消息；
-                    // 玻璃与原生样式共用此布局，已消费的导航栏高度不重复计入。
-                    .imePadding()
             ) {
                 Box(
                     modifier = Modifier
@@ -429,23 +551,23 @@ fun ChatScreen(
                                 modifier = Modifier.align(Alignment.Center),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                AppText(uiState.error ?: "加载失败")
+                                AppText(uiState.error ?: stringResource(R.string.pm_msg_load_failed))
                                 Spacer(modifier = Modifier.height(8.dp))
                                 AppButton(onClick = { viewModel.loadMessages() }) {
-                                    AppText("重试")
+                                    AppText(stringResource(R.string.common_retry))
                                 }
                             }
                         }
                         uiState.refreshError != null && uiState.messages.isEmpty() -> {
                             ListLoadError(
-                                message = uiState.refreshError ?: "刷新消息失败",
+                                message = uiState.refreshError ?: stringResource(R.string.pm_msg_refresh_failed),
                                 onRetry = { viewModel.loadMessages() },
                                 modifier = Modifier.align(Alignment.Center).padding(16.dp),
                             )
                         }
                         uiState.messages.isEmpty() -> {
                             AppText(
-                                text = "暂无消息",
+                                text = stringResource(R.string.pm_msg_no_messages),
                                 modifier = Modifier.align(Alignment.Center),
                                 color = AppContentColors.secondaryText()
                             )
@@ -457,13 +579,18 @@ fun ChatScreen(
                             LazyColumn(
                                 state = listState,
                                 reverseLayout = true,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (hostReservesImeSpace) Modifier.imePadding() else Modifier)
+                                    .appInteractiveImeScroll(
+                                        enabled = !showEmotes && !showSettings && !imeHandoff.isHandoffHolding,
+                                    ),
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     top = paddingValues.calculateTopPadding() + 8.dp,
                                     end = 16.dp,
                                     bottom = CHAT_MESSAGE_LIST_BOTTOM_PADDING +
-                                        miniPlayerBottomAvoidance + emoteBottomAvoidance,
+                                        miniPlayerBottomAvoidance + bottomSlotHeight,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(
                                     8.dp,
@@ -482,6 +609,7 @@ fun ChatScreen(
                                 items(
                                     items = reversedMessages,
                                     key = ::chatMessageKey,
+                                    contentType = { it.msg_type },
                                 ) { message ->
                                     MessageBubble(
                                         message = message,
@@ -514,13 +642,13 @@ fun ChatScreen(
                                                 )
                                             } else if (uiState.loadMoreError != null) {
                                                 ListLoadError(
-                                                    message = uiState.loadMoreError ?: "加载历史消息失败",
+                                                    message = uiState.loadMoreError ?: stringResource(R.string.pm_msg_load_history_failed),
                                                     onRetry = viewModel::loadMoreMessages,
                                                     modifier = Modifier.fillMaxWidth().padding(8.dp),
                                                 )
                                             } else {
                                                 AppTextButton(onClick = { viewModel.loadMoreMessages() }) {
-                                                    AppText("加载更多")
+                                                    AppText(stringResource(R.string.pm_msg_load_more))
                                                 }
                                             }
                                         }
@@ -536,12 +664,15 @@ fun ChatScreen(
                                 followLatest = true
                                 scrollScope.launch { listState.scrollToItem(0) }
                             },
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(
-                                end = 16.dp,
-                                bottom = CHAT_MESSAGE_LIST_BOTTOM_PADDING + miniPlayerBottomAvoidance + emoteBottomAvoidance,
-                            ),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .then(if (hostReservesImeSpace) Modifier.imePadding() else Modifier)
+                                .padding(
+                                    end = 16.dp,
+                                    bottom = CHAT_MESSAGE_LIST_BOTTOM_PADDING + miniPlayerBottomAvoidance + bottomSlotHeight,
+                                ),
                         ) {
-                            AppText("回到最新消息")
+                            AppText(stringResource(R.string.pm_msg_back_to_latest))
                         }
                     }
 
@@ -555,10 +686,16 @@ fun ChatScreen(
                         AppSnackbar(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(16.dp),
+                                .then(if (hostReservesImeSpace) Modifier.imePadding() else Modifier)
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 16.dp,
+                                    bottom = 16.dp + miniPlayerBottomAvoidance + bottomSlotHeight,
+                                ),
                             action = {
                                 AppTextButton(onClick = { viewModel.consumeChatFeedback(event.id) }) {
-                                    AppText("知道了")
+                                    AppText(stringResource(R.string.pm_msg_got_it))
                                 }
                             }
                         ) {
@@ -570,18 +707,34 @@ fun ChatScreen(
                 ChatInputBar(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .then(if (hostReservesImeSpace) Modifier.imePadding() else Modifier)
                         .padding(bottom = miniPlayerBottomAvoidance),
                     text = inputValue,
                     onTextChange = { inputValue = it },
                     showEmotes = showEmotes,
                     emotePanelHeight = emotePanelHeight,
-                    onInputFocus = { showEmotes = false },
+                    bottomSlotHeight = bottomSlotHeight,
+                    imeAnimating = imeHandoff.isImeAnimating,
+                    onInputFocus = {
+                        if (showEmotes) {
+                            imeHandoff.beginHandoffToKeyboard(resolvedEmoteHeightDp)
+                            showEmotes = false
+                        }
+                    },
                     emotePackages = uiState.emotePackages,
                     isEmoteLoading = uiState.isEmoteLoading,
                     emoteError = uiState.emoteError,
                     onToggleEmotes = {
-                        showEmotes = !showEmotes
-                        if (showEmotes) { keyboard?.hide(); focusManager.clearFocus(); viewModel.loadEmotes() }
+                        if (!showEmotes) {
+                            imeHandoff.clearHandoff()
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            showEmotes = true
+                            viewModel.loadEmotes()
+                        } else {
+                            imeHandoff.beginHandoffToKeyboard(resolvedEmoteHeightDp)
+                            showEmotes = false
+                        }
                     },
                     onRetryEmotes = viewModel::loadEmotes,
                     onChooseEmote = { emote -> inputValue = insertChatEmote(inputValue, emote) },
@@ -606,7 +759,7 @@ fun ChatScreen(
     }
 
     if (showBlockConfirm) {
-        MessageConfirmDialog("确认拉黑该用户", "加入黑名单后，将自动解除关注和合集订阅关系，并限制对方与你互动或查看你的空间。", onDismiss = { showBlockConfirm = false }) {
+        MessageConfirmDialog(stringResource(R.string.pm_msg_confirm_block_title), stringResource(R.string.pm_msg_confirm_block_msg), onDismiss = { showBlockConfirm = false }) {
             showBlockConfirm = false
             viewModel.toggleBlocked()
         }
@@ -614,8 +767,8 @@ fun ChatScreen(
     if (showInterceptConfirm) {
         AppAlertDialog(
             onDismissRequest = { showInterceptConfirm = false },
-            title = { AppText("移入拦截") },
-            text = { AppText("后续这类会话会进入拦截分类，仍可在拦截列表中查看和恢复。") },
+            title = { AppText(stringResource(R.string.pm_msg_intercept_title)) },
+            text = { AppText(stringResource(R.string.pm_msg_intercept_msg)) },
             confirmButton = {
                 AppTextButton(
                     onClick = {
@@ -623,12 +776,12 @@ fun ChatScreen(
                         showInterceptConfirm = false
                     }
                 ) {
-                    AppText("移入")
+                    AppText(stringResource(R.string.pm_msg_move_into))
                 }
             },
             dismissButton = {
                 AppTextButton(onClick = { showInterceptConfirm = false }) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -721,9 +874,9 @@ private fun ChatSessionControlMenu(
     onRefresh: () -> Unit
 ) {
     val limitLabel = when {
-        controlInfo.isLimit == true && controlInfo.reportLimit == true -> "会话受限，举报也受限"
-        controlInfo.isLimit == true -> "会话受限"
-        controlInfo.reportLimit == true -> "举报受限"
+        controlInfo.isLimit == true && controlInfo.reportLimit == true -> stringResource(R.string.pm_msg_both_limited)
+        controlInfo.isLimit == true -> stringResource(R.string.pm_msg_session_limited)
+        controlInfo.reportLimit == true -> stringResource(R.string.pm_msg_report_limited)
         else -> null
     }
     AppWindowActionMenu(
@@ -731,7 +884,7 @@ private fun ChatSessionControlMenu(
             buildList {
                 add(
                     AppWindowAction(
-                        label = if (controlInfo.isDnd == true) "关闭免打扰" else "开启免打扰",
+                        label = stringResource(if (controlInfo.isDnd == true) R.string.pm_msg_dnd_off else R.string.pm_msg_dnd_on),
                         enabled = !isUpdating,
                         onClick = onToggleDnd,
                     )
@@ -739,7 +892,7 @@ private fun ChatSessionControlMenu(
                 if (sessionType == 1 && controlInfo.showPushSetting) {
                     add(
                         AppWindowAction(
-                            label = if (controlInfo.pushMuted == true) "接收推送" else "关闭推送",
+                            label = stringResource(if (controlInfo.pushMuted == true) R.string.pm_msg_push_on else R.string.pm_msg_push_off),
                             enabled = !isUpdating,
                             onClick = onTogglePush,
                         )
@@ -748,7 +901,7 @@ private fun ChatSessionControlMenu(
                 if (sessionType == 1) {
                     add(
                         AppWindowAction(
-                            label = if (controlInfo.isIntercept == true) "移出拦截" else "移入拦截",
+                            label = stringResource(if (controlInfo.isIntercept == true) R.string.pm_msg_unintercept else R.string.pm_msg_intercept),
                             enabled = !isUpdating,
                             onClick = onToggleIntercept,
                         )
@@ -757,7 +910,7 @@ private fun ChatSessionControlMenu(
                 limitLabel?.let { add(AppWindowAction(label = it, enabled = false)) }
                 add(
                     AppWindowAction(
-                        label = "刷新状态",
+                        label = stringResource(R.string.pm_msg_refresh_status),
                         enabled = !isUpdating,
                         onClick = onRefresh,
                     )
@@ -765,7 +918,7 @@ private fun ChatSessionControlMenu(
             }
         ),
     ) {
-        AppIcon(Icons.Default.MoreVert, contentDescription = "会话设置")
+        AppIcon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.pm_msg_session_settings))
     }
 }
 
@@ -781,6 +934,8 @@ fun ChatInputBar(
     modifier: Modifier = Modifier,
     showEmotes: Boolean = false,
     emotePanelHeight: Dp = 260.dp,
+    bottomSlotHeight: Dp = if (showEmotes) emotePanelHeight else 0.dp,
+    imeAnimating: Boolean = false,
     onInputFocus: () -> Unit = {},
     emotePackages: List<com.android.purebilibili.data.model.response.EmotePackage> = emptyList(),
     isEmoteLoading: Boolean = false,
@@ -799,6 +954,8 @@ fun ChatInputBar(
     // All materials use compact input geometry; multiline messages can grow on demand.
     val visibleDockHeight = 40.dp
     val shellLensIntensity = resolveFloatingDockGeometryScale(visibleDockHeight.value)
+    // IME 升降或交接期间暂压低边缘折射，避免 ColorOS 等系统窗口插入动效引起边缘重采样抖动。
+    val effectiveLensIntensity = if (imeAnimating) 0f else shellLensIntensity
     val panelColor = com.android.purebilibili.core.ui.globalWallpaperAwareChromeColor(
         AppSurfaceTokens.surface()
     )
@@ -814,10 +971,11 @@ fun ChatInputBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AppIconButton(onClick = {
+            val wasShowingEmotes = showEmotes
             onToggleEmotes()
-            if (showEmotes) { inputFocus.requestFocus(); keyboard?.show() }
+            if (wasShowingEmotes) { inputFocus.requestFocus(); keyboard?.show() }
         }, enabled = !isBusy) {
-            AppIcon(if (showEmotes) Icons.Outlined.Keyboard else Icons.Outlined.EmojiEmotions, if (showEmotes) "键盘" else "表情")
+            AppIcon(if (showEmotes) Icons.Outlined.Keyboard else Icons.Outlined.EmojiEmotions, stringResource(if (showEmotes) R.string.pm_msg_keyboard else R.string.pm_msg_emote))
         }
         BottomBarMatchedReusableLiquidDock(
             shape = dockShape,
@@ -827,7 +985,8 @@ fun ChatInputBar(
             backdrop = backdrop,
             reuseEnabled = liquidGlassEnabled,
             drawShellLens = true,
-            shellLensIntensity = shellLensIntensity,
+            shellLensIntensity = effectiveLensIntensity,
+            captureShellForContent = false,
         ) { liquidChromeActive ->
             val fieldColor = if (liquidChromeActive) Color.Transparent else panelColor
             val fieldTextColor = AppContentColors.primaryText()
@@ -857,7 +1016,7 @@ fun ChatInputBar(
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (text.text.isEmpty()) {
                                     AppText(
-                                        "发个消息聊聊呗~",
+                                        stringResource(R.string.pm_msg_input_placeholder),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = placeholderColor,
                                         maxLines = 1,
@@ -874,7 +1033,7 @@ fun ChatInputBar(
                     onValueChange = onTextChange,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 112.dp).onFocusChanged { if (it.hasFocus) onInputFocus() },
                     focusRequester = inputFocus,
-                    placeholder = "发个消息聊聊呗~",
+                    placeholder = stringResource(R.string.pm_msg_input_placeholder),
                     containerColor = panelColor,
                     readOnly = isBusy,
                     singleLine = false,
@@ -902,6 +1061,7 @@ fun ChatInputBar(
             reuseEnabled = liquidGlassEnabled,
             drawShellLens = true,
             shellLensIntensity = shellLensIntensity,
+            captureShellForContent = false,
         ) {
             AppIconButton(
                 onClick = {
@@ -926,7 +1086,7 @@ fun ChatInputBar(
                         } else {
                             Icons.Outlined.AddPhotoAlternate
                         },
-                        contentDescription = if (showSendAction) "发送" else "图片",
+                        contentDescription = stringResource(if (showSendAction) R.string.pm_msg_send else R.string.pm_msg_image),
                         tint = if (showSendAction) {
                             AppContentColors.accent()
                         } else {
@@ -937,7 +1097,25 @@ fun ChatInputBar(
             }
         }
     }
-    if (showEmotes) ChatEmotePanel(panelHeight = emotePanelHeight, packages = emotePackages, loading = isEmoteLoading, error = emoteError, onRetry = onRetryEmotes, onChoose = onChooseEmote, modifier = Modifier.fillMaxWidth())
+    if (bottomSlotHeight > 0.dp) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bottomSlotHeight),
+        ) {
+            if (showEmotes) {
+                ChatEmotePanel(
+                    panelHeight = emotePanelHeight,
+                    packages = emotePackages,
+                    loading = isEmoteLoading,
+                    error = emoteError,
+                    onRetry = onRetryEmotes,
+                    onChoose = onChooseEmote,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
     }
 }
 
@@ -991,7 +1169,10 @@ fun MessageBubble(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (message.msg_type in setOf(10, 11, 13, 16, 18)) Alignment.CenterHorizontally else if (isOwnMessage) Alignment.End else Alignment.Start
+        horizontalAlignment = when (message.msg_type) {
+            10, 11, 13, 16, 18 -> Alignment.CenterHorizontally
+            else -> if (isOwnMessage) Alignment.End else Alignment.Start
+        },
     ) {
         Spacer(modifier = Modifier.height(2.dp))
         AppText(
@@ -1005,7 +1186,7 @@ fun MessageBubble(
         if (message.msg_type == 18 && message.msg_status != 1) {
             Spacer(modifier = Modifier.height(18.dp))
             AppText(
-                text = parseChatTip(message.content).ifBlank { "[会话提示]" },
+                text = parseChatTip(message.content).ifBlank { stringResource(R.string.pm_msg_tip_tag) },
                 color = AppContentColors.secondaryText(),
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
@@ -1029,7 +1210,10 @@ fun MessageBubble(
             // 消息气泡
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = if (message.msg_type in setOf(10, 13, 16, 18)) Alignment.TopCenter else if (isOwnMessage) Alignment.TopEnd else Alignment.TopStart,
+                contentAlignment = when (message.msg_type) {
+                    10, 13, 16, 18 -> Alignment.TopCenter
+                    else -> if (isOwnMessage) Alignment.TopEnd else Alignment.TopStart
+                },
             ) {
                 AppSurface(
                     modifier = Modifier
@@ -1058,7 +1242,7 @@ fun MessageBubble(
                         message.msg_status == 1 -> {
                             // 已撤回消息
                             AppText(
-                                text = "[消息已撤回]",
+                                text = stringResource(R.string.pm_msg_recalled_tag),
                                 color = textColor.copy(alpha = 0.6f),
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -1081,9 +1265,9 @@ fun MessageBubble(
                             // 图片消息
                             val imageUrl = parseImageUrl(message.content)
                             if (imageUrl.isNotEmpty()) {
-                                AsyncImage(
+                                PageAwareAsyncImage(
                                     model = imageUrl,
-                                    contentDescription = "图片",
+                                    contentDescription = stringResource(R.string.pm_msg_image),
                                     modifier = Modifier
                                         .widthIn(max = 200.dp)
                                         .heightIn(max = 300.dp)
@@ -1094,7 +1278,7 @@ fun MessageBubble(
                                 )
                             } else {
                                 AppText(
-                                    text = "[图片]",
+                                    text = stringResource(R.string.pm_msg_image_tag),
                                     color = textColor,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
@@ -1104,9 +1288,9 @@ fun MessageBubble(
                             // 表情消息 (大表情)
                             val emoteUrl = parseEmoteUrl(message.content)
                             if (emoteUrl.isNotEmpty()) {
-                                AsyncImage(
+                                PageAwareAsyncImage(
                                     model = emoteUrl,
-                                    contentDescription = "表情",
+                                    contentDescription = stringResource(R.string.pm_msg_emote),
                                     modifier = Modifier
                                         .size(100.dp)
                                         .clip(AppShapes.container(ContainerLevel.Chip))
@@ -1116,7 +1300,7 @@ fun MessageBubble(
                                 )
                             } else {
                                 AppText(
-                                    text = "[表情]",
+                                    text = stringResource(R.string.pm_msg_emote_tag),
                                     color = textColor,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
@@ -1129,7 +1313,7 @@ fun MessageBubble(
                             ChatRecommendationMessage(message.content, onOpenLink = { onLinkClick?.invoke(it) })
                         }
                         message.msg_type == 18 -> {
-                            AppText(parseChatTip(message.content).ifBlank { "[会话提示]" }, color = textColor, style = MaterialTheme.typography.bodySmall)
+                            AppText(parseChatTip(message.content).ifBlank { stringResource(R.string.pm_msg_tip_tag) }, color = textColor, style = MaterialTheme.typography.bodySmall)
                         }
                         message.msg_type == 11 -> {
                             parsedCard?.let { card ->
@@ -1144,7 +1328,7 @@ fun MessageBubble(
                                     }
                                 )
                             } ?: AppText(
-                                text = "[视频]",
+                                text = stringResource(R.string.pm_msg_video_tag),
                                 color = textColor,
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -1181,7 +1365,7 @@ fun MessageBubble(
         }
 
         if (message.msg_source in 8..11 && message.msg_status != 1) {
-            AppText("此条消息为自动回复", color = AppContentColors.secondaryText(), style = MaterialTheme.typography.labelSmall)
+            AppText(stringResource(R.string.pm_msg_auto_reply), color = AppContentColors.secondaryText(), style = MaterialTheme.typography.labelSmall)
         }
 
         // 视频链接预览卡片
@@ -1284,7 +1468,7 @@ private fun MessageLargeVideoCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             if (preview.cover.isNotBlank()) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = preview.cover,
                     contentDescription = preview.title,
                     modifier = Modifier.fillMaxSize(),
@@ -1315,7 +1499,7 @@ private fun MessageLargeVideoCard(
                 ) {
                     AppIcon(
                         painter = painterResource(R.drawable.ic_pili_tv_play),
-                        contentDescription = "播放",
+                        contentDescription = stringResource(R.string.pm_aud_play),
                         modifier = Modifier.fillMaxSize(),
                         tint = MediaContrastPalette.Foreground,
                     )
@@ -1396,7 +1580,7 @@ private fun MessageHorizontalVideoCard(
         HorizontalVideoCardFrame(
             coverContent = {
                 if (coverUrl.isNotBlank()) {
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = coverUrl,
                         contentDescription = title,
                         modifier = Modifier.fillMaxSize(),
@@ -1456,17 +1640,18 @@ fun VideoLinkPreviewCard(
     modifier: Modifier = Modifier,
     onLongPress: (() -> Unit)? = null,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val supportingText = buildString {
         if (preview.ownerName.isNotBlank()) append(preview.ownerName)
         if (preview.viewCount > 0) {
             if (isNotEmpty()) append(" · ")
-            append(FormatUtils.formatStat(preview.viewCount))
-            append("播放")
+            append(com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, preview.viewCount))
+            append(stringResource(R.string.pm_msg_stat_play))
         }
         if (preview.danmakuCount > 0) {
             if (isNotEmpty()) append(" · ")
-            append(FormatUtils.formatStat(preview.danmakuCount))
-            append("弹幕")
+            append(com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, preview.danmakuCount))
+            append(stringResource(R.string.pm_msg_stat_danmaku))
         }
     }
     MessageLargeVideoCard(
@@ -1613,7 +1798,7 @@ fun RichMessageText(
                     placeholderVerticalAlign = PlaceholderVerticalAlign.Center
                 )
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = emote.url,
                     contentDescription = emote.text,
                     modifier = Modifier.fillMaxSize(),
@@ -1724,36 +1909,25 @@ private fun parseEmoteUrl(content: String): String {
 }
 
 /**
- * 解析通知消息
- */
-private fun parseNotificationContent(content: String): String {
-    return try {
-        val json = Json.parseToJsonElement(content)
-        val title = json.jsonObject["title"]?.jsonPrimitive?.content ?: ""
-        val text = json.jsonObject["text"]?.jsonPrimitive?.content ?: ""
-        if (title.isNotEmpty()) "$title\n$text" else text
-    } catch (e: Exception) {
-        "[通知]"
-    }
-}
-
-/**
  * 获取消息类型名称
  */
+@Composable
 private fun getMessageTypeName(msgType: Int): String {
-    return when (msgType) {
-        1 -> "文字"
-        2 -> "图片"
-        5 -> "撤回"
-        6 -> "表情"
-        7 -> "分享"
-        10 -> "通知"
-        11 -> "视频"
-        12 -> "专栏"
-        13 -> "图片卡片"
-        14 -> "分享"
-        else -> "消息"
-    }
+    return stringResource(
+        when (msgType) {
+            1 -> R.string.pm_msg_type_text
+            2 -> R.string.pm_msg_image
+            5 -> R.string.pm_msg_type_recall
+            6 -> R.string.pm_msg_emote
+            7 -> R.string.pm_msg_type_share
+            10 -> R.string.pm_msg_type_notice
+            11 -> R.string.pm_msg_type_video
+            12 -> R.string.pm_lst_article
+            13 -> R.string.pm_msg_type_image_card
+            14 -> R.string.pm_msg_type_share
+            else -> R.string.pm_msg_type_generic
+        }
+    )
 }
 
 // 会话列表组合期热路径：共享 formatter，避免每行每帧新建 SimpleDateFormat。
@@ -1765,6 +1939,7 @@ private val chatDateTimeFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.
  * 格式化消息时间：与 PiliPlus `DateFormatUtils.chatFormat` 对齐——
  * 今天 HH:mm / 昨天 HH:mm / 更早 yyyy-MM-dd HH:mm。
  */
+@Composable
 private fun formatMessageTime(timestamp: Long): String {
     if (timestamp == 0L) return ""
 
@@ -1778,7 +1953,24 @@ private fun formatMessageTime(timestamp: Long): String {
     val yesterday = now.apply { add(Calendar.DAY_OF_YEAR, -1) }
     val isYesterday = yesterday.get(Calendar.YEAR) == msgTime.get(Calendar.YEAR) &&
             yesterday.get(Calendar.DAY_OF_YEAR) == msgTime.get(Calendar.DAY_OF_YEAR)
-    if (isYesterday) return "昨天 ${chatTimeFormatter.format(Date(timestamp * 1000))}"
+    if (isYesterday) return stringResource(R.string.pm_msg_yesterday_time, chatTimeFormatter.format(Date(timestamp * 1000)))
 
     return chatDateTimeFormatter.format(Date(timestamp * 1000))
+}
+
+/**
+ * 聊天页返回胶囊未读数展示策略（如 `< 12` / `< 1219` / `< 9999+`）：
+ * 仅在普通返回模式、当前账号未读数大于 0 且屏幕宽度充足（>= 360dp）时展示高对比未读徽标；
+ * 未知（null）、真实 0、关闭按钮态或极窄分屏下保持纯图标返回，避免误导零值或挤压标题。
+ */
+internal fun resolveChatBackUnreadLabel(
+    unreadTotal: Int?,
+    showCloseButton: Boolean,
+    screenWidthDp: Int = 411,
+): NavBackButtonLabelSpec? {
+    if (showCloseButton || screenWidthDp < 360) return null
+    val count = unreadTotal ?: return null
+    if (count <= 0) return null
+    val formatted = if (count > 9999) "9999+" else count.toString()
+    return NavBackButtonLabelSpec(text = formatted, isNumericBadge = true)
 }

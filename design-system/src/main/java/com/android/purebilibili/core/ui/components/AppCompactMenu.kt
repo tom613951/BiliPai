@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,8 +28,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.Check as NativeCheck
 
 /** Content-sized menu geometry, independent of the popup's native surface and positioning. */
 @Composable
@@ -152,19 +159,22 @@ fun AppCompactMenuItem(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        val isMiuix = LocalAppUiStyle.current == AppUiStyle.MIUIX
                         AppText(
                             text = text,
                             color = contentColor,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            style = if (isMiuix) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.labelLarge
+                            },
                             tapToCopyEnabled = false,
                         )
                         if (summary != null) {
                             AppText(
                                 text = summary,
                                 color = summaryColor,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 tapToCopyEnabled = false,
                             )
                         }
@@ -178,7 +188,15 @@ fun AppCompactMenuItem(
                             if (trailingIcon != null) {
                                 trailingIcon()
                             } else {
-                                AppIcon(Icons.Default.Check, contentDescription = null)
+                                val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                AppIcon(
+                                    imageVector = phosphorCheck ?: if (currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX) {
+                                        MiuixIcons.Basic.NativeCheck
+                                    } else {
+                                        Icons.Default.Check
+                                    },
+                                    contentDescription = null,
+                                )
                             }
                         }
                     }

@@ -2,6 +2,11 @@
 
 package com.android.purebilibili.feature.video.ui.section
 
+import com.android.purebilibili.feature.video.viewmodel.SponsorContributionPhase
+import com.android.purebilibili.core.ui.components.AppSurface
+import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.AppShapes
+import com.android.purebilibili.feature.video.viewmodel.SponsorContributionEditorAction
 import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
@@ -19,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +33,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.KeyEvent
@@ -46,6 +51,8 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.LocalVisualWorkAllowed
 import com.android.purebilibili.core.ui.adaptive.CustomShortcutOverrides
+import com.android.purebilibili.feature.video.playback.policy.VideoHdrPresentationState
+import com.android.purebilibili.feature.video.playback.policy.createDanmakuBrightnessRenderEffect
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.util.IdUtils
@@ -201,12 +208,8 @@ internal fun VideoPlayerGamepadControllerEffect(
                     val base = if (params.screenBrightness >= 0f) {
                         params.screenBrightness
                     } else {
-                        runCatching {
-                            Settings.System.getInt(
-                                context.contentResolver,
-                                Settings.System.SCREEN_BRIGHTNESS,
-                            ) / 255f
-                        }.getOrDefault(0.5f)
+                        com.android.purebilibili.core.util.SystemBrightnessController
+                            .readSystemBrightnessFraction(context)
                     }
                     params.screenBrightness = (base + action.deltaFraction).coerceIn(0.02f, 1.0f)
                     window.attributes = params
@@ -225,7 +228,7 @@ internal fun VideoPlayerGamepadControllerEffect(
                     settingsScope.launch {
                         SettingsManager.setDanmakuEnabled(context, newState)
                     }
-                    latestShowFeedback(if (newState) "弹幕已开启" else "弹幕已关闭")
+                    latestShowFeedback(context.getString(if (newState) R.string.w10v_danmaku_is_on else R.string.w10v_danmaku_is_off))
                 }
                 GamepadPlayerAction.ToggleFullscreen -> {
                     latestGamepadToggleFullscreen()
@@ -245,9 +248,9 @@ internal fun VideoPlayerGamepadControllerEffect(
                     val currentIndex = pages.indexOfFirst { it.cid == currentCid }
                     if (currentIndex > 0) {
                         latestGamepadPageSelect(pages[currentIndex - 1].page)
-                        latestShowFeedback("切换至上一分P")
+                        latestShowFeedback(context.getString(R.string.w10v_prev_part))
                     } else {
-                        latestShowFeedback("已经是第一分P了")
+                        latestShowFeedback(context.getString(R.string.w10v_first_part_already))
                     }
                 }
                 GamepadPlayerAction.NextPart -> {
@@ -256,9 +259,9 @@ internal fun VideoPlayerGamepadControllerEffect(
                     val currentIndex = pages.indexOfFirst { it.cid == currentCid }
                     if (currentIndex in 0 until pages.lastIndex) {
                         latestGamepadPageSelect(pages[currentIndex + 1].page)
-                        latestShowFeedback("切换至下一分P")
+                        latestShowFeedback(context.getString(R.string.w10v_next_part))
                     } else {
-                        latestShowFeedback("已经是最后一分P了")
+                        latestShowFeedback(context.getString(R.string.w10v_last_part_already))
                     }
                 }
                 GamepadPlayerAction.ToggleControls -> {
@@ -398,7 +401,7 @@ internal fun handleVideoPlayerKeyEvent(
             settingsScope.launch {
                 SettingsManager.setDanmakuEnabled(context, newState)
             }
-            showPlayerFeedback(if (newState) "弹幕已开启" else "弹幕已关闭")
+            showPlayerFeedback(context.getString(if (newState) R.string.w10v_danmaku_is_on else R.string.w10v_danmaku_is_off))
             true
         }
         PlayerKeyAction.ToggleLike -> {
@@ -438,9 +441,9 @@ internal fun handleVideoPlayerKeyEvent(
             val currentIndex = pages.indexOfFirst { it.cid == currentCid }
             if (currentIndex > 0) {
                 onPageSelect(pages[currentIndex - 1].page)
-                showPlayerFeedback("切换至上一分P")
+                showPlayerFeedback(context.getString(R.string.w10v_prev_part))
             } else {
-                showPlayerFeedback("已经是第一分P了")
+                showPlayerFeedback(context.getString(R.string.w10v_first_part_already))
             }
             true
         }
@@ -450,15 +453,15 @@ internal fun handleVideoPlayerKeyEvent(
             val currentIndex = pages.indexOfFirst { it.cid == currentCid }
             if (currentIndex in 0 until pages.lastIndex) {
                 onPageSelect(pages[currentIndex + 1].page)
-                showPlayerFeedback("切换至下一分P")
+                showPlayerFeedback(context.getString(R.string.w10v_next_part))
             } else {
-                showPlayerFeedback("已经是最后一分P了")
+                showPlayerFeedback(context.getString(R.string.w10v_last_part_already))
             }
             true
         }
         is PlayerKeyAction.SetSpeed -> {
             onApplyPlaybackSpeed(action.speed)
-            showPlayerFeedback("${action.speed}x 倍速")
+            showPlayerFeedback(context.getString(R.string.w10v_speed_toast_fmt, action.speed.toString()))
             true
         }
     }
@@ -475,9 +478,9 @@ internal fun VideoPlayerAnime4kSurfaceHost(
     sharedSurfaceVisible: Boolean,
     viewportWidthPx: Int,
     viewportHeightPx: Int,
-    scale: Float,
-    panX: Float,
-    panY: Float,
+    scaleProvider: () -> Float,
+    panXProvider: () -> Float,
+    panYProvider: () -> Float,
     currentSurfaceViewRef: () -> Anime4KGLSurfaceView?,
     onSurfaceViewRefChange: (Anime4KGLSurfaceView?) -> Unit,
     onInputSurfaceChanged: (Surface?) -> Unit,
@@ -566,10 +569,11 @@ internal fun VideoPlayerAnime4kSurfaceHost(
                     height = viewportHeightPx.toDp(),
                 )
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = panX
-                    translationY = panY
+                    val currentScale = scaleProvider()
+                    scaleX = currentScale
+                    scaleY = currentScale
+                    translationX = panXProvider()
+                    translationY = panYProvider()
                 }
         },
     )
@@ -585,17 +589,16 @@ internal fun VideoPlayerDanmakuLayerHost(
     isFullscreen: Boolean,
     isInPipMode: Boolean,
     observedIsPlaying: Boolean,
+    videoSurfaceView: View? = null,
     useTextureVideoSurface: Boolean,
     anime4kActive: Boolean,
     currentAspectRatio: VideoAspectRatio,
     videoSizeState: Pair<Int, Int>,
     playerContentModifier: Modifier,
-    capturePlayerPage: Boolean,
-    playerPageBackdrop: PlayerPageBackdrop,
+    pageBackdropCapture: PlayerPageBackdropCapture?,
     shouldShowDanmakuLayer: Boolean,
     danmakuRenderWorkActive: Boolean,
-    danmakuBrightnessFactor: Float,
-    hdrDanmakuComposeRenderEffect: RenderEffect?,
+    hdrPresentation: State<VideoHdrPresentationState>,
     danmakuHotBarEnabled: Boolean,
     danmakuFontScale: Float,
     danmakuLineHeight: Float,
@@ -626,6 +629,11 @@ internal fun VideoPlayerDanmakuLayerHost(
     onRelatedVideoClick: (String, Bundle?) -> Unit,
     showPlayerFeedback: (String) -> Unit,
 ) {
+    val hostContext = androidx.compose.ui.platform.LocalContext.current
+    val danmakuBrightnessFactor = hdrPresentation.value.danmakuBrightnessFactor
+    val hdrDanmakuComposeRenderEffect = remember(danmakuBrightnessFactor) {
+        createDanmakuBrightnessRenderEffect(danmakuBrightnessFactor)
+    }
     // 独立弹幕 SurfaceView 会挖空窗口中弹幕视口覆盖的区域。全屏自动比例下，
     // 弹幕视口可覆盖黑边，因此氛围光开启时让弹幕留在窗口绘制层。
     val fullscreenAmbientGlowEnabled = isFullscreen &&
@@ -633,7 +641,7 @@ internal fun VideoPlayerDanmakuLayerHost(
     val useIndependentSurface = shouldUseIndependentDanmakuSurface(
         useTextureVideoSurface = useTextureVideoSurface,
         anime4kActive = anime4kActive,
-        capturePlayerPage = capturePlayerPage,
+        capturePlayerPage = pageBackdropCapture?.activePage != null,
         isInPipMode = isInPipMode,
         fullscreenAmbientGlowEnabled = fullscreenAmbientGlowEnabled,
     )
@@ -641,6 +649,7 @@ internal fun VideoPlayerDanmakuLayerHost(
     val targetFrameRateHz = rememberPlayerDanmakuTargetFrameRateHz(
         player = playerState.player,
         isPlaying = observedIsPlaying && !renderingPaused,
+        videoSurfaceView = videoSurfaceView,
     )
     val hotBarCid = (uiState as? VideoPlaybackUiState.Success)?.info?.cid ?: 0L
     val canShowHotBar = danmakuHotBarEnabled && shouldShowDanmakuLayer
@@ -660,7 +669,7 @@ internal fun VideoPlayerDanmakuLayerHost(
     )
     BoxWithConstraints(
         modifier = playerContentModifier
-            .then(if (capturePlayerPage) playerPageBackdrop.danmaku.modifier else Modifier)
+            .then(pageBackdropCapture?.danmakuModifier ?: Modifier)
             .graphicsLayer { alpha = if (shouldShowDanmakuLayer) 1f else 0f }
             .clipToBounds(),
         contentAlignment = Alignment.Center,
@@ -772,7 +781,7 @@ internal fun VideoPlayerDanmakuLayerHost(
                         if (item.linkAid > 0L) IdUtils.av2bv(item.linkAid) else ""
                     }
                     if (targetBvid.isBlank()) {
-                        showPlayerFeedback("关联视频信息缺失，无法跳转")
+                        showPlayerFeedback(hostContext.getString(R.string.w10v_linked_video_missing))
                     } else {
                         pendingCommandLinkItem = item
                     }
@@ -785,7 +794,7 @@ internal fun VideoPlayerDanmakuLayerHost(
                             item.voteId.toLongOrNull() == null || gradeScore == null
                         ) {
                             commandState.endSubmission(item.id)
-                            showPlayerFeedback(if (success == null) "打分失败：播放信息不可用" else "打分失败：缺少有效打分信息")
+                            showPlayerFeedback(hostContext.getString(if (success == null) R.string.w10v_rate_no_playback_info else R.string.w10v_rate_missing_info))
                         } else {
                             // Enter the finally block even if this UI scope is already cancelled.
                             settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -808,18 +817,18 @@ internal fun VideoPlayerDanmakuLayerHost(
                                         )
                                         summary.onSuccess { commandState.updateGradeSummary(item.id, it) }
                                             .onFailure {
-                                                showPlayerFeedback("打分成功，统计暂不可用")
+                                                showPlayerFeedback(hostContext.getString(R.string.w10v_rate_ok_no_stats))
                                             }
                                     } else {
                                         showPlayerFeedback(
-                                            result.exceptionOrNull()?.toUserFriendlyMessage("打分失败") ?: "打分失败"
+                                            result.exceptionOrNull()?.toUserFriendlyMessage(hostContext.getString(R.string.w10v_rate_failed)) ?: hostContext.getString(R.string.w10v_rate_failed)
                                         )
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
                                     showPlayerFeedback(
-                                        if (accepted) "打分成功，统计暂不可用" else e.toUserFriendlyMessage("打分失败")
+                                        if (accepted) hostContext.getString(R.string.w10v_rate_ok_no_stats) else e.toUserFriendlyMessage(hostContext.getString(R.string.w10v_rate_failed))
                                     )
                                 } finally {
                                     // This only releases pending work; an accepted score remains confirmed.
@@ -831,7 +840,7 @@ internal fun VideoPlayerDanmakuLayerHost(
                         val voteId = item.voteId.toLongOrNull()
                         if (success == null || voteId == null) {
                             commandState.endSubmission(item.id)
-                            showPlayerFeedback("投票失败：缺少有效投票信息")
+                            showPlayerFeedback(hostContext.getString(R.string.w10v_vote_missing_info))
                         } else {
                             settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 try {
@@ -841,7 +850,7 @@ internal fun VideoPlayerDanmakuLayerHost(
                                     )
                                     result.onSuccess { commandState.completeVoteSubmission(item, option) }
                                         .onFailure {
-                                            showPlayerFeedback(it.toUserFriendlyMessage("投票失败"))
+                                            showPlayerFeedback(it.toUserFriendlyMessage(hostContext.getString(R.string.w10v_vote_failed)))
                                         }
                                 } finally {
                                     commandState.endSubmission(item.id)
@@ -867,9 +876,9 @@ internal fun VideoPlayerDanmakuLayerHost(
                 }
                 AppAlertDialog(
                     onDismissRequest = { pendingCommandLinkItem = null },
-                    title = { AppText("跳转关联视频") },
+                    title = { AppText(stringResource(R.string.w10v_jump_linked_title)) },
                     text = {
-                        AppText("是否跳转到「${linkItem.linkTitle.ifBlank { linkItem.content }}」？")
+                        AppText(stringResource(R.string.w10v_jump_linked_confirm_fmt, linkItem.linkTitle.ifBlank { linkItem.content }))
                     },
                     confirmButton = {
                         AppTextButton(onClick = {
@@ -880,12 +889,12 @@ internal fun VideoPlayerDanmakuLayerHost(
                                 onRelatedVideoClick(dialogTargetBvid, null)
                             }
                         }) {
-                            AppText("跳转")
+                            AppText(stringResource(R.string.w10v_jump))
                         }
                     },
                     dismissButton = {
                         AppTextButton(onClick = { pendingCommandLinkItem = null }) {
-                            AppText("取消")
+                            AppText(stringResource(R.string.w10v_cancel))
                         }
                     },
                 )
@@ -940,8 +949,7 @@ internal fun BoxScope.VideoPlayerSuccessPostOverlayHost(
     onSponsorDismiss: () -> Unit,
     onSponsorVote: (Int) -> Unit,
     sponsorContributionState: SponsorContributionUiState,
-    onSponsorContributionCategoryChange: (String) -> Unit,
-    onSponsorContributionActionTypeChange: (String) -> Unit,
+    onSponsorContributionEdit: (SponsorContributionEditorAction) -> Unit,
     onSponsorContributionSubmit: () -> Unit,
     onSponsorContributionCancel: () -> Unit,
     pendingPostcardHintDraft: VideoPostcardDraft?,
@@ -968,10 +976,17 @@ internal fun BoxScope.VideoPlayerSuccessPostOverlayHost(
             .align(Alignment.BottomEnd)
             .padding(bottom = 60.dp, end = 16.dp),
     )
+    if (sponsorContributionState.phase == SponsorContributionPhase.PREVIEWING) {
+        AppSurface(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
+            shape = AppShapes.container(ContainerLevel.Chip),
+        ) {
+            AppTextButton(onClick = onSponsorContributionCancel) { AppText(stringResource(R.string.w10v_stop_segment_preview)) }
+        }
+    }
     SponsorContributionOverlay(
         state = sponsorContributionState,
-        onCategoryChange = onSponsorContributionCategoryChange,
-        onActionTypeChange = onSponsorContributionActionTypeChange,
+        onEdit = onSponsorContributionEdit,
         onSubmit = onSponsorContributionSubmit,
         onCancel = onSponsorContributionCancel,
     )
@@ -988,7 +1003,7 @@ internal fun BoxScope.VideoPlayerSuccessPostOverlayHost(
         onDismiss = {
             sleepTimerFinishedEvent?.let { miniPlayerManagerForOverlay.consumeSleepTimerFinishedEvent(it.id) }
         },
-        extendLabel = "再看 15 分钟",
+        extendLabel = stringResource(R.string.w10v_extend_watch_15m),
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 14.dp),

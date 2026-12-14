@@ -77,21 +77,12 @@ internal fun resolveDynamicActionButtonSlotWeight(): Float = 1f
 
 internal fun resolveDynamicActionButtonSpacing(): Dp = 8.dp
 
-internal fun resolveDynamicActionButtonText(
-    label: String,
+internal fun resolveDynamicActionButtonCountText(
     count: Int,
-    slotWidthDp: Int? = null
+    statFormatter: (Long) -> String = FormatUtils::formatStat,
 ): String? {
-    val countText = if (count > 0) formatDynamicActionCount(count) else null
-    return when (label) {
-        "评论" -> countText ?: label
-        "转发" -> listOfNotNull(label, countText).joinToString(separator = " ")
-        "点赞" -> countText ?: label
-        else -> countText ?: label
-    }
+    return if (count > 0) statFormatter(count.toLong()) else null
 }
-
-private fun formatDynamicActionCount(count: Int): String = FormatUtils.formatStat(count.toLong())
 
 internal const val DYNAMIC_SIDEBAR_MAX_CASCADE_ITEMS = 8
 internal const val DYNAMIC_SIDEBAR_AVATAR_PREFETCH_COUNT = 6

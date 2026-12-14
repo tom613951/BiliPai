@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.adaptive.adaptiveCardHoverEffect
 import com.android.purebilibili.core.ui.adaptive.onSecondaryClick
 import com.android.purebilibili.core.ui.common.verticalPriorityHorizontalPagerSwipe
@@ -63,6 +64,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,7 +85,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
@@ -125,6 +126,8 @@ import com.android.purebilibili.navigation.animatePagerSelection
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.Backdrop
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 internal const val BANGUMI_POSTER_ASPECT_RATIO = 0.75f
 
@@ -199,6 +202,7 @@ internal fun BangumiHubContent(
     listTopPadding: Dp = 0.dp,
     tabBackdrop: Backdrop? = null,
     showFollowStatusTabs: Boolean = true,
+    yieldChannelSwipeAtBoundary: Boolean = false,
 ) {
     val pageWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
     var coverPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -251,12 +255,15 @@ internal fun BangumiHubContent(
         BangumiHubPage.HOME -> {
             val channels = BangumiChannel.entries
             val pager = channelPagerState
-            // 频道滑动复用主题手势策略；各频道的列表状态仍按频道身份独立保存。
+            // 频道先处理可切页的横滑，只有越过首尾频道时才交给首页分页。
             AppHorizontalPager(
                 state = pager,
                 userScrollEnabled = false,
                 modifier = Modifier.fillMaxSize()
-                    .verticalPriorityHorizontalPagerSwipe(pager),
+                    .verticalPriorityHorizontalPagerSwipe(
+                        state = pager,
+                        yieldAtPageBoundary = yieldChannelSwipeAtBoundary,
+                    ),
                 key = { channels[it].name },
             ) { page ->
                 val channel = channels[page]
@@ -415,6 +422,9 @@ private fun BangumiHomeContent(
 ) {
     val pageWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
     val followRowState = rememberLazyListState()
+    val followRowCanScroll by remember(followRowState) {
+        derivedStateOf { followRowState.canScrollForward || followRowState.canScrollBackward }
+    }
     val refreshFollows = {
         followRowState.requestScrollToItem(0)
         onRefreshFollows()
@@ -436,11 +446,11 @@ private fun BangumiHomeContent(
         ) {
             if (isLoggedIn) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "follow_header") {
-                    val followLabel = if (channel == BangumiChannel.BANGUMI) "追番" else "追剧"
+                    val followLabel = stringResource(if (channel == BangumiChannel.BANGUMI) R.string.w12_pgm_follow_anime else R.string.w12_pgm_follow_cinema)
                     val followCount = state.followTotal?.let { " $it" }.orEmpty()
                     SectionHeader(
-                        title = "最近$followLabel$followCount",
-                        actionLabel = "查看全部",
+                        title = stringResource(R.string.w12_pgm_recent_follow_fmt, followLabel, followCount),
+                        actionLabel = stringResource(R.string.w12_view_all),
                         onAction = onOpenFollow,
                         onRefresh = refreshFollows,
                     )
@@ -452,15 +462,17 @@ private fun BangumiHomeContent(
                             message = state.follows.error,
                             onRetry = refreshFollows,
                         )
-                        state.follows.items.isEmpty() -> InlineNotice("这里还没有内容")
+                        state.follows.items.isEmpty() -> InlineNotice(stringResource(R.string.w12_pgm_empty_here))
                         else -> LazyRow(
                             state = followRowState,
+                            userScrollEnabled = followRowCanScroll,
                             contentPadding = PaddingValues(horizontal = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             itemsIndexed(
                                 state.follows.items,
                                 key = { _, item -> resolveMyFollowItemBusinessKey(item) },
+                                contentType = { _, _ -> "follow_poster" },
                             ) { index, item ->
                                 FollowPosterCard(
                                     item = item,
@@ -498,7 +510,7 @@ private fun BangumiHomeContent(
             }
 
             item(span = { GridItemSpan(maxLineSpan) }, key = "recommend_header") {
-                SectionHeader(title = "推荐", actionLabel = "更多", onAction = onOpenIndex)
+                SectionHeader(title = stringResource(R.string.w12_recommended), actionLabel = stringResource(R.string.w12_more), onAction = onOpenIndex)
             }
             when {
                 state.recommendations.isLoading && state.recommendations.items.isEmpty() -> item(
@@ -512,11 +524,12 @@ private fun BangumiHomeContent(
                 state.recommendations.items.isEmpty() -> item(
                     span = { GridItemSpan(maxLineSpan) },
                     key = "recommend_empty",
-                ) { InlineNotice("暂无推荐") }
+                ) { InlineNotice(stringResource(R.string.w12_pgm_no_recommendations)) }
             }
             itemsIndexed(
                 items = state.recommendations.items,
                 key = { index, item -> "recommend_${resolveBangumiIndexItemLazyKey(index, item)}" },
+                contentType = { _, _ -> "poster_grid_card" },
             ) { index, item ->
                 PosterGridCard(
                     item = item,
@@ -557,7 +570,7 @@ private fun TimelineSection(
     val uiStyle = LocalAppUiStyle.current
     val liquidGlassEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        AppText("追番时间表", style = MaterialTheme.typography.titleMedium)
+        AppText(stringResource(R.string.w12_pgm_timeline_title), style = MaterialTheme.typography.titleMedium)
         when {
             state.isLoading && state.days.isEmpty() -> BangumiTimelineSkeleton()
             state.error != null && state.days.isEmpty() -> InlineError(state.error, onRetry)
@@ -609,8 +622,14 @@ private fun TimelineSection(
                 ) { targetDay ->
                     val episodes = state.days.firstOrNull { it.date == targetDay }?.episodes.orEmpty()
                     if (episodes.isNotEmpty()) {
+                        val episodeRowState = rememberLazyListState()
+                        val episodeRowCanScroll by remember(episodeRowState) {
+                            derivedStateOf { episodeRowState.canScrollForward || episodeRowState.canScrollBackward }
+                        }
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
+                            state = episodeRowState,
+                            userScrollEnabled = episodeRowCanScroll,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             itemsIndexed(
@@ -685,11 +704,12 @@ private fun BangumiIndexContent(
                 ) { InlineError(state.results.error, onRetryResults) }
                 !state.isConditionLoading && state.results.items.isEmpty() -> item(
                     span = { GridItemSpan(maxLineSpan) }, key = "index_empty",
-                ) { InlineError("没有找到符合条件的内容", onRetryResults) }
+                ) { InlineError(stringResource(R.string.w12_pgm_no_matching_content), onRetryResults) }
             }
             itemsIndexed(
                 state.results.items,
                 key = { index, item -> resolveBangumiIndexItemLazyKey(index, item) },
+                contentType = { _, _ -> "poster_grid_card" },
             ) { index, item ->
                 PosterGridCard(
                     item = item,
@@ -778,7 +798,7 @@ private fun IndexFilterPanel(
                     contentDescription = null,
                     modifier = Modifier.graphicsLayer { rotationZ = arrowRotation.value },
                 )
-                AppText(if (state.isExpanded) "收起" else "展开")
+                AppText(stringResource(if (state.isExpanded) R.string.w12_collapse else R.string.w12_expand))
             }
         }
     }
@@ -856,9 +876,6 @@ private fun BangumiFollowContent(
 ) {
     val pageWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
     val selectionMode = state.isSelecting
-    val followKeys = remember(state.content.items) {
-        state.content.items.map(::resolveMyFollowItemBusinessKey)
-    }
     val scope = rememberCoroutineScope()
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -899,14 +916,14 @@ private fun BangumiFollowContent(
                     }
                 } else if (state.content.error != null && state.content.items.isEmpty()) {
                     AppErrorState(
-                        title = "加载失败",
+                        title = stringResource(R.string.w12_load_failed),
                         message = state.content.error,
-                        primaryAction = AppContentStateAction("重试", onRefresh),
+                        primaryAction = AppContentStateAction(stringResource(R.string.w12_retry), onRefresh),
                     )
                 } else if (state.content.items.isEmpty()) {
                     AppEmptyState(
-                        title = "暂无${status.label}内容",
-                        message = "长按条目可进入多选管理",
+                        title = stringResource(R.string.w12_pgm_empty_status_fmt, status.localizedLabel()),
+                        message = stringResource(R.string.w12_pgm_long_press_multiselect_hint),
                     )
                 } else {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -935,6 +952,10 @@ private fun BangumiFollowContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val followKeys = state.content.items.map(::resolveMyFollowItemBusinessKey)
+                            val alignedFollowRows = if (alignRows) {
+                                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(state.content.items.size, columns)
+                            } else emptyList()
                             val renderFollow: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                                 val item = state.content.items[index]
                                 FollowInfoCard(
@@ -963,26 +984,26 @@ private fun BangumiFollowContent(
                                 }
                             }
                             if (!alignRows) {
-                                itemsIndexed(state.content.items, key = { index, _ -> followKeys[index] }) { index, _ ->
+                                itemsIndexed(state.content.items, key = { index, _ -> followKeys[index] }, contentType = { _, _ -> "follow_info_card" }) { index, _ ->
                                     renderFollow(index, Modifier)
                                 }
                             } else {
-                                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(state.content.items.size, columns)
-                                    .forEach { row ->
-                                        item(key = "follow_row_${followKeys[row.first]}", span = { GridItemSpan(maxLineSpan) }) {
-                                            com.android.purebilibili.feature.home.HomeAlignedVideoRow(
-                                                indices = row,
-                                                itemKeys = followKeys,
-                                                columns = columns,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                modifier = Modifier.fillMaxWidth(),
-                                                content = renderFollow,
-                                            )
-                                        }
+                                alignedFollowRows.forEach { row ->
+                                    item(key = "follow_row_${followKeys[row.first]}", contentType = "follow_info_row", span = { GridItemSpan(maxLineSpan) }) {
+                                        com.android.purebilibili.feature.home.HomeAlignedVideoRow(
+                                            indices = row,
+                                            itemKeys = followKeys,
+                                            columns = columns,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            content = renderFollow,
+                                        )
                                     }
+                                }
                             }
-                            if (state.content.isLoadingMore) item(span = { GridItemSpan(maxLineSpan) }) { InlineLoading() }
+                            if (state.content.isLoadingMore) item(key = "follow_more", contentType = "loading", span = { GridItemSpan(maxLineSpan) }) { InlineLoading() }
                             if (state.content.error != null && state.content.items.isNotEmpty()) item(
+                                key = "follow_error", contentType = "error",
                                 span = { GridItemSpan(maxLineSpan) },
                             ) { InlineError(state.content.error, onLoadMore) }
                         }
@@ -1031,9 +1052,9 @@ private fun FollowBatchBar(
                     onCheckedChange = { onSelectAll() },
                     enabled = !state.isMutating,
                 )
-                AppTextButton(onClick = onSelectAll, enabled = !state.isMutating) { AppText("全选") }
-                AppText("已选 ${state.selectedIds.size} 项", modifier = Modifier.weight(1f))
-                AppTextButton(onClick = onClear, enabled = !state.isMutating) { AppText("取消") }
+                AppTextButton(onClick = onSelectAll, enabled = !state.isMutating) { AppText(stringResource(R.string.w12_select_all)) }
+                AppText(stringResource(R.string.w12_selected_count_fmt, state.selectedIds.size), modifier = Modifier.weight(1f))
+                AppTextButton(onClick = onClear, enabled = !state.isMutating) { AppText(stringResource(R.string.w12_cancel)) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1044,7 +1065,7 @@ private fun FollowBatchBar(
                         onClick = { onMove(target) },
                         enabled = !state.isMutating && state.selectedIds.isNotEmpty(),
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { AppText("标记为${target.label}") }
+                    ) { AppText(stringResource(R.string.w12_pgm_mark_as_fmt, target.localizedLabel())) }
                 }
                 if (state.isMutating) AdaptiveLoadingIndicator(modifier = Modifier.size(32.dp))
             }
@@ -1096,8 +1117,8 @@ private fun BangumiSearchContent(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 state.query.isBlank() -> AppEmptyState(
-                    title = "搜索${state.category.label}",
-                    message = "结果会限定在当前分类",
+                    title = stringResource(R.string.w12_pgm_search_category_fmt, state.category.localizedLabel()),
+                    message = stringResource(R.string.w12_pgm_search_scoped_hint),
                 )
                 (results.isLoading || results.isLoadingMore) && results.items.isEmpty() ->
                     com.android.purebilibili.core.ui.skeleton.ContentVideoGridSkeleton(
@@ -1108,16 +1129,16 @@ private fun BangumiSearchContent(
                     )
                 results.error != null && results.items.isEmpty() ->
                     AppErrorState(
-                        title = "搜索失败",
+                        title = stringResource(R.string.w12_search_failed),
                         message = results.error,
-                        primaryAction = AppContentStateAction("重试", onLoadMore),
+                        primaryAction = AppContentStateAction(stringResource(R.string.w12_retry), onLoadMore),
                     )
                 results.items.isEmpty() ->
                     AppEmptyState(
-                        title = "当前页没有${state.category.label}结果",
-                        message = if (results.hasMore) "可以继续查找后续结果" else "换个关键词试试",
+                        title = stringResource(R.string.w12_pgm_no_category_results_fmt, state.category.localizedLabel()),
+                        message = stringResource(if (results.hasMore) R.string.w12_pgm_continue_search_hint else R.string.w12_pgm_try_other_keyword_hint),
                         primaryAction = if (results.hasMore) {
-                            AppContentStateAction("继续查找", onLoadMore)
+                            AppContentStateAction(stringResource(R.string.w12_pgm_continue_search), onLoadMore)
                         } else {
                             null
                         },
@@ -1133,6 +1154,7 @@ private fun BangumiSearchContent(
                     itemsIndexed(
                         results.items,
                         key = { index, item -> resolveBangumiSearchItemLazyKey(index, item) },
+                        contentType = { _, _ -> "search_poster" },
                     ) { index, item ->
                         SearchPosterCard(
                             item = item,
@@ -1145,8 +1167,8 @@ private fun BangumiSearchContent(
                             }
                         }
                     }
-                    if (results.isLoadingMore) item(span = { GridItemSpan(maxLineSpan) }) { InlineLoading() }
-                    if (results.error != null && results.items.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    if (results.isLoadingMore) item(key = "search_more", contentType = "loading", span = { GridItemSpan(maxLineSpan) }) { InlineLoading() }
+                    if (results.error != null && results.items.isNotEmpty()) item(key = "search_error", contentType = "error", span = { GridItemSpan(maxLineSpan) }) {
                         InlineError(results.error, onLoadMore)
                     }
                 }
@@ -1264,7 +1286,7 @@ private fun PosterImage(
             .then(if (fillCardHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(BANGUMI_POSTER_ASPECT_RATIO))
             .clip(AppShapes.container(if (fillCardHeight) ContainerLevel.Card else ContainerLevel.Field)),
     ) {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = FormatUtils.fixImageUrl(cover),
             contentDescription = title,
             modifier = Modifier.fillMaxSize(),
@@ -1277,6 +1299,7 @@ private fun PosterImage(
             BangumiBadge(
                 text = bottomBadge,
                 modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                singleLine = true,
             )
         }
     }
@@ -1358,7 +1381,7 @@ private fun TimelineEpisodeCard(
         PosterImage(
             cover = resolveTimelineEpisodeCover(episode, preferEpisodeCover = false),
             title = episode.title,
-            badge = if (episode.follow == 1) "已追番" else "",
+            badge = if (episode.follow == 1) stringResource(R.string.w12_pgm_followed_anime) else "",
             bottomBadge = resolveTimelineEpisodeScheduleLabel(episode),
         )
         AppText(
@@ -1451,7 +1474,7 @@ private fun FollowInfoCard(
                         ) {
                             AppIcon(
                                 rememberAppCheckCircleIcon(),
-                                contentDescription = "已选择",
+                                contentDescription = stringResource(R.string.w12_selected),
                                 tint = AppContentColors.onAccent(),
                                 modifier = Modifier.padding(3.dp).size(20.dp),
                             )
@@ -1468,7 +1491,7 @@ private fun FollowInfoCard(
                             var menuExpanded by remember { mutableStateOf(false) }
                             com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { menuExpanded = true }) {
                                 AppIconButton(onClick = { menuExpanded = true }) {
-                                    AppIcon(rememberAppMoreIcon(), contentDescription = "更多")
+                                    AppIcon(rememberAppMoreIcon(), contentDescription = stringResource(R.string.w12_more))
                                 }
                                 AppDropdownMenu(
                                     expanded = menuExpanded,
@@ -1486,7 +1509,7 @@ private fun FollowInfoCard(
                                         )
                                     }
                                     AppDropdownMenuItem(
-                                        text = { AppText(if (channel == BangumiChannel.BANGUMI) "取消追番" else "取消追剧") },
+                                        text = { AppText(stringResource(if (channel == BangumiChannel.BANGUMI) R.string.w12_pgm_unfollow_anime else R.string.w12_pgm_unfollow_cinema)) },
                                         onClick = { menuExpanded = false; onUnfollow() },
                                     )
                                 }
@@ -1536,7 +1559,7 @@ private fun SectionHeader(
         }
         onRefresh?.let {
             AppIconButton(onClick = it) {
-                AppIcon(rememberAppRefreshIcon(), contentDescription = "刷新")
+                AppIcon(rememberAppRefreshIcon(), contentDescription = stringResource(R.string.w12_refresh))
             }
         }
         actionLabel?.let {
@@ -1564,10 +1587,10 @@ private fun InlineNotice(message: String) {
 @Composable
 private fun InlineError(message: String, onRetry: () -> Unit) {
     AppErrorState(
-        title = "加载失败",
+        title = stringResource(R.string.w12_load_failed),
         message = message,
         showIcon = false,
         presentation = AppContentStatePresentation.INLINE,
-        primaryAction = AppContentStateAction("重试", onRetry),
+        primaryAction = AppContentStateAction(stringResource(R.string.w12_retry), onRetry),
     )
 }
