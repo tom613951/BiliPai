@@ -227,6 +227,9 @@ interface BilibiliApi {
     @GET("x/member/web/account")
     suspend fun getMemberAccount(): MemberAccountResponse
 
+    @GET("x/member/app/up/realname")
+    suspend fun getUpRealName(@QueryMap params: Map<String, String>): UpRealNameResponse
+
     @retrofit2.http.FormUrlEncoded
     @POST("x/member/web/sign/update")
     suspend fun updateMemberSign(
@@ -806,7 +809,8 @@ interface BilibiliApi {
         @retrofit2.http.Field("emoticonOptions") emoticonOptions: String? = null,
         @retrofit2.http.Field("rnd") rnd: Long = System.currentTimeMillis() / 1000,
         @retrofit2.http.Field("csrf") csrf: String,
-        @retrofit2.http.Field("csrf_token") csrfToken: String
+        @retrofit2.http.Field("csrf_token") csrfToken: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
 
@@ -825,7 +829,8 @@ interface BilibiliApi {
         @retrofit2.http.Field("room_id") roomId: Long,
         @retrofit2.http.Field("platform") platform: String = "pc",
         @retrofit2.http.Field("csrf") csrf: String,
-        @retrofit2.http.Field("csrf_token") csrfToken: String
+        @retrofit2.http.Field("csrf_token") csrfToken: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     //  [新增] 获取直播弹幕表情
@@ -842,7 +847,8 @@ interface BilibiliApi {
         @retrofit2.http.Field("roomid") roomId: Long,
         @retrofit2.http.Field("type") type: Int,
         @retrofit2.http.Field("csrf") csrf: String,
-        @retrofit2.http.Field("csrf_token") csrfToken: String
+        @retrofit2.http.Field("csrf_token") csrfToken: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     @GET("https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByUser")
@@ -865,18 +871,27 @@ interface BilibiliApi {
 
     @FormUrlEncoded
     @POST("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/wear")
-    suspend fun wearLiveMedal(@FieldMap fields: Map<String, String>): SimpleApiResponse
+    suspend fun wearLiveMedal(
+        @FieldMap fields: Map<String, String>,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
+    ): SimpleApiResponse
 
     @FormUrlEncoded
     @POST("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/take_off")
-    suspend fun takeOffLiveMedal(@FieldMap fields: Map<String, String>): SimpleApiResponse
+    suspend fun takeOffLiveMedal(
+        @FieldMap fields: Map<String, String>,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
+    ): SimpleApiResponse
 
     @GET("https://api.live.bilibili.com/xlive/web-ucenter/v1/labs/ConfigPlugs")
     suspend fun getLiveMedalVisibility(): ResponseBody
 
     @FormUrlEncoded
     @POST("https://api.live.bilibili.com/xlive/web-ucenter/v1/labs/EditPlugs")
-    suspend fun updateLiveMedalVisibility(@FieldMap fields: Map<String, String>): SimpleApiResponse
+    suspend fun updateLiveMedalVisibility(
+        @FieldMap fields: Map<String, String>,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
+    ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("https://api.live.bilibili.com/liveact/user_silent")
@@ -893,7 +908,8 @@ interface BilibiliApi {
     suspend fun addLiveShieldKeyword(
         @retrofit2.http.Field("keyword") keyword: String,
         @retrofit2.http.Field("csrf") csrf: String,
-        @retrofit2.http.Field("csrf_token") csrfToken: String
+        @retrofit2.http.Field("csrf_token") csrfToken: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
@@ -901,7 +917,8 @@ interface BilibiliApi {
     suspend fun deleteLiveShieldKeyword(
         @retrofit2.http.Field("keyword") keyword: String,
         @retrofit2.http.Field("csrf") csrf: String,
-        @retrofit2.http.Field("csrf_token") csrfToken: String
+        @retrofit2.http.Field("csrf_token") csrfToken: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
@@ -920,7 +937,8 @@ interface BilibiliApi {
         @retrofit2.http.Field("id_str") idStr: String,
         @retrofit2.http.Field("csrf") csrf: String,
         @retrofit2.http.Field("csrf_token") csrfToken: String,
-        @retrofit2.http.Field("visit_id") visitId: String = ""
+        @retrofit2.http.Field("visit_id") visitId: String = "",
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
@@ -938,7 +956,8 @@ interface BilibiliApi {
         @retrofit2.http.Field("id_str") idStr: String,
         @retrofit2.http.Field("csrf") csrf: String,
         @retrofit2.http.Field("csrf_token") csrfToken: String,
-        @retrofit2.http.Field("visit_id") visitId: String = ""
+        @retrofit2.http.Field("visit_id") visitId: String = "",
+        @retrofit2.http.Tag accountSession: AccountCookieSession,
     ): SimpleApiResponse
 
     @GET("https://api.live.bilibili.com/av/v1/SuperChat/getMessageList")
@@ -979,8 +998,11 @@ interface BilibiliApi {
     @GET("x/player/pagelist")
     suspend fun getPageList(@Query("bvid") bvid: String): PageListResponse
     
-    @GET("x/tag/archive/tags")
-    suspend fun getVideoTags(@Query("bvid") bvid: String): VideoTagResponse
+    @GET("x/web-interface/view/detail/tag")
+    suspend fun getVideoTags(
+        @Query("bvid") bvid: String,
+        @Query("cid") cid: Long? = null,
+    ): VideoTagResponse
 
     // [新增] 获取 AI 视频总结 (WBI 签名)
     @GET("x/web-interface/view/conclusion/get")
@@ -997,9 +1019,9 @@ interface BilibiliApi {
     @GET("x/player/wbi/playurl")
     suspend fun getPlayUrlHtml5(@QueryMap params: Map<String, String>): PlayUrlResponse
     
-    //  [新增] 上报播放心跳（记录播放历史）
+    //  官方客户端心跳
     @retrofit2.http.FormUrlEncoded
-    @POST("x/click-interface/web/heartbeat")
+    @POST("x/report/heartbeat/mobile")
     suspend fun reportHeartbeat(
         @retrofit2.http.FieldMap fields: Map<String, String>
     ): BaseResponse
@@ -1745,81 +1767,81 @@ interface SearchApi {
     ): com.android.purebilibili.data.model.response.SearchRecommendResponse
 
     //  综合搜索 (不支持排序)
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/all/v2")
-    suspend fun searchAll(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchAllResponse
+    suspend fun searchAll(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchAllResponse
     
     //  [修复] 分类搜索 - 支持排序和时长筛选
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun search(@QueryMap params: Map<String, String>): SearchTypeResponse
+    suspend fun search(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): SearchTypeResponse
     
     //  [新增] UP主搜索 - 专用解析
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchUp(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchUpResponse
+    suspend fun searchUp(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchUpResponse
     
     //  [新增] 番剧搜索 - search_type=media_bangumi
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchBangumi(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.BangumiSearchResponse
+    suspend fun searchBangumi(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.BangumiSearchResponse
 
     //  [新增] 影视搜索 - search_type=media_ft
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchMediaFt(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.BangumiSearchResponse
+    suspend fun searchMediaFt(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.BangumiSearchResponse
     
     //  [新增] 直播搜索 - search_type=live_room
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchLive(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.LiveRoomSearchResponse
+    suspend fun searchLive(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.LiveRoomSearchResponse
 
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchLiveUser(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchLiveUserResponse
+    suspend fun searchLiveUser(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchLiveUserResponse
 
     //  [新增] 专栏搜索 - search_type=article
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchArticle(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchArticleResponse
+    suspend fun searchArticle(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchArticleResponse
 
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchTopic(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchTopicResponse
+    suspend fun searchTopic(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchTopicResponse
 
-    @Headers(
-        "Origin: https://search.bilibili.com",
-        "Referer: https://search.bilibili.com/"
-    )
+    @Headers("Origin: https://search.bilibili.com")
     @GET("x/web-interface/wbi/search/type")
-    suspend fun searchPhoto(@QueryMap params: Map<String, String>): com.android.purebilibili.data.model.response.SearchPhotoResponse
+    suspend fun searchPhoto(
+        @QueryMap params: Map<String, String>,
+        @retrofit2.http.Header("Referer") referer: String = "https://search.bilibili.com/",
+    ): com.android.purebilibili.data.model.response.SearchPhotoResponse
     
     //  搜索建议/联想
     @GET("https://s.search.bilibili.com/main/suggest")

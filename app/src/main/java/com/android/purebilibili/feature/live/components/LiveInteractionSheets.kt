@@ -43,6 +43,7 @@ import com.android.purebilibili.core.ui.components.AppIconButton
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField
+import com.android.purebilibili.core.ui.components.AppSlider
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
@@ -85,6 +86,7 @@ import com.android.purebilibili.feature.live.resolveLiveSheetVisualSpec
 import com.android.purebilibili.R
 import androidx.compose.ui.res.stringResource
 import kotlin.math.roundToInt
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 fun LiveReportDialog(
@@ -116,7 +118,7 @@ fun LiveReportDialog(
         },
         confirmButton = {},
         dismissButton = {
-            AppTextButton(onClick = onDismiss) {
+            AppDialogAction(onClick = onDismiss) {
                 AppText(stringResource(R.string.w12_cancel))
             }
         }
@@ -179,7 +181,7 @@ fun LiveEmoticonPanel(
             // Glass indicator fills the measured slot; native geometry keeps its defaults.
             liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
             role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
-            options = packages.mapIndexed { index, pkg -> AppSegmentOption(index, pkg.name) },
+            options = remember(packages) { packages.mapIndexed { index, pkg -> AppSegmentOption(index, pkg.name) } },
             selectedValue = pager.tabSelectedPage,
             onSelectionChange = { scope.launch { com.android.purebilibili.navigation.animatePagerSelection(pager, it) } },
             scrollable = true,
@@ -235,7 +237,7 @@ private fun LiveEmoticonGridCell(
         onDismissRequest = { showPreview = false },
         title = { AppText(item.description.ifBlank { item.emoji }) },
         text = { PageAwareAsyncImage(model = item.url, contentDescription = item.displayText, modifier = Modifier.fillMaxWidth().height(160.dp), contentScale = ContentScale.Fit) },
-        confirmButton = { AppTextButton(onClick = { showPreview = false }) { AppText(stringResource(R.string.w12_close)) } },
+        confirmButton = { AppDialogAction(onClick = { showPreview = false }) { AppText(stringResource(R.string.w12_close)) } },
     )
 }
 
@@ -342,7 +344,7 @@ internal fun LiveDmBlockSheet(
             )
         },
         confirmButton = {
-            AppTextButton(
+            AppDialogAction(
                 enabled = if (pager.currentPage == 0) value.trim().isNotBlank() else (value.toLongOrNull() ?: 0L) > 0L,
                 onClick = {
                     if (pager.currentPage == 0) onAddKeyword(value.trim()) else value.toLongOrNull()?.let(onAddUser)
@@ -350,21 +352,21 @@ internal fun LiveDmBlockSheet(
                 },
             ) { AppText(stringResource(R.string.w12_confirm)) }
         },
-        dismissButton = { AppTextButton(onClick = { showAdd = false }) { AppText(stringResource(R.string.w12_cancel)) } },
+        dismissButton = { AppDialogAction(onClick = { showAdd = false }) { AppText(stringResource(R.string.w12_cancel)) } },
     )
     if (pendingKeyword != null || pendingUser != null) AppAlertDialog(
         onDismissRequest = { pendingKeyword = null; pendingUser = null },
         title = { AppText(stringResource(R.string.w12_live_confirm_delete_rule)) },
         text = { AppText(pendingKeyword ?: pendingUser?.uname.orEmpty()) },
         confirmButton = {
-            AppTextButton(onClick = {
+            AppDialogAction(onClick = {
                 pendingKeyword?.let(onDeleteKeyword)
                 pendingUser?.let(onUnblockUser)
                 pendingKeyword = null
                 pendingUser = null
             }) { AppText(stringResource(R.string.w12_delete)) }
         },
-        dismissButton = { AppTextButton(onClick = { pendingKeyword = null; pendingUser = null }) { AppText(stringResource(R.string.w12_cancel)) } },
+        dismissButton = { AppDialogAction(onClick = { pendingKeyword = null; pendingUser = null }) { AppText(stringResource(R.string.w12_cancel)) } },
     )
 }
 
@@ -383,7 +385,8 @@ private fun LiveRuleSection(
     LaunchedEffect(enabled, savedLevel) {
         if (enabled) level = savedLevel.toFloat()
     }
-    val active = savedLevel > 0 || (shieldInfo?.rank ?: 0) > 0 || (shieldInfo?.verify ?: 0) > 0
+    // 开关只聚合“非正式会员/未绑定用户”；用户等级是独立阈值，不参与全局开关显示。
+    val active = (shieldInfo?.rank ?: 0) > 0 || (shieldInfo?.verify ?: 0) > 0
     Column(verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)) {
         AppText(stringResource(R.string.w12_live_global_block), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -395,7 +398,7 @@ private fun LiveRuleSection(
             )
         }
         AppText(stringResource(R.string.w12_live_user_level_below_fmt, level.roundToInt()))
-        com.android.purebilibili.core.ui.components.AppSlider(
+        AppSlider(
             value = level,
             onValueChange = { level = it },
             valueRange = 0f..60f,

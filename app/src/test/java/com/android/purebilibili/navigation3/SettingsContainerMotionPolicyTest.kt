@@ -23,6 +23,7 @@ import com.android.purebilibili.feature.settings.resolveNormalizedCoverFractionI
 import com.android.purebilibili.feature.settings.resolveSourceBiasedDepthPivot
 import com.android.purebilibili.feature.settings.resolveValidatedSharedSourceRectInHost
 import com.android.purebilibili.feature.settings.restingSharedSourceRect
+import com.android.purebilibili.feature.settings.pressedSharedSourceRect
 import top.yukonga.miuix.kmp.nav.runtime.NavChange
 import top.yukonga.miuix.kmp.nav.transition.NavGesture
 import top.yukonga.miuix.kmp.nav.transition.NavRole
@@ -87,7 +88,8 @@ class SettingsContainerMotionPolicyTest {
         assertEquals(listOf(24f, 24f, 0f, 0f), radii(LayoutDirection.Ltr))
         open.floatValue = 0.5f
         val halfway = radii(LayoutDirection.Ltr)
-        assertEquals(listOf(36f, 40f, 20f, 16f), halfway)
+        // 顶部有 12dp 起始圆角走线性插值；底部 0dp 起始在离组浮起后迅速圆化到悬浮圆角（受目标角上限约束）。
+        assertEquals(listOf(36f, 40f, 36f, 32f), halfway)
         open.floatValue = 1f
         assertEquals(listOf(48f, 56f, 40f, 32f), radii(LayoutDirection.Rtl))
         open.floatValue = 0.5f
@@ -217,6 +219,7 @@ class SettingsContainerMotionPolicyTest {
         val afterCapture = bounds.resolveAlphas(opening, 0.2f, sourceOverlayAvailable = true)
         assertEquals(1f, beforeCapture.contentAlpha)
         assertEquals(beforeCapture, afterCapture)
+        assertFalse(afterCapture.useSourceSnapshot)
 
         bounds.resolveAlphas(expanded, 1f, sourceOverlayAvailable = true)
         val duringReturn = bounds.resolveAlphas(returning, 0.33f, sourceOverlayAvailable = true)
@@ -235,6 +238,48 @@ class SettingsContainerMotionPolicyTest {
             transition = null,
             deterministicGeometry = true,
         ).also { it.resolveAlphas(expanded, 1f, sourceOverlayAvailable = true) }
+    }
+
+    @Test
+    fun layeredCoverDoesNotReappearAfterMissingItsEarlierHandoff() {
+        val origin = SettingsSharedContainerOrigin(BiliPaiNavKey.MainHost, Color.Black)
+        origin.coverFractionInSource = Rect(0f, 0f, 1f, 0.7f)
+        val bounds = openedBounds(origin)
+        val size = IntSize(400, 900)
+        val preview = containerScope(size, -0.5f, null)
+        assertFalse(bounds.resolveAlphas(preview, 0.5f, false).useSourceSnapshot)
+        assertFalse(bounds.resolveAlphas(preview, 0.45f, true).useSourceSnapshot)
+        assertFalse(bounds.resolveAlphas(containerScope(size, -0.5f, NavSettlePhase.Cancel), 0.5f, true).useSourceSnapshot)
+        bounds.resolveAlphas(containerScope(size, 0f, null, gestureActive = false), 1f, true)
+        assertTrue(bounds.resolveAlphas(preview, 0.5f, true).useSourceSnapshot)
+    }
+
+    @Test
+    fun shortCancelAndRegrabKeepTheLastVisibleOffset() {
+        val state = SharedContainerDragState()
+        fun sample(progress: Float, open: Float, phase: NavSettlePhase?, y: Float = 600f) =
+            state.sample(NavGesture(progress, NavSwipeEdge.Left, y, 400f), phase, open, 400f, 900f, 1f, false)
+
+        val held = sample(0.02f, 0.98f, null)
+        assertTrue(held.translationY > 0f)
+        assertEquals(held, sample(0.02f, 0.98f, NavSettlePhase.Cancel))
+        val restoring = sample(0.02f, 0.99f, NavSettlePhase.Cancel)
+        assertTrue(restoring.translationY in 0f..held.translationY)
+        assertEquals(restoring, sample(0f, 0.99f, null, 400f))
+        val secondRelease = sample(0.04f, 0.95f, null)
+        assertEquals(secondRelease, sample(0.04f, 0.95f, NavSettlePhase.Commit))
+        assertEquals(SharedContainerGestureDragOffset(), sample(0.04f, 0f, NavSettlePhase.Commit))
+    }
+
+    @Test
+    fun committingDuringEntryUsesActualDepthRatherThanFingerTravel() {
+        val state = SharedContainerDragState()
+        val gesture = NavGesture(0.1f, NavSwipeEdge.Left, 550f, 450f)
+        fun sample(phase: NavSettlePhase?, open: Float) = state.sample(
+            gesture, phase, open, 400f, 900f, 1f, false,
+        )
+        assertEquals(sample(null, 0.35f), sample(NavSettlePhase.Commit, 0.35f))
+        assertEquals(SharedContainerGestureDragOffset(), sample(NavSettlePhase.Commit, 0f))
     }
 
     @Test
@@ -600,6 +645,16 @@ class SettingsContainerMotionPolicyTest {
     fun coveredParentEntryDoesNotMorphWhileChildEntryTransitions() {
         assertFalse(
             isDeterministicSharedContainerMorphing(
+                relativeDepth = 0.25f, isRunning = true, isRemoving = true, gestureActive = true,
+            ),
+        )
+        assertTrue(
+            isDeterministicSharedContainerMorphing(
+                relativeDepth = -0.25f, isRunning = true, isRemoving = true, gestureActive = true,
+            ),
+        )
+        assertFalse(
+            isDeterministicSharedContainerMorphing(
                 relativeDepth = 0.4f,
                 isRunning = true,
                 isRemoving = false,
@@ -797,23 +852,70 @@ class SettingsContainerMotionPolicyTest {
                 alreadyDispatched = false,
             ),
         )
-        // 提交返回在 open <= 0.025 同帧交还真实卡片；跟手拖动中（未提交）仍由飞行壳承接。
-        val committedHandoff = resolveDeterministicSharedContainerAlpha(
+        // 临界阻尼单调落位：飞行壳与真实卡片在 t = 0.001f 唯一交接，不存在 0.001..0 死区反复切换闪烁。
+        val nearZeroReturn = resolveDeterministicSharedContainerAlpha(
             open = 0.02f,
             returning = true,
             hasSourceOverlay = true,
             committedReturn = true,
         )
-        assertEquals(0f, committedHandoff.containerAlpha, 0.001f)
-        assertFalse(committedHandoff.sourceCardHidden)
-        val heldNearZero = resolveDeterministicSharedContainerAlpha(
-            open = 0.02f,
+        assertEquals(1f, nearZeroReturn.containerAlpha, 0.001f)
+        assertTrue(nearZeroReturn.sourceCardHidden)
+        val almostLanded = resolveDeterministicSharedContainerAlpha(
+            open = 0.002f,
             returning = true,
             hasSourceOverlay = true,
-            committedReturn = false,
+            committedReturn = true,
         )
-        assertEquals(1f, heldNearZero.containerAlpha, 0.001f)
-        assertTrue(heldNearZero.sourceCardHidden)
+        assertEquals(1f, almostLanded.containerAlpha, 0.001f)
+        assertTrue(almostLanded.sourceCardHidden)
+        val handoffBoundary = resolveDeterministicSharedContainerAlpha(
+            open = 0.0008f,
+            returning = true,
+            hasSourceOverlay = true,
+            committedReturn = true,
+        )
+        assertEquals(0f, handoffBoundary.containerAlpha, 0.001f)
+        assertFalse(handoffBoundary.sourceCardHidden)
+        val settledAtRest = resolveDeterministicSharedContainerAlpha(
+            open = 0f,
+            returning = true,
+            hasSourceOverlay = true,
+            committedReturn = true,
+        )
+        assertEquals(0f, settledAtRest.containerAlpha, 0.001f)
+        assertFalse(settledAtRest.sourceCardHidden)
+
+        // 确定性共享容器不保留越界弹簧过冲，避免 NavDisplay 重建父页转场修饰符与卸载帧空洞。
+        val sharedTransition = SettingsSharedContainerTransition(
+            origin = SettingsSharedContainerOrigin(BiliPaiNavKey.Home, Color.Black),
+            pageColor = { Color.Black },
+            realtimeBlurEnabled = false,
+            blurMotionTier = { MotionTier.Normal },
+            navigationControlFallback = true,
+        )
+        assertFalse(sharedTransition.retainsSpringOvershoot)
+
+        // 常见上下卡与左右卡的信息区直接用正向矩形裁切，不依赖 ClipOp.Difference。
+        val stackedInfo = resolveSimpleVideoCardInfoRect(
+            coverFraction = Rect(0f, 0f, 1f, 0.62f),
+            layerWidth = 500f,
+            layerHeight = 400f,
+        )
+        assertEquals(Rect(0f, 248f, 500f, 400f), stackedInfo)
+        val sideBySideInfo = resolveSimpleVideoCardInfoRect(
+            coverFraction = Rect(0f, 0f, 0.42f, 1f),
+            layerWidth = 1000f,
+            layerHeight = 300f,
+        )
+        assertEquals(Rect(420f, 0f, 1000f, 300f), sideBySideInfo)
+        assertNull(
+            resolveSimpleVideoCardInfoRect(
+                coverFraction = Rect(0.1f, 0.1f, 0.9f, 0.7f),
+                layerWidth = 500f,
+                layerHeight = 400f,
+            ),
+        )
         // 预测返回取消或仍在手指拖动中不触发。
         assertFalse(
             shouldDispatchSharedContainerLandingImpulse(
@@ -1122,6 +1224,46 @@ class SettingsContainerMotionPolicyTest {
     }
 
     @Test
+    fun pressedCardOpensFromItsVisibleSizeButAlwaysReturnsToRest() {
+        val rest = Rect(20f, 100f, 420f, 300f)
+        val pressed = Rect(30f, 105f, 410f, 295f)
+        assertEquals(pressed, pressedSharedSourceRect(rest, Offset(380f, 190f)))
+        assertNull(pressedSharedSourceRect(rest, Offset(420f, 210f)))
+        assertNull(pressedSharedSourceRect(rest, Offset(380f, 170f)))
+        val origin = SettingsSharedContainerOrigin(BiliPaiNavKey.MainHost, Color.Black).apply {
+            available = true
+            capturedRectInHost = rest
+            pressedRectInHost = pressed
+            resolveSourceRectInHost = { rest }
+        }
+        val bounds = openedBounds(origin).apply { hasOpened = false }
+        assertEquals(pressed, bounds.sourceRect(0f))
+        val mid = bounds.sourceRect(0.1f)!!
+        assertTrue(mid.width > pressed.width && mid.width < rest.width)
+        assertEquals(mid, bounds.sourceRect(0.1f))
+        val moved = rest.translate(Offset(0f, 32f))
+        origin.resolveSourceRectInHost = { moved }
+        assertEquals(moved.center, bounds.sourceRect(0.05f)!!.center)
+        assertEquals(moved, bounds.sourceRect(0f))
+        assertEquals(moved, bounds.sourceRect(1f))
+        assertEquals(moved, bounds.sourceRect(0f))
+        origin.available = false
+        assertNull(bounds.sourceRect(0f))
+    }
+
+    @Test
+    fun splitCoverNeverSweepsAcrossReadableMetadataOrDropsInsetPixels() {
+        for (returning in listOf(false, true)) {
+            for (step in 0..200) {
+                val frame = resolveVideoCardLayeredOverlayFrame(step / 200f, returning, true, true)
+                assertTrue(frame.infoAlpha == 0f || frame.coverHeroExpandProgress == 0f)
+            }
+        }
+        assertNull(resolveSimpleVideoCardInfoRect(Rect(0.01f, 0f, 1f, 0.6f), 1000f, 400f))
+        assertNull(resolveSimpleVideoCardInfoRect(Rect(0f, 0f, 0.4f, 0.99f), 1000f, 400f))
+    }
+
+    @Test
     fun videoCardLayeredOverlayFadesInfoEarlyOnOpenAndDelaysInfoReturnUntilNearSlot() {
         // 展开阶段：信息区在 0.22 前彻底退隐，封面保持 1.0 锁定至 0.28 再平滑交接给详情播放器。
         val earlyOpen = resolveVideoCardLayeredOverlayFrame(
@@ -1144,7 +1286,7 @@ class SettingsContainerMotionPolicyTest {
         assertEquals(0.5f, midOpen.coverAlpha, 0.001f)
         assertTrue(midOpen.coverHeroExpandProgress > 0.8f)
 
-        // 返回阶段：高位收缩期间信息区保持 0，避免提前盖住详情正文；末段 0.28..0.08 柔和归位。
+        // 横排卡片等封面收回左边后再显示文字。
         val highReturn = resolveVideoCardLayeredOverlayFrame(
             open = 0.35f,
             returning = true,
@@ -1156,7 +1298,7 @@ class SettingsContainerMotionPolicyTest {
         assertTrue(highReturn.coverHeroExpandProgress > 0.6f)
 
         val nearSlotReturn = resolveVideoCardLayeredOverlayFrame(
-            open = 0.18f,
+            open = 0.11f,
             returning = true,
             hasCoverSplit = true,
             isSideBySide = true,
@@ -1231,4 +1373,367 @@ class SettingsContainerMotionPolicyTest {
         assertFalse(isSideBySideHeroCoverExpandEligible(2400f, 1080f))
         assertFalse(isSideBySideHeroCoverExpandEligible(1200f, 1200f))
     }
+
+    @Test
+    fun wallpaperMorphFadesOriginBackingEarlyAndRoundsDetachedFlatCorners() {
+        val originCard = Color.White.copy(alpha = 0.72f)
+        // 壁纸目标页（Transparent）：起飞初段保留来源色，进入半屏展开前已平滑退清，避免出现大块空白乳白矩形。
+        val atStart = resolveSettingsContainerBackingColor(originCard, Color.Transparent, open = 0f, returning = false)
+        val midEnter = resolveSettingsContainerBackingColor(originCard, Color.Transparent, open = 0.25f, returning = false)
+        val midReturn = resolveSettingsContainerBackingColor(originCard, Color.Transparent, open = 0.35f, returning = true)
+        assertEquals(originCard.alpha, atStart.alpha, 0.001f)
+        assertEquals(0f, midEnter.alpha, 0.001f)
+        assertEquals(0f, midReturn.alpha, 0.001f)
+
+        // 普通纯色页保持原有起点色 → 目标页色插值。
+        val solidMid = resolveSettingsContainerBackingColor(
+            originColor = Color.White,
+            pageColor = Color(0xFF141416),
+            open = 0.5f,
+            returning = true,
+        )
+        assertEquals(1f, solidMid.alpha, 0.001f)
+
+        // 组内中间条目（0px 起步）：静止时仍为 0px 贴合邻项，离组浮起后迅速圆化到悬浮卡片圆角，贴边分屏 0px 终点仍为 0px。
+        assertEquals(0f, resolveDetachedContainerCornerRadiusPx(0f, 96f, open = 0f, floatingFloorPx = 54f), 0.01f)
+        val lifted = resolveDetachedContainerCornerRadiusPx(0f, 96f, open = 0.14f, floatingFloorPx = 54f)
+        assertEquals(54f, lifted, 0.01f)
+        assertEquals(96f, resolveDetachedContainerCornerRadiusPx(0f, 96f, open = 1f, floatingFloorPx = 54f), 0.01f)
+        assertEquals(0f, resolveDetachedContainerCornerRadiusPx(0f, 0f, open = 0.5f, floatingFloorPx = 54f), 0.01f)
+        // 已有起点圆角的卡片保持线性插值。
+        assertEquals(58f, resolveDetachedContainerCornerRadiusPx(20f, 96f, open = 0.5f, floatingFloorPx = 54f), 0.01f)
+    }
+
+    @Test
+    fun centerPivotTranslationPreservesExactCardBoundsAndCentersRotation() {
+        val card = Rect(520f, 1600f, 1040f, 2240f)
+        val w = 1080f
+        val h = 2400f
+        val geometry = resolveDeterministicSharedContainerGeometry(
+            source = card,
+            destinationWidth = w,
+            destinationHeight = h,
+            open = 0.35f,
+            scaleDestinationToWidth = true,
+        )
+        val drag = SharedContainerGestureDragOffset(translationX = 14f, translationY = -18f, rotationZ = 0.9f)
+        val centerT = resolveSharedContainerCenterPivotTranslation(
+            geometry = geometry,
+            containerWidth = w,
+            containerHeight = h,
+            dragOffset = drag,
+        )
+        // 验证：绕 TransformOrigin.Center 缩放后叠加 centerT，在 rotationZ=0 时四角与左上角锚点完全重合。
+        val scaledLeft = centerT.x + w * 0.5f * (1f - geometry.outerScaleX)
+        val scaledTop = centerT.y + h * 0.5f * (1f - geometry.outerScaleY)
+        val scaledRight = centerT.x + w * 0.5f * (1f + geometry.outerScaleX)
+        val scaledBottom = centerT.y + h * 0.5f * (1f + geometry.outerScaleY)
+        assertEquals(geometry.translationX + drag.translationX, scaledLeft, 0.01f)
+        assertEquals(geometry.translationY + drag.translationY, scaledTop, 0.01f)
+        assertEquals(geometry.translationX + drag.translationX + w * geometry.outerScaleX, scaledRight, 0.01f)
+        assertEquals(geometry.translationY + drag.translationY + h * geometry.outerScaleY, scaledBottom, 0.01f)
+    }
+
+    @Test
+    fun sharedContainerShadowAndFlatScreenCornersStaySmoothMidFlightAndZeroAtRest() {
+        assertEquals(0f, resolveSharedContainerShadowElevationPx(0f, 3f, isVideoMediaCard = true), 0.001f)
+        assertEquals(0f, resolveSharedContainerShadowElevationPx(1f, 3f, isVideoMediaCard = true), 0.001f)
+        assertEquals(0f, resolveSharedContainerShadowElevationPx(0.5f, 3f, isVideoMediaCard = true, reducedMotion = true), 0.001f)
+        val videoPeak = resolveSharedContainerShadowElevationPx(0.5f, 3f, isVideoMediaCard = true)
+        val controlPeak = resolveSharedContainerShadowElevationPx(0.5f, 3f, isVideoMediaCard = false)
+        assertEquals(36f, videoPeak, 0.01f)
+        assertEquals(30f, controlPeak, 0.01f)
+
+        // 直角屏（windowHasNoCorners=true）：两端严格回落至来源圆角与 0，中段保留柔和悬浮圆角。
+        assertEquals(24f, resolveSharedContainerCornerRadiusPx(24f, 0f, open = 0f, floatingFloorPx = 54f, windowHasNoCorners = true), 0.01f)
+        assertEquals(0f, resolveSharedContainerCornerRadiusPx(24f, 0f, open = 1f, floatingFloorPx = 54f, windowHasNoCorners = true), 0.01f)
+        val flatMid = resolveSharedContainerCornerRadiusPx(0f, 0f, open = 0.5f, floatingFloorPx = 54f, windowHasNoCorners = true)
+        assertTrue(flatMid > 30f)
+        // 有物理圆角的分屏贴边角（windowHasNoCorners=false）：贴边 0px 仍保持 0px 不脱离分割线。
+        assertEquals(0f, resolveSharedContainerCornerRadiusPx(0f, 0f, open = 0.5f, floatingFloorPx = 54f, windowHasNoCorners = false), 0.01f)
+    }
+
+    @Test
+    fun deterministicFrameCacheReusesSingleFrameLookupAndInvalidatesOnDepthChange() {
+        val rest = Rect(40f, 200f, 520f, 680f)
+        var resolveCalls = 0
+        val origin = SettingsSharedContainerOrigin(BiliPaiNavKey.MainHost, Color.Black).apply {
+            available = true
+            capturedRectInHost = rest
+            resolveSourceRectInHost = {
+                resolveCalls += 1
+                rest
+            }
+        }
+        val scopeA = containerScope(IntSize(1080, 2400), depth = -0.5f, phase = null)
+        val bounds = SettingsSharedContainerBounds(
+            origin = origin,
+            destinationZIndex = 1f,
+            sourceVisibility = null,
+            pageVisibility = null,
+            open = mutableFloatStateOf(0.5f),
+            navigationScope = mutableStateOf(scopeA),
+            transition = null,
+            scaleDestinationToWidth = true,
+            deterministicGeometry = true,
+        )
+        val first = bounds.resolveDeterministicFrame(scopeA, 1080f, 2400f, isVideoMediaCard = true)
+        val second = bounds.resolveDeterministicFrame(scopeA, 1080f, 2400f, isVideoMediaCard = true)
+        val third = bounds.resolveDeterministicFrame(scopeA, 1080f, 2400f, isVideoMediaCard = true)
+        assertEquals(1, resolveCalls)
+        assertTrue(first === second && second === third)
+
+        val scopeB = containerScope(IntSize(1080, 2400), depth = -0.4f, phase = null)
+        val fourth = bounds.resolveDeterministicFrame(scopeB, 1080f, 2400f, isVideoMediaCard = true)
+        assertEquals(2, resolveCalls)
+        assertTrue(fourth.openFraction > first.openFraction)
+    }
+
+    @Test
+    fun backgroundZoomConvergesOnLargeScreensAndBlurCoversSharpText() {
+        assertEquals(0.10f, resolveSharedContainerBackgroundZoom(1080, 3f), 0.001f) // 360dp phone
+        assertEquals(0.065f, resolveSharedContainerBackgroundZoom(1800, 2.5f), 0.001f) // 720dp foldable
+        assertEquals(0.045f, resolveSharedContainerBackgroundZoom(2560, 2f), 0.001f) // 1280dp tablet
+
+        val low = com.android.purebilibili.core.ui.transition.resolveQuantizedNavigationBlurBlendFrame(
+            progress = 0.25f,
+            density = 3f,
+            sdkInt = 34,
+            isLightBackground = false,
+        )
+        val high = com.android.purebilibili.core.ui.transition.resolveQuantizedNavigationBlurBlendFrame(
+            progress = 0.85f,
+            density = 3f,
+            sdkInt = 34,
+            isLightBackground = false,
+        )
+        // 两个进度都已越过最小模糊档，此后只改变半径，不能让清晰底图透回。
+        assertEquals(12f, low.radiusPx, 0.001f)
+        assertEquals(48f, high.radiusPx, 0.001f)
+        assertEquals(1f, low.alpha, 0.001f)
+        assertEquals(1f, high.alpha, 0.001f)
+    }
+
+    @Test
+    fun freeDragPreviewScalesBackgroundWithCardAndRespectsReducedMotion() {
+        val zoom = 0.10f
+        assertEquals(
+            1.10f,
+            resolveSharedContainerBackgroundContentScale(
+                covered = 1f,
+                zoom = zoom,
+                freeDragPreview = false,
+                reducedMotion = false,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            resolveSharedContainerBackgroundContentScale(
+                covered = 0f,
+                zoom = zoom,
+                freeDragPreview = false,
+                reducedMotion = false,
+            ),
+            0.001f,
+        )
+        val midScale = resolveSharedContainerBackgroundContentScale(
+            covered = 0.75f,
+            zoom = zoom,
+            freeDragPreview = true,
+            reducedMotion = false,
+        )
+        assertTrue(midScale > 1f && midScale < 1.10f)
+        assertEquals(
+            1f,
+            resolveSharedContainerBackgroundContentScale(
+                covered = 0.50f,
+                zoom = zoom,
+                freeDragPreview = true,
+                reducedMotion = false,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1.10f,
+            resolveSharedContainerBackgroundContentScale(
+                covered = 1f,
+                zoom = zoom,
+                freeDragPreview = true,
+                reducedMotion = false,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            resolveSharedContainerBackgroundContentScale(
+                covered = 1f,
+                zoom = zoom,
+                freeDragPreview = true,
+                reducedMotion = true,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun multiChannelPositionAndSizeProgressSeparateCenterFlightFromBoxResize() {
+        val card = Rect(520f, 1600f, 1040f, 2240f)
+        val w = 1080f
+        val h = 2400f
+        // 展开时位置略领先尺寸（pos=0.65 > size=0.50）：中心更接近屏幕中央，但尺寸仍在 50% 展开态。
+        val opening = resolveDeterministicSharedContainerGeometry(
+            source = card,
+            destinationWidth = w,
+            destinationHeight = h,
+            open = 0.50f,
+            scaleDestinationToWidth = true,
+            positionProgress = 0.65f,
+            sizeProgress = 0.50f,
+        )
+        val synced = resolveDeterministicSharedContainerGeometry(
+            source = card,
+            destinationWidth = w,
+            destinationHeight = h,
+            open = 0.50f,
+            scaleDestinationToWidth = true,
+        )
+        assertEquals(synced.outerScaleX, opening.outerScaleX, 0.001f)
+        assertEquals(synced.outerScaleY, opening.outerScaleY, 0.001f)
+        val openingCenterX = opening.translationX + w * opening.outerScaleX * 0.5f
+        val syncedCenterX = synced.translationX + w * synced.outerScaleX * 0.5f
+        assertTrue(openingCenterX < syncedCenterX, "Center should travel closer to screen center when position leads size")
+
+        // 端点精确重合。
+        val atZero = resolveDeterministicSharedContainerGeometry(
+            source = card, destinationWidth = w, destinationHeight = h, open = 0f,
+            scaleDestinationToWidth = true, positionProgress = 0f, sizeProgress = 0f,
+        )
+        val atOne = resolveDeterministicSharedContainerGeometry(
+            source = card, destinationWidth = w, destinationHeight = h, open = 1f,
+            scaleDestinationToWidth = true, positionProgress = 1f, sizeProgress = 1f,
+        )
+        assertEquals(card.left, atZero.translationX, 0.001f)
+        assertEquals(card.top, atZero.translationY, 0.001f)
+        assertEquals(0f, atOne.translationX, 0.001f)
+        assertEquals(0f, atOne.translationY, 0.001f)
+        assertEquals(1f, atOne.outerScaleX, 0.001f)
+        assertEquals(1f, atOne.outerScaleY, 0.001f)
+    }
+
+    @Test
+    fun liveTextureReturnDelaysStaticCoverHandoffOnStackedCardAndPreservesSideBySideFallback() {
+        // 上下卡 + 实况 TextureView：在返回中段 open=0.40 仍完全保留实时播放画面，不提前盖静帧封面。
+        val midLiveOverlay = resolveVideoCardLayeredOverlayFrame(
+            open = 0.40f,
+            returning = true,
+            hasCoverSplit = true,
+            isSideBySide = false,
+            liveVideoTextureActive = true,
+        )
+        assertEquals(0f, midLiveOverlay.coverAlpha, 0.001f)
+        assertEquals(0f, midLiveOverlay.infoAlpha, 0.001f)
+        val midLiveAlpha = resolveDeterministicSharedContainerAlpha(
+            open = 0.40f,
+            returning = true,
+            hasSourceOverlay = true,
+            liveVideoTextureActive = true,
+        )
+        assertEquals(1f, midLiveAlpha.contentAlpha, 0.001f)
+
+        // 末段 open=0.17 时封面与信息区同步平滑交接。
+        val lateLiveOverlay = resolveVideoCardLayeredOverlayFrame(
+            open = 0.17f,
+            returning = true,
+            hasCoverSplit = true,
+            isSideBySide = false,
+            liveVideoTextureActive = true,
+        )
+        assertEquals(0.5f, lateLiveOverlay.coverAlpha, 0.01f)
+        assertEquals(0.5f, lateLiveOverlay.infoAlpha, 0.01f)
+
+        // 落槽 open=0.05 时已完整交接给源卡快照。
+        val landedLiveOverlay = resolveVideoCardLayeredOverlayFrame(
+            open = 0.05f,
+            returning = true,
+            hasCoverSplit = true,
+            isSideBySide = false,
+            liveVideoTextureActive = true,
+        )
+        assertEquals(1f, landedLiveOverlay.coverAlpha, 0.001f)
+        assertEquals(1f, landedLiveOverlay.infoAlpha, 0.001f)
+
+        // 横向分栏卡即使有 TextureView 也保持原有封面收左再显字节奏，避免移动边缘切过文字。
+        val midSideBySide = resolveVideoCardLayeredOverlayFrame(
+            open = 0.35f,
+            returning = true,
+            hasCoverSplit = true,
+            isSideBySide = true,
+            liveVideoTextureActive = true,
+        )
+        assertTrue(midSideBySide.coverAlpha > 0.5f)
+        assertEquals(0f, midSideBySide.infoAlpha, 0.001f)
+    }
+
+    @Test
+    fun deterministicBoundsUsesMultiChannelMorphSpringsWhenProvided() {
+        val rest = Rect(520f, 1600f, 1040f, 2240f)
+        val origin = SettingsSharedContainerOrigin(BiliPaiNavKey.MainHost, Color.Black).apply {
+            available = true
+            capturedRectInHost = rest
+            resolveSourceRectInHost = { rest }
+        }
+        val settleStart = object : NavSettle {
+            override val phase = NavSettlePhase.Programmatic
+            override val releaseVelocity = 0f
+            override val elapsedMillis = 90f
+        }
+        val scope = object : NavTransitionScope {
+            override val relativeDepth = -0.5f
+            override val role = NavRole.Incoming
+            override val change = NavChange.Push
+            override val isRemoving = false
+            override val gesture: NavGesture? = null
+            override val settle: NavSettle = settleStart
+            override val layoutSize = IntSize(1080, 2400)
+            override val layoutDirection = LayoutDirection.Ltr
+            override val density = Density(3f)
+        }
+        val bounds = SettingsSharedContainerBounds(
+            origin = origin,
+            destinationZIndex = 1f,
+            sourceVisibility = null,
+            pageVisibility = null,
+            open = mutableFloatStateOf(0.5f),
+            navigationScope = mutableStateOf(scope),
+            transition = null,
+            scaleDestinationToWidth = true,
+            deterministicGeometry = true,
+        )
+        val frame = bounds.resolveDeterministicFrame(
+            scope = scope,
+            destinationWidth = 1080f,
+            destinationHeight = 2400f,
+            isVideoMediaCard = true,
+            morphSprings = com.android.purebilibili.core.ui.transition.VideoCardMorphSprings.default,
+            durationScale = 1f,
+            reducedMotion = false,
+            frameNanos = 1_000_000_000L,
+        )
+        assertTrue(frame.geometry != null)
+        // openCorner(0.175s) 快于 openSize(0.250s)，因此 90ms 时 cornerProgress 明显领先于 openSize。
+        assertTrue(frame.cornerProgress > 0.1f)
+        // 配置了 heroMotionSpec 时，ANDROID_SHARED 转场自动启用物理弹簧通道。
+        val heroSpec = com.android.purebilibili.core.ui.transition.resolveVideoHeroMotionSpec(360)
+        val transition = SettingsSharedContainerTransition(
+            origin = origin,
+            pageColor = { Color.Black },
+            realtimeBlurEnabled = false,
+            blurMotionTier = { MotionTier.Normal },
+            navigationControlFallback = true,
+            videoHeroMotionSpec = heroSpec,
+        )
+        assertTrue(transition.morphSprings != null)
+    }
+
 }

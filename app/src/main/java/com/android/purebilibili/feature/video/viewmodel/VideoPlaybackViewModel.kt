@@ -42,6 +42,8 @@ import com.android.purebilibili.core.store.AccountSessionIdentity
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.store.TodayWatchFeedbackSnapshot
 import com.android.purebilibili.core.store.TodayWatchFeedbackStore
+import com.android.purebilibili.core.coroutines.AppScope
+import com.android.purebilibili.core.store.TodayWatchProgress
 import com.android.purebilibili.core.store.TodayWatchProfileStore
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.AnalyticsHelper
@@ -752,6 +754,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val _sponsorContributionUiState = MutableStateFlow(SponsorContributionUiState())
     val sponsorContributionUiState = _sponsorContributionUiState.asStateFlow()
     private var sponsorContributionRequest: SponsorContributionRequest? = null
+    private val sponsorContributionDraftMemory = SponsorContributionDraftMemory().apply {
+        bindAccount(TokenManager.accountIdentity.value)
+    }
+    private val sponsorContributionExplicitStarts = mutableSetOf<Int>()
+    private val sponsorContributionExplicitEnds = mutableSetOf<Int>()
     private var sponsorPreviewJob: Job? = null
     private var sponsorMuteRestoreAtMs: Long? = null
     private var sponsorMutedOriginalVolume: Float? = null
@@ -1014,7 +1021,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private var hasFollowingCache: Boolean = false
     private var isFollowingMidsLoading: Boolean = false
     private val followingMidsCacheTtlMs: Long = 10 * 60 * 1000L
-    private var lastCreatorSignalPositionSec: Long = -1L
+    private val creatorWatchProgress = TodayWatchProgress()
 
     private var subtitleLoadToken: Long
         get() = playbackSessionState.subtitleLoadToken
@@ -1862,6 +1869,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 Logger.w(
                     "PlayerVM",
                     "Decoder error (${error.errorCodeName}), skipping CDN fallback so safe codec fallback can run"
+                )
+                return
+            }
+            if (
+                com.android.purebilibili.core.player.isPlayerTimeoutFailure(
+                    errorMessage = error.message,
+                    causeClassName = error.cause?.javaClass?.name,
+                    causeMessage = error.cause?.message,
+                    errorCode = error.errorCode,
+                )
+            ) {
+                Logger.w(
+                    "PlayerVM",
+                    "Player timeout error (${error.errorCodeName}: ${error.cause?.message ?: error.message}), skipping CDN fallback"
                 )
                 return
             }
@@ -3048,7 +3069,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             fallbackResumePositionMs = fallbackResumePositionMs
         )
         clearInteractiveChoiceRuntime()
-        lastCreatorSignalPositionSec = requestedStartPositionMs / 1000L
+        creatorWatchProgress.reset(TodayWatchProfileStore.currentSession(), requestedStartPositionMs / 1000L)
         onlineCountRequest.value = null
         val loadRequestContext = playbackSessionStore.beginLoadRequest(playbackRequest)
         val requestToken = loadRequestContext.requestToken
@@ -4904,6 +4925,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             color == com.android.purebilibili.feature.video.ui.components.DANMAKU_SEND_VIP_GRADUAL_COLOR
         val actualColor = if (isVipGradualColor) 16777215 else color
         
+        val sendAccount = TokenManager.accountIdentity.value
         _isSendingDanmaku.value = true
         viewModelScope.launch {
             val outcome = try {
@@ -4932,7 +4954,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 }
                 result
                     .onSuccess {
-                        if (currentCid != requestCid) return@onSuccess
+                        if (currentCid != requestCid || sendAccount != TokenManager.accountIdentity.value) return@onSuccess
                         toast(w10bStr(R.string.w10b_send_success, "发送成功"))
                         if (onResult == null) {
                             hideDanmakuSendDialog()
@@ -4945,7 +4967,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         // 注意：这需要在 Composable 中通过 DanmakuManager 调用
                         // 这里只发送事件通知
                         if (!attentionCommand) {
-                            _danmakuSentEvent.trySend(DanmakuSentData(message, actualColor, mode, fontSize, isVipGradualColor))
+                            _danmakuSentEvent.trySend(
+                                DanmakuSentData(requestCid, sendAccount, message, actualColor, mode, fontSize, isVipGradualColor)
+                            )
                         }
                     }
                     .onFailure { error ->
@@ -4961,6 +4985,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     
     // 弹幕发送成功事件（用于本地显示）
     data class DanmakuSentData(
+        val cid: Long,
+        val account: AccountSessionIdentity,
         val text: String,
         val color: Int,
         val mode: Int,
@@ -5982,7 +6008,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             try {
                 val response = visibleVideoUiWork(requestToken, media) {
-                    com.android.purebilibili.core.network.NetworkModule.api.getVideoTags(bvid)
+                    com.android.purebilibili.core.network.NetworkModule.api.getVideoTags(
+                        bvid = bvid,
+                        cid = currentCid.takeIf { it > 0L },
+                    )
                 }
                 if (response.code == 0 && response.data != null) {
                     val checkedResponseData = requireNotNull(response.data)
@@ -8845,6 +8874,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         sponsorContributionRequest = null
         sponsorPreviewJob?.cancel()
         sponsorPreviewJob = null
+        sponsorContributionDraftMemory.clear()
         _sponsorContributionUiState.value = SponsorContributionUiState()
         restoreSponsorMutedVolume()
     }
@@ -8977,6 +9007,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 sponsorContributionRequest = null
                                 sponsorPreviewJob?.cancel()
                                 sponsorPreviewJob = null
+                                sponsorContributionDraftMemory.clear()
                                 _sponsorContributionUiState.value = SponsorContributionUiState()
                                 refreshSponsorContributionAvailability()
                             }
@@ -9449,21 +9480,44 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     fun markWholeVideoAsSponsor() = openSponsorContributionEditor(wholeVideo = true)
 
+    private fun syncSponsorContributionAccount() {
+        if (!sponsorContributionDraftMemory.bindAccount(TokenManager.accountIdentity.value)) return
+        sponsorContributionExplicitStarts.clear()
+        sponsorContributionExplicitEnds.clear()
+        if (sponsorContributionRequest == null) return
+        sponsorPreviewJob?.cancel()
+        sponsorContributionRequest = null
+        _sponsorContributionUiState.value = SponsorContributionUiState()
+        refreshSponsorContributionAvailability()
+    }
+
     private fun openSponsorContributionEditor(wholeVideo: Boolean) {
+        syncSponsorContributionAccount()
         val request = resolveSponsorContributionContext() ?: return
         if (_sponsorContributionUiState.value.phase != SponsorContributionPhase.READY) return
         sponsorContributionRequest = request
         val position = playbackUseCase.getCurrentPosition().coerceIn(0L, request.durationMs)
+        val defaultStart = formatSponsorContributionTime(0L)
+        val defaultEnd = if (position > 0L) formatSponsorContributionTime(position) else ""
+        val remembered = if (wholeVideo) null
+        else sponsorContributionDraftMemory.restore(request.bvid, request.cid)
+        sponsorContributionExplicitStarts.clear()
+        sponsorContributionExplicitEnds.clear()
+        remembered?.forEach { entry ->
+            entry.start?.let { sponsorContributionExplicitStarts += entry.id }
+            entry.end?.let { sponsorContributionExplicitEnds += entry.id }
+        }
         _sponsorContributionUiState.value = SponsorContributionUiState(
             phase = SponsorContributionPhase.REVIEW,
-            drafts = listOf(
-                SponsorContributionDraftFields(
-                    id = 0,
-                    start = formatSponsorContributionTime(0L),
-                    end = if (position > 0L) formatSponsorContributionTime(position) else "",
-                    actionType = if (wholeVideo) SponsorActionType.FULL else SponsorActionType.SKIP,
-                )
-            ),
+            drafts = remembered?.let { resolveRestoredSponsorContributionDrafts(it, defaultStart, defaultEnd) }
+                ?: listOf(
+                    SponsorContributionDraftFields(
+                        id = 0,
+                        start = defaultStart,
+                        end = defaultEnd,
+                        actionType = if (wholeVideo) SponsorActionType.FULL else SponsorActionType.SKIP,
+                    )
+                ),
             durationMs = request.durationMs,
             serverBaseUrl = request.plugin.getCommunityServerBaseUrl(),
             savesLocally = request.plugin.savesCommunitySubmissionsLocally(),
@@ -9472,6 +9526,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun editSponsorContribution(action: SponsorContributionEditorAction) {
+        syncSponsorContributionAccount()
         val request = sponsorContributionRequest ?: return
         if (!isActivePlayerPluginSession(request.entry)) return
         if (action is SponsorContributionEditorAction.Preview) {
@@ -9486,6 +9541,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             else -> null
         }?.coerceIn(0L, request.durationMs)
         val time = currentPosition?.let(::formatSponsorContributionTime)
+        if (_sponsorContributionUiState.value.phase != SponsorContributionPhase.REVIEW) return
         _sponsorContributionUiState.update { state ->
             if (state.phase != SponsorContributionPhase.REVIEW) return@update state
             val drafts = when (action) {
@@ -9518,6 +9574,32 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             }
             state.copy(drafts = drafts, message = null)
         }
+        when (action) {
+            is SponsorContributionEditorAction.SetTime -> markSponsorContributionBoundaryExplicit(action.id, action.start)
+            is SponsorContributionEditorAction.SetBoundary -> markSponsorContributionBoundaryExplicit(action.id, action.start)
+            is SponsorContributionEditorAction.Remove -> {
+                sponsorContributionExplicitStarts -= action.id
+                sponsorContributionExplicitEnds -= action.id
+            }
+            else -> Unit
+        }
+        sponsorContributionDraftMemory.remember(
+            bvid = request.bvid,
+            cid = request.cid,
+            // 整段标记不是时间草稿，不进记忆。
+            entries = buildSponsorContributionMemoryEntries(
+                drafts = _sponsorContributionUiState.value.drafts
+                    .filterNot { it.actionType == SponsorActionType.FULL },
+                explicit = SponsorContributionExplicitBoundaries(
+                    starts = sponsorContributionExplicitStarts.toSet(),
+                    ends = sponsorContributionExplicitEnds.toSet(),
+                ),
+            ),
+        )
+    }
+
+    private fun markSponsorContributionBoundaryExplicit(id: Int, start: Boolean) {
+        if (start) sponsorContributionExplicitStarts += id else sponsorContributionExplicitEnds += id
     }
 
     private fun previewSponsorContribution(request: SponsorContributionRequest, id: Int) {
@@ -9563,6 +9645,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun submitSponsorContribution() {
+        syncSponsorContributionAccount()
         val request = sponsorContributionRequest ?: return
         if (!isActivePlayerPluginSession(request.entry)) return
         val current = _sponsorContributionUiState.value
@@ -9578,7 +9661,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             it.copy(phase = SponsorContributionPhase.SUBMITTING, message = null, remoteSyncFailed = false)
         }
         viewModelScope.launch {
-            if (!isActivePlayerPluginSession(request.entry)) return@launch
+            if (!sponsorContributionDraftMemory.belongsTo(TokenManager.accountIdentity.value) ||
+                sponsorContributionRequest !== request || !isActivePlayerPluginSession(request.entry)
+            ) return@launch
             val result = try {
                 request.plugin.submitCommunitySegments(
                     bvid = request.bvid,
@@ -9591,11 +9676,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             } catch (error: Exception) {
                 Result.failure(error)
             }
-            if (!isActivePlayerPluginSession(request.entry) || sponsorContributionRequest !== request) return@launch
+            if (!sponsorContributionDraftMemory.belongsTo(TokenManager.accountIdentity.value) ||
+                sponsorContributionRequest !== request || !isActivePlayerPluginSession(request.entry)
+            ) return@launch
             result.onSuccess { outcome ->
                 publishSponsorSegments(request.plugin)
                 updateSponsorVideoLabel(request.bvid, request.cid, request.plugin.getSegments(), allowClear = true)
                 signalPlaybackTaskChanges()
+                // 提交成功后草稿作废，下次标记从当前播放位置重新开始。
+                sponsorContributionDraftMemory.clear()
                 val detail = outcome.remoteError
                 _sponsorContributionUiState.update {
                     it.copy(
@@ -9627,6 +9716,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (_sponsorContributionUiState.value.phase == SponsorContributionPhase.PREVIEWING) {
             sponsorPreviewJob?.cancel()
             return
+        }
+        // 关面板只延长有效期，计时从关闭算起。
+        val state = _sponsorContributionUiState.value
+        if (state.phase == SponsorContributionPhase.REVIEW && state.drafts.any { it.actionType != SponsorActionType.FULL }) {
+            sponsorContributionRequest?.let { request ->
+                sponsorContributionDraftMemory.touch(request.bvid, request.cid)
+            }
         }
         sponsorContributionRequest = null
         _sponsorContributionUiState.value = SponsorContributionUiState()
@@ -10432,29 +10528,32 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun recordCreatorWatchProgressSnapshot() {
         if (!hasPlaybackHistoryStarted()) return
+        val session = TodayWatchProfileStore.currentSession() ?: return
         val context = appContext ?: return
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        val mid = current.info.owner.mid
-        if (mid <= 0L) return
+        val owner = current.info.owner
+        if (owner.mid <= 0L) return
+        val position = playbackUseCase.getCurrentPosition() / 1000L
+        if (position <= 0L) return
+        val delta = creatorWatchProgress.advance(session, position)
+        if (delta <= 0L) return
 
-        val currentPositionSec = playbackUseCase.getCurrentPosition() / 1000L
-        if (currentPositionSec <= 0L) return
-
-        val rawDelta = if (lastCreatorSignalPositionSec < 0L) {
-            currentPositionSec
-        } else {
-            currentPositionSec - lastCreatorSignalPositionSec
+        // 退出播放页时 ViewModel 已清理，短时落盘由应用作用域完成，写入前复核采集期。
+        AppScope.ioScope.launch {
+            try {
+                TodayWatchProfileStore.recordWatchProgress(
+                    session = session,
+                    context = context,
+                    mid = owner.mid,
+                    creatorName = owner.name,
+                    deltaWatchSec = delta,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                Logger.w("VideoPlaybackViewModel", "Failed to save Today Watch profile", error)
+            }
         }
-        val safeDelta = rawDelta.coerceIn(0L, 45L)
-        lastCreatorSignalPositionSec = currentPositionSec
-        if (safeDelta <= 0L) return
-
-        TodayWatchProfileStore.recordWatchProgress(
-            context = context,
-            mid = mid,
-            creatorName = current.info.owner.name,
-            deltaWatchSec = safeDelta
-        )
     }
     
     fun toast(
@@ -10473,6 +10572,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     init {
+        viewModelScope.launch {
+            TokenManager.accountIdentity.collect { syncSponsorContributionAccount() }
+        }
         viewModelScope.launch {
             combine(
                 PluginManager.pluginsFlow,
@@ -10518,6 +10620,50 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 samplePlaybackAnalytics()
                 pollQualitySwitchTelemetry()
                 playbackSamplingChanges.trySend(Unit)
+            }
+        }
+        viewModelScope.launch {
+            PluginManager.awaitPluginReady(com.android.purebilibili.core.plugin.BuiltinPluginIds.AD_FILTER)
+            val plugin = PluginManager.getPlugin(
+                com.android.purebilibili.feature.plugin.AdFilterPlugin::class
+            ) ?: return@launch
+            plugin.tagLookupUpdates.collectLatest {
+                reFilterResolvedRelatedVideos()
+            }
+        }
+    }
+
+    private suspend fun reFilterResolvedRelatedVideos() {
+        val plugin = PluginManager.getEnabledPlugin(
+            com.android.purebilibili.feature.plugin.AdFilterPlugin::class
+        ) ?: return
+        if (!plugin.hasVideoTagRules()) return
+        val current = _detailState.value.related
+        if (current.isEmpty()) return
+        val candidates = current.distinctBy { it.bvid }
+        val visible = withContext(Dispatchers.Default) {
+            filterRelatedVideoRecommendationsFromCache(candidates)
+        }
+        if (visible.size == candidates.size) return
+        val allowed = visible.mapTo(hashSetOf()) { it.bvid }
+        val blocked: Set<String> = candidates.asSequence()
+            .filter { it.bvid !in allowed }
+            .mapTo(hashSetOf()) { it.bvid }
+        if (blocked.isEmpty()) return
+        _detailState.update { state ->
+            val filtered = state.related.filterNot { it.bvid in blocked }
+            if (filtered.size == state.related.size) {
+                state
+            } else {
+                state.copy(related = filtered.toImmutableList())
+            }
+        }
+        _uiState.update { state ->
+            if (state is VideoPlaybackUiState.Success) {
+                val filtered = state.related.filterNot { it.bvid in blocked }
+                if (filtered.size == state.related.size) state else state.copy(related = filtered)
+            } else {
+                state
             }
         }
     }

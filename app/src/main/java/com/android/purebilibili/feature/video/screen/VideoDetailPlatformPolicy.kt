@@ -234,11 +234,12 @@ internal fun shouldApplyStatusBarPaddingToVideoPlayerChrome(
 
 internal fun shouldRestoreSystemBarsDuringVideoDetailExitTransition(
     isExitTransitionInProgress: Boolean,
-    isActuallyLeaving: Boolean
+    isActuallyLeaving: Boolean,
+    isCommittedCardReturn: Boolean = false,
 ): Boolean {
     if (!isExitTransitionInProgress) return false
     if (isActuallyLeaving) return false
-    return true
+    return isCommittedCardReturn
 }
 
 /**
@@ -600,17 +601,26 @@ internal fun resolveVideoDetailFullscreenMode(
     return isLandscape
 }
 
+internal fun shouldProvideFullscreenCommentPanel(
+    isFullscreenMode: Boolean,
+    isPipMode: Boolean,
+    isPortraitFullscreen: Boolean,
+): Boolean = isFullscreenMode && !isPipMode && !isPortraitFullscreen
+
 internal fun resolvePhoneFullscreenEnterOrientation(
     fullscreenMode: com.android.purebilibili.core.store.FullscreenMode,
     isVerticalVideo: Boolean,
     preferPortraitForFlatFoldable: Boolean = false
 ): Int? {
+    @Suppress("UNUSED_PARAMETER")
+    val ignoredVerticalVideo = isVerticalVideo
     return when (fullscreenMode) {
         com.android.purebilibili.core.store.FullscreenMode.NONE -> null
         com.android.purebilibili.core.store.FullscreenMode.VERTICAL -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         com.android.purebilibili.core.store.FullscreenMode.HORIZONTAL -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         com.android.purebilibili.core.store.FullscreenMode.AUTO -> {
-            if (isVerticalVideo || preferPortraitForFlatFoldable) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            // 竖屏视频已有独立的「竖屏」按钮和上滑手势进入竖屏全屏，点击全屏按钮直接进入横屏全屏。
+            if (preferPortraitForFlatFoldable) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }

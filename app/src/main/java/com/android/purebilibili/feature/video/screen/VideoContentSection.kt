@@ -49,8 +49,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
@@ -80,6 +78,7 @@ import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.feature.home.components.BiliPaiImmersiveTopBar
 import com.android.purebilibili.feature.home.components.biliPaiProgressiveTopBlur
 import com.android.purebilibili.core.ui.blur.topSolidProgressiveFade
 import com.android.purebilibili.core.ui.performance.TrackJankStateFlag
@@ -566,8 +565,7 @@ internal class VideoContentPresentationState(
     val sourceRouteForSharedElement: String?,
     val isPlayerCollapsed: Boolean,
     val onlineCount: String,
-    val showOnlineCount: Boolean,
-    val showVideoDetailCommentCount: Boolean,
+    val headerSettings: SettingsManager.VideoDetailHeaderSettings,
     val ownerFollowerCount: Int?,
     val ownerVideoCount: Int?,
     val showUpBadge: Boolean,
@@ -698,7 +696,6 @@ internal fun VideoContentSection(
     val commentPullToRefreshEnabled = presentationState.commentPullToRefreshEnabled
     val sponsorVideoLabel = presentationState.sponsorVideoLabel
     val onlineCount = presentationState.onlineCount
-    val showOnlineCount = presentationState.showOnlineCount
     val ownerFollowerCount = presentationState.ownerFollowerCount
     val ownerVideoCount = presentationState.ownerVideoCount
     val showUpBadge = presentationState.showUpBadge
@@ -754,14 +751,14 @@ internal fun VideoContentSection(
     val context = LocalContext.current
     val themeConfig = LocalAppThemeConfig.current
     val liquidGlassEnabled = themeConfig.liquidGlassEnabled
-    val progressiveCommentHeaderEnabled = themeConfig.progressiveTopBlurEnabled &&
+    val progressiveCommentHeaderEnabled = liquidGlassEnabled && themeConfig.progressiveTopBlurEnabled &&
         !themeConfig.headerBlurEnabled
-    val solidProgressiveCommentHeaderEnabled = themeConfig.progressiveTopFadeEnabled &&
+    val solidProgressiveCommentHeaderEnabled = liquidGlassEnabled && themeConfig.progressiveTopFadeEnabled &&
         !themeConfig.headerBlurEnabled
     val immersiveVideoContentChromeEnabled = progressiveCommentHeaderEnabled ||
         solidProgressiveCommentHeaderEnabled
     val showFloatingCommentHeader = liquidGlassEnabled || immersiveVideoContentChromeEnabled
-    val showVideoDetailCommentCount = presentationState.showVideoDetailCommentCount
+    val showVideoDetailCommentCount = presentationState.headerSettings.showCommentCount
     val introTabLabel = stringResource(R.string.w10v_intro)
     val commentTabLabel = stringResource(R.string.w10v_comments)
     val commentCountPattern = stringResource(R.string.w10v_comments_count_fmt, "8888")
@@ -954,9 +951,7 @@ internal fun VideoContentSection(
         }
     }
     val backToTopButtonEnabled = rememberBackToTopButtonEnabled()
-    val tabBarScrollHideEnabled by SettingsManager
-        .getVideoDetailChromeScrollHideEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = false)
+    val tabBarScrollHideEnabled = presentationState.headerSettings.hideChromeOnScroll
     val commentHeaderCollapseEnabled by remember(pagerState, showFloatingCommentHeader, tabBarScrollHideEnabled) {
         derivedStateOf {
             shouldKeepVideoContentTabBarCollapse(
@@ -965,14 +960,18 @@ internal fun VideoContentSection(
             )
         }
     }
-    val tabBarCollapseConnection = rememberVideoCommentHeaderScrollConnection(
-        listState = commentListState,
-        collapsePx = commentHeaderCollapseState,
-        maxCollapsePx = commentHeaderHeightProvider,
-        enabled = commentHeaderCollapseEnabled,
-        pagerScrolling = { pagerState.isScrollInProgress },
-        collapseOnListScroll = liquidGlassEnabled,
-    )
+    val headerScrollModifier = if (liquidGlassEnabled) {
+        Modifier.nestedScroll(
+            rememberVideoCommentHeaderScrollConnection(
+                listState = commentListState,
+                collapsePx = commentHeaderCollapseState,
+                maxCollapsePx = commentHeaderHeightProvider,
+                enabled = commentHeaderCollapseEnabled,
+                pagerScrolling = { pagerState.isScrollInProgress },
+                collapseOnListScroll = true,
+            )
+        )
+    } else Modifier
     val commentHeaderCollapseProgress = {
         val selectedTabIndex = pagerState.currentPage
         when {
@@ -989,13 +988,19 @@ internal fun VideoContentSection(
     }
     // 标签栏始终按完整测量高度占位，不再消费折叠位移。
     val tabBarVisibleHeightPx = { chromeMeasurements.tabHeightPx.toFloat() }
-    // 排序/搜索行仅在开关开启时随折叠收起；标题文字始终按进度隐藏。
-    val commentHeaderVisibleHeightPx = {
-        val fullHeight = commentHeaderHeightProvider()
-        if (tabBarScrollHideEnabled) {
-            (fullHeight - commentHeaderCollapsePx).coerceAtLeast(0f)
-        } else {
-            fullHeight
+    // 原生标题行沿列表顶部留白移动，标签和列表的占位高度始终不变。
+    val commentHeaderVisibleHeightPx = remember(
+        chromeMeasurements, commentListState, tabBarScrollHideEnabled, liquidGlassEnabled, commentHeaderCollapseState,
+    ) {
+        derivedStateOf {
+            val fullHeight = chromeMeasurements.commentHeightPx
+            when {
+                !tabBarScrollHideEnabled -> fullHeight
+                liquidGlassEnabled -> (fullHeight - commentHeaderCollapseState.floatValue).roundToInt().coerceAtLeast(0)
+                else -> visibleCommentHeaderHeightPx(
+                    fullHeight, commentListState.firstVisibleItemIndex, commentListState.firstVisibleItemScrollOffset,
+                )
+            }
         }
     }
     val pageContentPadding = remember(density, bottomContentPadding, immersiveVideoContentChromeEnabled, commentListState) {
@@ -1012,11 +1017,14 @@ internal fun VideoContentSection(
         com.android.purebilibili.feature.home.components.isOfficialProgressiveBlurSupported() &&
             com.android.purebilibili.core.ui.blur.LocalProgressiveBlurRenderer.current ==
             com.android.purebilibili.core.store.home.ProgressiveBlurRenderer.ANDROID
-    val hasVideoContentBackdropConsumer = liquidGlassEnabled ||
-        (progressiveCommentHeaderEnabled && (!isPlayerCollapsed || liquidGlassEnabled) && !officialProgressiveTopBlurActive)
+    // 收起播放器只改变其上方的布局，滚动中的评论仍是渐进模糊的采样源。
+    val needsRecordedBackdrop = liquidGlassEnabled || (!officialProgressiveTopBlurActive &&
+        com.android.purebilibili.feature.home.components.shouldUseBiliPaiProgressiveTopBlur(
+            enabled = progressiveCommentHeaderEnabled, hasBackdrop = true,
+        ))
     val videoContentBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
-        isolateContentDrawing = true,
-        recordingEnabled = hasVideoContentBackdropConsumer &&
+        drawScreenContentDirectly = true,
+        recordingEnabled = needsRecordedBackdrop &&
             com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current &&
             !com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced(),
     )
@@ -1024,7 +1032,7 @@ internal fun VideoContentSection(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .nestedScroll(tabBarCollapseConnection)
+            .then(headerScrollModifier)
     ) {
         VideoContentChromeLayout(
             measurements = chromeMeasurements,
@@ -1116,7 +1124,7 @@ internal fun VideoContentSection(
                             onShowAiSummarySheet = { showAiSummarySheet = true },
                             onShowNoteListSheet = { showNoteListSheet = true },
                             onlineCount = onlineCount,
-                            showOnlineCount = showOnlineCount,
+                            headerSettings = presentationState.headerSettings,
                             onTimestampClick = onTimestampClick,
                             onBgmClick = onBgmClick,
                             onDescriptionUrlClick = onDescriptionUrlClick,
@@ -1194,45 +1202,21 @@ internal fun VideoContentSection(
             }
 
             if (immersiveVideoContentChromeEnabled) {
-                // 顶部标签与评论标题/排序共用同一张渐进模糊材质，避免两个独立渐变
-                // 在相邻边界重新起算而形成断层。
-                // 液态玻璃开启时，播放器折叠/隐藏后 chrome 仍对滚动中的评论内容做
-                // 模糊采样；关闭时保持原有行为——折叠态使用内容页底色背景层。
-                // 背景与评论栏共用实际可见高度：整行收起时同步缩短，保留排序控件时仍覆盖该行。
-                // 在测量阶段读取连续高度，避免折叠结束后留下整行底色遮住评论。
-                val chromeBlurActive = !isPlayerCollapsed || liquidGlassEnabled
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .videoContentHeight {
-                            val commentFraction = resolveVideoContentCommentChromeHeightFraction(
-                                pagerState.currentPage + pagerState.currentPageOffsetFraction,
-                            )
-                            tabBarVisibleHeightPx() + commentHeaderVisibleHeightPx() * commentFraction
-                        }
-                        .background(
-                            if (isPlayerCollapsed && !liquidGlassEnabled) {
-                                MaterialTheme.colorScheme.surface
-                            } else {
-                                Color.Transparent
-                            }
+                VideoContentProgressiveBackground(
+                    modifier = Modifier.fillMaxWidth().videoContentHeight {
+                        val fraction = resolveVideoContentCommentChromeHeightFraction(
+                            pagerState.currentPage + pagerState.currentPageOffsetFraction,
                         )
-                        .biliPaiProgressiveTopBlur(
-                            backdrop = videoContentMiuixBackdrop,
-                            enabled = progressiveCommentHeaderEnabled && chromeBlurActive,
-                            surfaceColor = Color.Transparent,
-                            progressiveCompositeEnabled = false,
-                        )
-                        .topSolidProgressiveFade(
-                            surfaceColor = MaterialTheme.colorScheme.surface,
-                            enabled = solidProgressiveCommentHeaderEnabled && chromeBlurActive,
-                        ),
+                        tabBarVisibleHeightPx() + commentHeaderVisibleHeightPx.value * fraction
+                    },
+                    backdrop = videoContentMiuixBackdrop,
+                    glass = liquidGlassEnabled,
+                    blur = progressiveCommentHeaderEnabled,
+                    fade = solidProgressiveCommentHeaderEnabled,
+                    sourceReady = officialProgressiveTopBlurActive || videoContentBackdropSource.isReady,
                 )
             }
 
-            val videoContentProgressiveActive = immersiveVideoContentChromeEnabled &&
-                (!isPlayerCollapsed || liquidGlassEnabled) &&
-                (progressiveCommentHeaderEnabled || solidProgressiveCommentHeaderEnabled)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1241,13 +1225,14 @@ internal fun VideoContentSection(
                 contentAlignment = Alignment.TopStart,
             ) {
                 androidx.compose.runtime.CompositionLocalProvider(
-                    com.android.purebilibili.core.ui.LocalProgressiveTopChromeActive provides videoContentProgressiveActive,
+                    com.android.purebilibili.core.ui.LocalProgressiveTopChromeActive provides immersiveVideoContentChromeEnabled,
                 ) {
                     VideoContentTabBar(
                     tabs = tabs,
                     minRowHeight = phoneVideoDetailTabBarMinHeight,
                     // 玻璃外壳对齐 UP 头像：MD3 为 16dp，Miuix 为 12dp；原生保留默认布局。
                     liquidGlassAlignShellStart = true,
+                    progressiveBackground = immersiveVideoContentChromeEnabled,
                     liquidGlassTabsOffsetX = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) (-4).dp else 0.dp,
                     measurementLabels = tabMeasurementLabels,
                     replyCount = replyCount,
@@ -1295,24 +1280,21 @@ internal fun VideoContentSection(
                         // 排序/搜索行由开关决定是否随折叠收起；关闭开关时整行保留，
                         // 仅标题文字按折叠进度隐藏。
                         .graphicsLayer {
-                            clip = tabBarScrollHideEnabled && commentHeaderCollapsePx > 0f
+                            clip = tabBarScrollHideEnabled && commentHeaderVisibleHeightPx.value < chromeMeasurements.commentHeightPx
                             translationX = pagerState.getOffsetDistanceInPages(1) * size.width
                         }
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             chromeMeasurements.commentHeightPx = placeable.height
-                            val visibleHeight = if (tabBarScrollHideEnabled) {
-                                (placeable.height - commentHeaderCollapsePx).roundToInt().coerceAtLeast(0)
-                            } else {
-                                placeable.height
-                            }
+                            val visibleHeight = commentHeaderVisibleHeightPx.value
+                            val y = if (liquidGlassEnabled) 0 else visibleHeight - placeable.height
                             layout(placeable.width, visibleHeight) {
-                                placeable.placeRelative(0, 0)
+                                placeable.placeRelative(0, y)
                             }
                         },
                 ) {
                     androidx.compose.runtime.CompositionLocalProvider(
-                        com.android.purebilibili.core.ui.LocalProgressiveTopChromeActive provides videoContentProgressiveActive,
+                        com.android.purebilibili.core.ui.LocalProgressiveTopChromeActive provides immersiveVideoContentChromeEnabled,
                     ) {
                         VideoCommentFloatingHeader(
                             count = replyCount,
@@ -1552,7 +1534,7 @@ private fun VideoIntroTab(
     onBgmClick: (BgmInfo) -> Unit = {},
     sponsorVideoLabel: String = "",
     onlineCount: String = "",
-    showOnlineCount: Boolean = true,
+    headerSettings: SettingsManager.VideoDetailHeaderSettings,
     showInteractionActions: Boolean = true,
     animateVideoDetailLayout: Boolean = true,
 ) {
@@ -1626,7 +1608,7 @@ private fun VideoIntroTab(
                 bgmInfoList = bgmInfoList,
                 relatedVideos = relatedVideos,
                 onlineCount = onlineCount,
-                showOnlineCount = showOnlineCount,
+                headerSettings = headerSettings,
                 onTimestampClick = onTimestampClick,
                 onBgmClick = onBgmClick,
                 onDescriptionUrlClick = onDescriptionUrlClick,
@@ -2350,19 +2332,10 @@ private fun VideoHeaderContent(
     onSearchKeywordClick: (String) -> Unit = {},
     sponsorVideoLabel: String = "",
     onlineCount: String = "",
-    showOnlineCount: Boolean = true,
+    headerSettings: SettingsManager.VideoDetailHeaderSettings,
     showInteractionActions: Boolean = true,
     animateVideoDetailLayout: Boolean = true
 ) {
-    val context = LocalContext.current
-    val videoAiSummaryEntryEnabled by com.android.purebilibili.core.store.SettingsManager
-        .getVideoAiSummaryEntryEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val videoNoteEnabled by com.android.purebilibili.core.store.SettingsManager
-        .getVideoNoteEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
     val uiStyle = LocalAppUiStyle.current
     val sectionSpacing = 4.dp
     Column(
@@ -2375,6 +2348,7 @@ private fun VideoHeaderContent(
         verticalArrangement = Arrangement.spacedBy(sectionSpacing)
     ) {
         UpInfoSection(
+            showFollowButton = headerSettings.showFollowButton,
             info = info,
             onOpenLiveRoom = onDescriptionUrlClick,
             isFollowing = isFollowing,
@@ -2391,6 +2365,7 @@ private fun VideoHeaderContent(
         )
 
         VideoTitleWithDesc(
+            headerSettings = headerSettings,
             info = info,
             videoTags = videoTags,
             bgmList = com.android.purebilibili.feature.video.ui.section.resolveDisplayBgmList(
@@ -2405,14 +2380,14 @@ private fun VideoHeaderContent(
             trailingStatsContent = {
                 // PiliPlus 式：信息行右端的 AI 总结 / 视频笔记小图标，内容在底部抽屉展示
                 VideoSupplementStatsActions(
-                    showAiSummary = videoAiSummaryEntryEnabled,
-                    showNote = videoNoteEnabled,
+                    showAiSummary = headerSettings.showAiSummary,
+                    showNote = headerSettings.showNote,
                     onAiSummaryClick = onShowAiSummarySheet,
                     onNoteClick = onShowNoteListSheet,
                 )
             },
             onlineCount = onlineCount,
-            showOnlineCount = showOnlineCount,
+            showOnlineCount = headerSettings.showOnlineCount,
             onBgmClick = onBgmClick,
             onDescriptionUrlClick = onDescriptionUrlClick,
             animateLayout = animateVideoDetailLayout,
@@ -2472,6 +2447,40 @@ private fun VideoHeaderContent(
 
 }
 
+@Composable
+private fun VideoContentProgressiveBackground(
+    modifier: Modifier,
+    backdrop: MiuixBackdrop,
+    glass: Boolean,
+    blur: Boolean,
+    fade: Boolean,
+    sourceReady: Boolean,
+) {
+    val surface = MaterialTheme.colorScheme.surface
+    val activeBackdrop = backdrop.takeIf { sourceReady }
+    if (!glass) {
+        BiliPaiImmersiveTopBar(
+            backdrop = activeBackdrop,
+            enabled = blur,
+            surfaceColor = surface,
+            fadeEnabled = fade,
+            progressiveCompositeEnabled = false,
+            modifier = modifier,
+        ) {}
+        return
+    }
+    Box(
+        modifier
+            .biliPaiProgressiveTopBlur(
+                backdrop = activeBackdrop,
+                enabled = blur && activeBackdrop != null,
+                surfaceColor = Color.Transparent,
+                progressiveCompositeEnabled = false,
+            )
+            .topSolidProgressiveFade(surfaceColor = surface, enabled = fade),
+    )
+}
+
 /**
  * Tab 栏组件
  */
@@ -2501,6 +2510,7 @@ internal fun VideoContentTabBar(
     liquidGlassAlignShellStart: Boolean = false,
     liquidGlassAdaptIndicatorToLabel: Boolean = false,
     minRowHeight: Dp = 0.dp,
+    progressiveBackground: Boolean = false,
 ) {
     val liquidGlassEnabledForTabBar = LocalAppThemeConfig.current.liquidGlassEnabled
     val configuration = LocalConfiguration.current
@@ -2531,11 +2541,9 @@ internal fun VideoContentTabBar(
                 .fillMaxWidth()
                 .heightIn(min = minRowHeight)
                 .then(
-                    if (liquidChromeSpec.useTransparentTabRowBackground &&
-                        (!isPlayerCollapsed || liquidGlassEnabledForTabBar)
+                    if (liquidChromeSpec.useTransparentTabRowBackground ||
+                        (!liquidGlassEnabledForTabBar && progressiveBackground)
                     ) {
-                        // 透明 + 上层渐进模糊材质；液态玻璃开启时折叠/隐藏播放器
-                        // 后同样成立，采样对象是滚动中的评论内容。
                         Modifier
                     } else {
                         Modifier.background(MaterialTheme.colorScheme.surface)

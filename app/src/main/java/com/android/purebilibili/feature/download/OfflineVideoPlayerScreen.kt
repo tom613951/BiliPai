@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.download
 
+import com.android.purebilibili.feature.video.ui.components.PlayerFeedbackNumber
+import com.android.purebilibili.feature.video.ui.components.playerFeedbackSurface
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.app.StatusBarScrollableContent
 import com.android.purebilibili.data.model.response.SponsorProgressMarker
@@ -43,6 +45,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import com.android.purebilibili.feature.video.ui.overlay.playerLockSafeArea
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -124,9 +127,8 @@ import com.android.purebilibili.feature.video.ui.components.rememberCompatibleVi
 import com.android.purebilibili.feature.video.ui.components.resolveVideoViewportLayout
 import com.android.purebilibili.feature.video.ui.components.schedulePlayerViewViewportRefresh
 import com.android.purebilibili.feature.video.ui.components.toVideoAspectRatio
-import com.android.purebilibili.feature.video.ui.gesture.GestureLevelOverlayContent
+import com.android.purebilibili.feature.video.ui.gesture.GestureLevelOverlayHost
 import com.android.purebilibili.feature.video.ui.gesture.SwipeToFullscreenHint
-import com.android.purebilibili.feature.video.ui.gesture.rememberGestureLevelOverlayStyle
 import com.android.purebilibili.core.util.AppFoldPosture
 import com.android.purebilibili.core.util.tabletopUpperViewportLayout
 import com.android.purebilibili.feature.video.ui.gesture.detectEdgeSafeDragGestures
@@ -235,6 +237,8 @@ import com.android.purebilibili.R
 import androidx.compose.ui.res.stringResource
 import com.android.purebilibili.core.util.localizedString
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
+import com.android.purebilibili.core.ui.AppDialogActionTone
 
 // Persists playback progress independently of the composable lifecycle.
 private val playbackPersistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -261,8 +265,6 @@ fun OfflineVideoPlayerScreen(
     val backIcon = rememberAppBackIcon()
     val commentIcon = rememberAppCommentIcon()
     val playIcon = rememberAppPlayIcon()
-    val gestureLevelOverlayStyle =
-        rememberGestureLevelOverlayStyle(playerChromeProfile.tabPresentation)
 
     val tasks by DownloadManager.tasks.collectAsStateWithLifecycle()
     var currentTaskId by remember(taskId) { mutableStateOf(taskId) }
@@ -276,7 +278,11 @@ fun OfflineVideoPlayerScreen(
     }
     val danmakuSettings by SettingsManager
         .getDanmakuSettings(context, danmakuSettingsScope)
-        .collectAsStateWithLifecycle(initialValue = DanmakuSettings())
+        .collectAsStateWithLifecycle(
+            initialValue = com.android.purebilibili.core.store.danmaku.DanmakuSettingsStore
+                .getCachedDanmakuSettings(danmakuSettingsScope)
+                ?: DanmakuSettings()
+        )
     val playerInteractionSettings by SettingsManager
         .getPlayerInteractionSettings(context)
         .collectAsStateWithLifecycle(
@@ -907,9 +913,14 @@ fun OfflineVideoPlayerScreen(
 
     fun finishLongPressSpeedGesture() {
         if (!isLongPressing) return
-        if (!longPressSpeedLocked) player.playbackParameters = originalPlaybackParameters
+        val restoredSpeed = if (!longPressSpeedLocked) {
+            player.playbackParameters = originalPlaybackParameters
+            originalPlaybackParameters.speed
+        } else {
+            null
+        }
         isLongPressing = false
-        longPressSlideSession.onLongPressEnd()
+        longPressSlideSession.onLongPressEnd(restoredSpeed = restoredSpeed)
     }
 
     fun rememberExplicitPlaybackSpeed(speed: Float) {
@@ -1296,6 +1307,8 @@ fun OfflineVideoPlayerScreen(
                     gestureMode = VideoGestureMode.None
                     if (playbackFailure != null || isScreenLocked) return@pointerInput
                     var dragStartX = 0f
+                    var lastAppliedBrightness = -1f
+                    var lastAppliedVolumeStep = -1
                     val fullscreenSwipeThresholdPx = SwipeToFullscreenDragThresholdDp.toPx()
                     fullscreenSwipeProgress = 0f
                     detectEdgeSafeDragGestures(
@@ -1333,20 +1346,28 @@ fun OfflineVideoPlayerScreen(
                             startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             startPosition = player.currentPosition
                             seekTargetTime = startPosition
-
-                            val attributes = getActivity()?.window?.attributes
-                            val currentWindowBrightness = attributes?.screenBrightness ?: -1f
-
-                            if (currentWindowBrightness < 0) {
-                                startBrightness = com.android.purebilibili.core.util.SystemBrightnessController
-                                    .readSystemBrightnessFraction(context)
-                            } else {
-                                startBrightness = currentWindowBrightness
-                            }
                         },
                         onDragEnd = {
                             when (gestureMode) {
-                                VideoGestureMode.Seek -> seekToPosition(seekTargetTime)
+                                VideoGestureMode.Brightness -> {
+                                    if (playerInteractionSettings.setSystemBrightnessEnabled) {
+                                        val finalBrightness = gesturePercent.coerceIn(0f, 1f)
+                                        val appContext = context.applicationContext
+                                        playbackPersistenceScope.launch {
+                                            com.android.purebilibili.core.util.SystemBrightnessController
+                                                .writeSystemBrightnessFraction(appContext, finalBrightness)
+                                        }
+                                    }
+                                }
+                                VideoGestureMode.Seek -> {
+                                    if (com.android.purebilibili.feature.video.ui.section.shouldCommitGestureSeek(
+                                            currentPositionMs = startPosition,
+                                            targetPositionMs = seekTargetTime,
+                                        )
+                                    ) {
+                                        seekToPosition(seekTargetTime)
+                                    }
+                                }
                                 VideoGestureMode.SwipeToFullscreen -> {
                                     if (shouldTriggerFullscreenBySwipe(
                                             isFullscreen = isFullscreen,
@@ -1371,36 +1392,73 @@ fun OfflineVideoPlayerScreen(
                         },
                         onDrag = { _, dragAmount ->
                             if (isGestureVisible) {
-                                // 确定手势类型
+                                // 累积拖动距离后再判向，避免单帧噪声导致斜划误判
                                 if (gestureMode == VideoGestureMode.None) {
-                                    if (abs(dragAmount.x) > abs(dragAmount.y)) {
+                                    totalDragDistanceX += dragAmount.x
+                                    totalDragDistanceY -= dragAmount.y
+                                    val minDragThreshold = 20.dp.toPx()
+                                    if (kotlin.math.hypot(totalDragDistanceX, totalDragDistanceY) < minDragThreshold) {
+                                        return@detectEdgeSafeDragGestures
+                                    }
+                                    if (com.android.purebilibili.feature.video.ui.section.shouldEngageHorizontalPlayerSeek(
+                                            totalDragDistanceX = totalDragDistanceX,
+                                            totalDragDistanceY = -totalDragDistanceY,
+                                        )
+                                    ) {
                                         gestureMode = VideoGestureMode.Seek
                                     } else {
                                         gestureMode = resolveVerticalGestureMode(
                                             isFullscreen = isFullscreen,
-                                            isSwipeUp = dragAmount.y < 0,
+                                            isSwipeUp = totalDragDistanceY > 0f,
                                             startX = dragStartX,
                                             leftZoneEnd = size.width * 0.3f,
                                             rightZoneStart = size.width * 0.7f,
                                             portraitSwipeToFullscreenEnabled = !task.isAudioOnly &&
-                                                !playerInteractionSettings.fullscreenGestureReverse &&
                                                 playerInteractionSettings.portraitSwipeToFullscreenEnabled,
                                             centerSwipeToFullscreenEnabled = !task.isAudioOnly &&
                                                 playerInteractionSettings.centerSwipeToFullscreenEnabled,
                                             slideVolumeBrightnessEnabled = playerInteractionSettings.slideVolumeBrightnessEnabled,
+                                            reverseGesture = playerInteractionSettings.fullscreenGestureReverse,
                                         )
                                         when (gestureMode) {
                                             VideoGestureMode.None -> isGestureVisible = false
-                                            VideoGestureMode.Brightness -> gesturePercent = startBrightness
-                                            VideoGestureMode.Volume -> gesturePercent = startVolume.toFloat() / maxVolume
+                                            VideoGestureMode.Brightness -> {
+                                                val currentWindowBrightness = getActivity()?.window?.attributes?.screenBrightness ?: -1f
+                                                startBrightness = if (currentWindowBrightness >= 0f) {
+                                                    currentWindowBrightness
+                                                } else {
+                                                    com.android.purebilibili.core.util.SystemBrightnessController
+                                                        .readSystemBrightnessFraction(context)
+                                                }
+                                                val initialBrightness = startBrightness.coerceIn(0f, 1f)
+                                                gesturePercent = initialBrightness
+                                                lastAppliedBrightness = initialBrightness
+                                                return@detectEdgeSafeDragGestures
+                                            }
+                                            VideoGestureMode.Volume -> {
+                                                gesturePercent = if (maxVolume > 0) {
+                                                    (startVolume.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                                } else {
+                                                    0f
+                                                }
+                                                lastAppliedVolumeStep = startVolume
+                                                return@detectEdgeSafeDragGestures
+                                            }
                                             else -> Unit
                                         }
                                     }
+                                } else {
+                                    totalDragDistanceX += dragAmount.x
+                                    totalDragDistanceY -= dragAmount.y
                                 }
 
+                                val gestureHeightPx = com.android.purebilibili.feature.video.ui.section
+                                    .resolveVerticalLevelGestureHeightPx(
+                                        containerHeightPx = size.height.toFloat(),
+                                        minBaselinePx = 220.dp.toPx(),
+                                    )
                                 when (gestureMode) {
                                     VideoGestureMode.Seek -> {
-                                        totalDragDistanceX += dragAmount.x
                                         val duration = player.duration.coerceAtLeast(0L)
                                         val seekDelta = resolveHorizontalSeekDeltaMs(
                                             totalDragDistanceX = totalDragDistanceX,
@@ -1415,34 +1473,43 @@ fun OfflineVideoPlayerScreen(
                                         }
                                     }
                                     VideoGestureMode.Brightness -> {
-                                        totalDragDistanceY -= dragAmount.y
-                                        val deltaPercent = totalDragDistanceY / size.height *
-                                            playerInteractionSettings.gestureSensitivity
-                                        val newBrightness = (startBrightness + deltaPercent).coerceIn(0f, 1f)
-
-                                        if (abs(newBrightness - gesturePercent) > 0.02f) {
+                                        val newBrightness = com.android.purebilibili.feature.video.ui.section
+                                            .resolveIncrementalLevelGestureValue(
+                                                currentFraction = gesturePercent,
+                                                dragDeltaY = dragAmount.y,
+                                                gestureHeightPx = gestureHeightPx,
+                                                gestureSensitivity = playerInteractionSettings.gestureSensitivity,
+                                            )
+                                        gesturePercent = newBrightness
+                                        if (com.android.purebilibili.feature.video.ui.section
+                                                .shouldApplyGestureBrightnessUpdate(newBrightness, lastAppliedBrightness)
+                                        ) {
                                             getActivity()?.window?.attributes = getActivity()?.window?.attributes?.apply {
                                                 screenBrightness = newBrightness
                                             }
-                                            if (playerInteractionSettings.setSystemBrightnessEnabled) {
-                                                com.android.purebilibili.core.util.SystemBrightnessController
-                                                    .writeSystemBrightnessFraction(context, newBrightness)
-                                            }
-                                            gesturePercent = newBrightness
+                                            lastAppliedBrightness = newBrightness
                                         }
                                     }
                                     VideoGestureMode.Volume -> {
-                                        totalDragDistanceY -= dragAmount.y
-                                        val deltaPercent = totalDragDistanceY / size.height *
-                                            playerInteractionSettings.gestureSensitivity
-                                        val newVolPercent = (startVolume.toFloat() / maxVolume + deltaPercent)
-                                            .coerceIn(0f, 1f)
-                                        val targetVol = (newVolPercent * maxVolume).toInt()
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        val newVolPercent = com.android.purebilibili.feature.video.ui.section
+                                            .resolveIncrementalLevelGestureValue(
+                                                currentFraction = gesturePercent,
+                                                dragDeltaY = dragAmount.y,
+                                                gestureHeightPx = gestureHeightPx,
+                                                gestureSensitivity = playerInteractionSettings.gestureSensitivity,
+                                            )
                                         gesturePercent = newVolPercent
+                                        val targetVol = com.android.purebilibili.feature.video.ui.section
+                                            .resolveVolumeStreamStepFromContinuousFraction(
+                                                volumeFraction = newVolPercent,
+                                                maxVolumeStep = maxVolume,
+                                            )
+                                        if (targetVol != lastAppliedVolumeStep) {
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                            lastAppliedVolumeStep = targetVol
+                                        }
                                     }
                                     VideoGestureMode.SwipeToFullscreen -> {
-                                        totalDragDistanceY -= dragAmount.y
                                         fullscreenSwipeProgress = resolveSwipeToFullscreenHintFraction(
                                             isFullscreen = isFullscreen,
                                             reverseGesture = playerInteractionSettings.fullscreenGestureReverse,
@@ -1569,6 +1636,7 @@ fun OfflineVideoPlayerScreen(
                     if (playbackFailure != null) return@pointerInput
                     detectPlayerTapGestures(
                         doubleTapSlopPx = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat(),
+                        detectDoubleTap = !isScreenLocked,
                         onTap = { showControls = !showControls },
                         onDoubleTap = { offset ->
                             if (isScreenLocked) return@detectPlayerTapGestures
@@ -1759,11 +1827,11 @@ fun OfflineVideoPlayerScreen(
                 val useIndependentDanmakuSurface = shouldUseIndependentDanmakuSurface(
                     useTextureVideoSurface = useTextureSurface,
                     anime4kActive = false,
-                    capturePlayerPage = false,
                     isInPipMode = isOfflineInPipMode,
                 )
                 val danmakuOverlayVisible = showDanmakuLayer && sharedDanmakuVisible
                 val danmakuTargetFrameRateHz = rememberPlayerDanmakuTargetFrameRateHz(
+                    danmakuRenderLoad = danmakuManager.danmakuRenderLoad,
                     player = player,
                     isPlaying = isPlaying && danmakuOverlayVisible && !task.isAudioOnly,
                     videoSurfaceView = playerView?.videoSurfaceView,
@@ -1839,68 +1907,50 @@ fun OfflineVideoPlayerScreen(
             }
 
             // 3. 手势指示器（亮度/音量/进度）
-            if (isGestureVisible) {
-                if (gestureMode == VideoGestureMode.Seek) {
-                    Box(
-                        modifier = Modifier.align(Alignment.Center),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            val durationSeconds = (player.duration / 1000).coerceAtLeast(1)
-                            val targetSeconds = (seekTargetTime / 1000).toInt()
-                            AppText(
-                                text = "${FormatUtils.formatDuration(targetSeconds)} / ${FormatUtils.formatDuration(durationSeconds.toInt())}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            val deltaSeconds = (seekTargetTime - startPosition) / 1000
-                            val sign = if (deltaSeconds > 0) "+" else ""
-                            if (deltaSeconds != 0L) {
-                                AppText(
-                                    text = "($sign${deltaSeconds}s)",
-                                    color = com.android.purebilibili.core.ui.MediaContrastPalette.Foreground,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
-                } else if (
-                    gestureMode == VideoGestureMode.Brightness ||
-                    gestureMode == VideoGestureMode.Volume
+            if (isGestureVisible && gestureMode == VideoGestureMode.Seek) {
+                Box(
+                    modifier = Modifier.align(Alignment.Center),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        GestureLevelOverlayContent(
-                            mode = if (gestureMode == VideoGestureMode.Brightness) {
-                                VideoGestureMode.Brightness
-                            } else {
-                                VideoGestureMode.Volume
-                            },
-                            percent = gesturePercent,
-                            style = gestureLevelOverlayStyle,
-                            modifier = Modifier
-                                .align(
-                                    if (playerChromeProfile.effects.usesTonalContainerTreatment) {
-                                        if (gestureMode == VideoGestureMode.Volume) {
-                                            Alignment.CenterEnd
-                                        } else {
-                                            Alignment.CenterStart
-                                        }
-                                    } else {
-                                        Alignment.Center
-                                    }
-                                )
-                                .then(
-                                    if (playerChromeProfile.effects.usesTonalContainerTreatment) {
-                                        Modifier.padding(horizontal = 22.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = if (LocalAppThemeConfig.current.playerGlassEnabled) Modifier
+                            .playerFeedbackSurface(AppShapes.container(ContainerLevel.Card), Color.Transparent)
+                            .padding(horizontal = 16.dp, vertical = 10.dp) else Modifier,
+                    ) {
+                        val durationSeconds = (player.duration / 1000).coerceAtLeast(1)
+                        val targetSeconds = (seekTargetTime / 1000).toInt()
+                        PlayerFeedbackNumber(
+                            value = targetSeconds.toLong(),
+                            text = "${FormatUtils.formatDuration(targetSeconds)} / ${FormatUtils.formatDuration(durationSeconds.toInt())}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
+                        val deltaSeconds = (seekTargetTime - startPosition) / 1000
+                        val sign = if (deltaSeconds > 0) "+" else ""
+                        if (deltaSeconds != 0L) {
+                            PlayerFeedbackNumber(
+                                value = deltaSeconds,
+                                text = "($sign${deltaSeconds}s)",
+                                color = com.android.purebilibili.core.ui.MediaContrastPalette.Foreground,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }
+            val offlinePlayerGlassEnabled = LocalAppThemeConfig.current.playerGlassEnabled
+            GestureLevelOverlayHost(
+                visible = isGestureVisible &&
+                    (gestureMode == VideoGestureMode.Brightness || gestureMode == VideoGestureMode.Volume),
+                mode = gestureMode,
+                percentProvider = { gesturePercent },
+                compact = !isFullscreen,
+                glassBackdrop = com.android.purebilibili.feature.video.ui.overlay.LocalPlayerPageBackdrop.current
+                    .takeIf { offlinePlayerGlassEnabled },
+                glassEnabled = offlinePlayerGlassEnabled,
+            )
 
             PlayerSeekFeedback(
                 visible = seekFeedbackVisible,
@@ -2121,7 +2171,7 @@ fun OfflineVideoPlayerScreen(
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.CenterStart)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                        .playerLockSafeArea(WindowInsets.safeDrawing)
                         .padding(start = 4.dp),
                 ) {
                     PlayerControlsBackdropHost(enabled = LocalAppThemeConfig.current.playerGlassEnabled) {
@@ -2804,17 +2854,17 @@ private fun OfflineEpisodePickerSheet(
             title = { AppText(stringResource(R.string.w13_offline_delete_title)) },
             text = { AppText(stringResource(R.string.w13_offline_delete_confirm_fmt, target.episodeLabel ?: target.title)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         pendingDeleteEpisode = null
                         onDeleteEpisode?.invoke(target)
                     },
-                ) {
-                    AppText(stringResource(R.string.w13_delete), color = AppContentColors.error())
+                 tone = AppDialogActionTone.DESTRUCTIVE) {
+                    AppText(stringResource(R.string.w13_delete))
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { pendingDeleteEpisode = null }) {
+                AppDialogAction(onClick = { pendingDeleteEpisode = null }) {
                     AppText(stringResource(R.string.w13_cancel))
                 }
             },

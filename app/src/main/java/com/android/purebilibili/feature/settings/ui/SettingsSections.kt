@@ -91,6 +91,7 @@ import com.android.purebilibili.core.ui.common.rememberClipboardCopyHandler
 import com.android.purebilibili.core.ui.components.AppPreferenceDivider as SettingsDivider
 import com.android.purebilibili.core.ui.components.AppSliderDialogPreference as SettingSliderItem
 import com.android.purebilibili.core.ui.components.AppPreferenceGroupPresentation
+import com.android.purebilibili.core.ui.components.LocalAppPreferenceGroupPresentation
 import com.android.purebilibili.core.util.localizedString
 
 
@@ -110,11 +111,7 @@ internal fun SettingsCardGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     SettingsGroup(
-        presentation = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
-            AppPreferenceGroupPresentation.CARD
-        } else {
-            AppPreferenceGroupPresentation.FLAT
-        },
+        presentation = LocalAppPreferenceGroupPresentation.current,
     ) {
         content()
     }
@@ -356,7 +353,7 @@ private fun SettingsCategoryContainerOrigin(
         onClick = onClick,
         first = first,
         last = false,
-        flatGroup = LocalAppUiStyle.current != AppUiStyle.MIUIX,
+        flatGroup = LocalAppPreferenceGroupPresentation.current == AppPreferenceGroupPresentation.FLAT,
         content = content,
     )
 }
@@ -1203,7 +1200,11 @@ fun FeedApiSection(
             )
         }
         SettingsAdaptiveDivider()
+        com.android.purebilibili.feature.settings.DynamicReturnAutoRefreshPreference()
+        SettingsAdaptiveDivider()
         com.android.purebilibili.feature.settings.DynamicUpListVisibilityPreference()
+        SettingsAdaptiveDivider()
+        com.android.purebilibili.feature.settings.DynamicUpUpdateRedDotPreference()
         SettingsAdaptiveDivider()
         com.android.purebilibili.feature.settings.DynamicUpListSortModePreference()
         SettingsAdaptiveDivider()
@@ -2208,20 +2209,10 @@ private fun NetworkProxyEditDialog(
         },
         confirmButton = {
             AppDialogAction(
-                onClick = {
-                    if (canSave) {
-                        onConfirm(draft)
-                    }
-                },
+                enabled = canSave,
+                onClick = { onConfirm(draft) },
             ) {
-                AppText(
-                    text = stringResource(R.string.common_save),
-                    color = if (canSave) {
-                        AppContentColors.accent()
-                    } else {
-                        AppContentColors.primaryText().copy(alpha = 0.38f)
-                    },
-                )
+                AppText(stringResource(R.string.common_save))
             }
         },
         dismissButton = {
@@ -2733,7 +2724,7 @@ internal fun AboutDeveloperItem(
             .width(76.dp)
             .clip(AppShapes.container(ContainerLevel.Chip))
             .clickable { uriHandler.openUri(developer.profileUrl) }
-            .padding(vertical = 4.dp),
+            .padding(horizontal = AppSpacingTokens.ExtraSmall, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(

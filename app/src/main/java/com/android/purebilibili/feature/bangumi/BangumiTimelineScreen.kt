@@ -300,12 +300,19 @@ private fun TimelineEpisodeCard(
 ) {
     val isFollowed = episode.follow == 1
     val isDelayed = episode.delay == 1
+    val transition = rememberBangumiCardTransition(
+        seasonId = episode.seasonId,
+        epId = episode.episodeId,
+        onClick = onClick,
+    )
 
     AppSurface(
-        onClick = onClick,
+        onClick = transition.onClick,
         shape = AppShapes.container(ContainerLevel.Card),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(transition.modifier)
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -354,7 +361,7 @@ private fun TimelineEpisodeCard(
                     text = episode.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 

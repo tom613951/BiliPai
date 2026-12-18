@@ -68,6 +68,7 @@ import com.android.purebilibili.core.store.ChapterDisplayMode
 import com.android.purebilibili.core.store.BottomProgressBehavior
 import com.android.purebilibili.core.store.FullscreenAspectRatio
 import com.android.purebilibili.core.store.PlaybackCompletionBehavior
+import com.android.purebilibili.core.store.PlayerCollapseRule
 import com.android.purebilibili.core.store.PortraitPlayerCollapseMode
 import com.android.purebilibili.core.theme.LocalSettingsLiquidGlassEnabled
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -86,6 +87,8 @@ import com.android.purebilibili.feature.video.subtitle.isSubtitleFeatureEnabledF
 import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
 import com.android.purebilibili.feature.settings.AI_REPLY_FILTER_SETTING_ID
 import com.android.purebilibili.feature.settings.AiReplyFilterPreference
+import com.android.purebilibili.feature.settings.COMMENT_BLOCK_SETTING_ID
+import com.android.purebilibili.feature.settings.CommentBlockPreference
 import com.android.purebilibili.feature.settings.PlaybackCdnPreferenceMenu
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -1236,6 +1239,21 @@ SettingsItemAnchor("playback.data_saver_mode") {
                     )
                 }
                 AppPreferenceDivider()
+                SettingsItemAnchor("playback.listen_video_auto_resume") {
+                    AppSwitchPreference(
+                        icon = rememberSettingsSemanticIcon(SettingsIconRole.AUTO_PLAY_ON_OPEN),
+                        title = playbackSettingTitle("playback.listen_video_auto_resume", context),
+                        subtitle = stringResource(R.string.pb_listen_video_auto_resume_desc),
+                        checked = playbackPreferences.listenVideoAutoResume,
+                        onCheckedChange = { enabled ->
+                            settingsScope.launch {
+                                SettingsManager.setListenVideoAutoResume(context, enabled)
+                            }
+                        },
+                        iconTint = AppContentColors.secondaryText()
+                    )
+                }
+                AppPreferenceDivider()
                 SettingsItemAnchor("playback.music_player_ui_style") {
                     SettingsSingleChoicePreference(
                         icon = rememberSettingsSemanticIcon(SettingsIconRole.DISPLAY_STYLE),
@@ -1831,13 +1849,29 @@ private fun PlaybackInteractionSettingsSection(
     viewModel: SettingsViewModel,
     playbackControls: Boolean,
 ) {
+    if (playbackControls) {
+        PlaybackControlsInteractionSettingsSection(
+            context = context,
+            state = state,
+            viewModel = viewModel,
+        )
+    } else {
+        PlaybackCommentsInteractionSettingsSection(
+            context = context,
+            state = state,
+            viewModel = viewModel,
+        )
+    }
+}
+
+@Composable
+private fun PlaybackControlsInteractionSettingsSection(
+    context: Context,
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+) {
     val playerConfiguration = rememberSettingsPlayerConfiguration()
     val scope = rememberCoroutineScope()
-    val danmakuTapInteractionEnabled by remember(context) { SettingsManager.getDanmakuTapInteractionEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val hideInteractiveCommandDanmaku by remember(context) { com.android.purebilibili.core.store.SettingsManager.getDanmakuHideInteractiveCommands(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    //  [新增] 自动播放下一个
     val autoPlayEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getAutoPlay(context) }.collectAsStateWithLifecycle(initialValue = true)
     val showDetailRelatedVideos by remember(context) { SettingsManager.getShowDetailRelatedVideos(context) }
         .collectAsStateWithLifecycle(initialValue = true)
@@ -1872,49 +1906,6 @@ private fun PlaybackInteractionSettingsSection(
             onDismiss = { showSubtitleAppearance = false },
         )
     }
-
-    val videoAiSummaryEntryEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoAiSummaryEntryEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val videoDetailBgmVisible by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoDetailBgmVisible(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val videoNoteEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoNoteEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val videoNoteDefaultCollapsed by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoNoteDefaultCollapsed(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val videoInfoDefaultExpanded by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoInfoDefaultExpanded(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val videoArgueMsgShown by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoArgueMsgShown(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val showVideoDetailCommentCount by remember(context) { SettingsManager.getShowVideoDetailCommentCount(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val commentFraudDetectionEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentFraudDetectionEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val commentAvatarPushEnabled by remember(context) { SettingsManager.getCommentAvatarPushEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val subReplyPreviewLikesEnabled by remember(context) { SettingsManager.getSubReplyPreviewLikesEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val commentMemberDecorationsEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentMemberDecorationsEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val commentHideSearchKeywords by remember(context) { SettingsManager.getCommentHideSearchKeywords(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val commentIpLocationEnabled by remember(context) { SettingsManager.getCommentIpLocationEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val commentSexEnabled by remember(context) { SettingsManager.getCommentSexEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val detailedCommentTimeEnabled by remember(context) { SettingsManager.getDetailedCommentTimeEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val subReplyThreadedEnabled by remember(context) { SettingsManager.getSubReplyThreadedEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val subReplyLoadedCountEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getSubReplyLoadedCountEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val imagePreviewLongPressSaveEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getImagePreviewLongPressSaveEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = true)
-    val imagePreview3dPageEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getImagePreview3dPageEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val commentCollapsedReplyPreviewLimit by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentCollapsedReplyPreviewLimit(context) }
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager
-                .DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT
-        )
     val subtitlePreferenceDescription = when (subtitleAutoPreference) {
         SubtitleAutoPreference.OFF -> stringResource(R.string.pb_sub_auto_off_desc)
         SubtitleAutoPreference.ON -> stringResource(R.string.pb_sub_auto_on_desc)
@@ -1926,8 +1917,6 @@ private fun PlaybackInteractionSettingsSection(
     AppPreferenceGroup {
         // --- Click to Play ---
         val clickToPlayEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getClickToPlay(context) }.collectAsStateWithLifecycle(initialValue = true)
-
-            if (playbackControls) {
         SettingsItemAnchor("playback.click_to_play_enabled") {
             AppSwitchPreference(
                     icon = rememberSettingsSemanticIcon(SettingsIconRole.AUTO_PLAY_ON_OPEN),
@@ -2216,7 +2205,65 @@ SettingsItemAnchor("playback.subtitle_auto_preference") {
                 iconTint = AppContentColors.secondaryText()
             )
         }
-        } else {
+    }
+}
+
+@Composable
+private fun PlaybackCommentsInteractionSettingsSection(
+    context: Context,
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+) {
+    val playerConfiguration = rememberSettingsPlayerConfiguration()
+    val scope = rememberCoroutineScope()
+    val danmakuTapInteractionEnabled by remember(context) { SettingsManager.getDanmakuTapInteractionEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val hideInteractiveCommandDanmaku by remember(context) { com.android.purebilibili.core.store.SettingsManager.getDanmakuHideInteractiveCommands(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val videoAiSummaryEntryEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoAiSummaryEntryEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val videoDetailBgmVisible by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoDetailBgmVisible(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val videoNoteEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoNoteEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val videoNoteDefaultCollapsed by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoNoteDefaultCollapsed(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val videoInfoDefaultExpanded by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoInfoDefaultExpanded(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val videoArgueMsgShown by remember(context) { com.android.purebilibili.core.store.SettingsManager.getVideoArgueMsgShown(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val showVideoDetailCommentCount by remember(context) { SettingsManager.getShowVideoDetailCommentCount(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val commentFraudDetectionEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentFraudDetectionEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val commentAvatarPushEnabled by remember(context) { SettingsManager.getCommentAvatarPushEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val subReplyPreviewLikesEnabled by remember(context) { SettingsManager.getSubReplyPreviewLikesEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val commentMemberDecorationsEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentMemberDecorationsEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val commentHideSearchKeywords by remember(context) { SettingsManager.getCommentHideSearchKeywords(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val commentIpLocationEnabled by remember(context) { SettingsManager.getCommentIpLocationEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val commentSexEnabled by remember(context) { SettingsManager.getCommentSexEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val detailedCommentTimeEnabled by remember(context) { SettingsManager.getDetailedCommentTimeEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val subReplyThreadedEnabled by remember(context) { SettingsManager.getSubReplyThreadedEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val subReplyLoadedCountEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getSubReplyLoadedCountEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val imagePreviewLongPressSaveEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getImagePreviewLongPressSaveEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    val imagePreview3dPageEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getImagePreview3dPageEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val commentCollapsedReplyPreviewLimit by remember(context) { com.android.purebilibili.core.store.SettingsManager.getCommentCollapsedReplyPreviewLimit(context) }
+        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager
+                .DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT
+        )
+
+    AppPreferenceGroup {
         SettingsItemAnchor("playback.danmaku_tap_interaction_enabled") {
             AppSwitchPreference(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.DANMAKU_TAP),
@@ -2523,6 +2570,10 @@ SettingsItemAnchor("playback.comment_collapsed_reply_preview_limit") {
         )
 }
         AppPreferenceDivider()
+        SettingsItemAnchor(COMMENT_BLOCK_SETTING_ID) {
+            CommentBlockPreference()
+        }
+        AppPreferenceDivider()
         SettingsItemAnchor(AI_REPLY_FILTER_SETTING_ID) {
             AiReplyFilterPreference()
         }
@@ -2683,8 +2734,6 @@ SettingsItemAnchor("playback.comment_collapsed_reply_preview_limit") {
             )
             }
     }
-
-    }
 }
 
 // 搜索先定位懒列表分组，再由组内的设置行处理高亮和精确滚动。
@@ -2719,6 +2768,7 @@ internal enum class PlaybackMiniPlayerGroup(
         "playback.sleep_timer_fade_duration_sec",
         "playback.audio_spectrum_enabled",
         "playback.startup_auto_play_enabled",
+        "playback.listen_video_auto_resume",
         "playback.music_player_ui_style",
         "playback.podcast_video_preview_enabled",
         "playback.music_lyrics_ui_style",
@@ -3157,10 +3207,11 @@ SettingsItemAnchor("playback.seek_backward_seconds") {
 
     fullscreenPreferenceGroup(PlaybackFullscreenGroup.PORTRAIT) {
         val playerConfiguration = rememberSettingsPlayerConfiguration()
-        val portraitPlayerCollapseMode by remember(context) { com.android.purebilibili.core.store.SettingsManager.getPortraitPlayerCollapseMode(context) }
-        .collectAsStateWithLifecycle(initialValue = PortraitPlayerCollapseMode.PAUSED_ONLY)
+        val portraitPlayerCollapseMode by remember(context) {
+            SettingsManager.getPortraitPlayerCollapseMode(context)
+        }.collectAsStateWithLifecycle(initialValue = PortraitPlayerCollapseMode.BOTH)
         val videoDetailChromeScrollHideEnabled by remember(context) { SettingsManager.getVideoDetailChromeScrollHideEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
+        .collectAsStateWithLifecycle(initialValue = true)
         val portraitSwipeToFullscreenEnabled = playerConfiguration.portraitSwipeToFullscreenEnabled
         val directPortraitStoryEntry = playerConfiguration.directPortraitStoryEntry
         val portraitOnlyVerticalRecommendations by remember(context) { com.android.purebilibili.core.store.SettingsManager.getPortraitOnlyVerticalRecommendations(context) }
@@ -3168,22 +3219,11 @@ SettingsItemAnchor("playback.seek_backward_seconds") {
         val launchToPortraitFeedOnStartup = playerConfiguration.launchToPortraitFeedOnStartup
 
         AppPreferenceDivider()
-SettingsItemAnchor("playback.portrait_player_collapse_mode") {
-        SettingsSingleChoicePreference(
-            icon = rememberSettingsSemanticIcon(SettingsIconRole.PORTRAIT_COLLAPSE_MODE),
-            title = settingItemTitle("playback.portrait_player_collapse_mode", context),
-            subtitle = localizedCollapseDescription(portraitPlayerCollapseMode),
-            options = localizeCollapseOptions(resolvePortraitPlayerCollapseModeSegmentOptions()),
-            selectedValue = portraitPlayerCollapseMode,
-            onSelectionChange = { mode ->
-                scope.launch {
-                    com.android.purebilibili.core.store.SettingsManager
-                        .setPortraitPlayerCollapseMode(context, mode)
-                }
+        SettingsItemAnchor("playback.portrait_player_collapse_mode") {
+            PlayerCollapsePreferences(portraitPlayerCollapseMode) { vertical, rule ->
+                scope.launch { SettingsManager.setPlayerCollapseRule(context, vertical, rule) }
             }
-        )
-        PortraitPlayerCollapseLivePreview(mode = portraitPlayerCollapseMode)
-}
+        }
 
         AppPreferenceDivider()
         SettingsItemAnchor("playback.video_detail_chrome_scroll_hide_enabled") {
@@ -3206,13 +3246,16 @@ SettingsItemAnchor("playback.portrait_player_collapse_mode") {
         }
 
         val pauseOnPlayerCollapseEnabled by remember(context) { com.android.purebilibili.core.store.SettingsManager.getPauseOnPlayerCollapseEnabled(context) }
-            .collectAsStateWithLifecycle(initialValue = true)
+            .collectAsStateWithLifecycle(initialValue = false)
         AppPreferenceDivider()
         SettingsItemAnchor("playback.pause_on_player_collapse_enabled") {
             AppSwitchPreference(
                 icon = rememberSettingsSemanticIcon(SettingsIconRole.PLAYER_COLLAPSE_PAUSE),
                 title = playbackSettingTitle("playback.pause_on_player_collapse_enabled", context),
-                subtitle = if (pauseOnPlayerCollapseEnabled) {
+                enabled = portraitPlayerCollapseMode.allowsAutoPause,
+                subtitle = if (!portraitPlayerCollapseMode.allowsAutoPause) {
+                    stringResource(R.string.pb_collapse_pause_disabled)
+                } else if (pauseOnPlayerCollapseEnabled) {
                     stringResource(R.string.pb_pause_collapse_on)
                 } else {
                     stringResource(R.string.pb_pause_collapse_off)
@@ -4734,8 +4777,30 @@ private fun MusicLyricsStyleLivePreview(style: SettingsManager.MusicLyricsUiStyl
 }
 
 @Composable
-private fun PortraitPlayerCollapseLivePreview(mode: com.android.purebilibili.core.store.PortraitPlayerCollapseMode) {
-    val animatesCollapse = mode != com.android.purebilibili.core.store.PortraitPlayerCollapseMode.OFF
+private fun PlayerCollapsePreferences(
+    mode: PortraitPlayerCollapseMode,
+    onChange: (Boolean, PlayerCollapseRule) -> Unit,
+) {
+    PortraitPlayerCollapseLivePreview(mode)
+    val options = PlayerCollapseRule.entries.map { AppSegmentOption(it, stringResource(it.labelRes)) }
+    SettingsSingleChoicePreference(
+        title = stringResource(R.string.pb_collapse_portrait),
+        options = options,
+        selectedValue = mode.portrait,
+        onSelectionChange = { onChange(true, it) },
+    )
+    AppPreferenceDivider(startIndent = 16.dp)
+    SettingsSingleChoicePreference(
+        title = stringResource(R.string.pb_collapse_landscape),
+        options = options,
+        selectedValue = mode.landscape,
+        onSelectionChange = { onChange(false, it) },
+    )
+}
+
+@Composable
+private fun PortraitPlayerCollapseLivePreview(mode: PortraitPlayerCollapseMode) {
+    val animatesCollapse = mode != PortraitPlayerCollapseMode.OFF
     val gate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
     val animateActive = gate.active && animatesCollapse
     val collapseState = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -4763,7 +4828,7 @@ private fun PortraitPlayerCollapseLivePreview(mode: com.android.purebilibili.cor
         modifier = Modifier
             .fillMaxWidth()
             .then(gate.modifier)
-            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
             .clip(AppShapes.container(ContainerLevel.Field))
             .background(containerColor)
             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -4827,23 +4892,20 @@ private fun PortraitPlayerCollapseLivePreview(mode: com.android.purebilibili.cor
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             AppText(
-                text = stringResource(R.string.pb_collapse_preview_title, localizedCollapseLabel(mode)),
+                text = stringResource(R.string.pb_title_portrait_player_collapse_mode),
                 style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                 color = AppContentColors.primaryText(),
             )
             AppText(
-                text = when (mode) {
-                    com.android.purebilibili.core.store.PortraitPlayerCollapseMode.OFF ->
-                        stringResource(R.string.pb_collapse_preview_off)
-                    com.android.purebilibili.core.store.PortraitPlayerCollapseMode.INTRO_ONLY ->
-                        stringResource(R.string.pb_collapse_preview_intro)
-                    com.android.purebilibili.core.store.PortraitPlayerCollapseMode.COMMENT_ONLY ->
-                        stringResource(R.string.pb_collapse_preview_comment)
-                    com.android.purebilibili.core.store.PortraitPlayerCollapseMode.BOTH ->
-                        stringResource(R.string.pb_collapse_preview_both)
-                    com.android.purebilibili.core.store.PortraitPlayerCollapseMode.PAUSED_ONLY ->
-                        stringResource(R.string.pb_collapse_preview_paused)
-                },
+                text = stringResource(
+                    when {
+                        !animatesCollapse -> R.string.pb_collapse_preview_off
+                        !mode.allowsAutoPause -> R.string.pb_collapse_paused_hint
+                        mode == PortraitPlayerCollapseMode.BOTH -> R.string.pb_collapse_both_hint
+                        mode.portrait == PlayerCollapseRule.ALWAYS -> R.string.pb_collapse_hint
+                        else -> R.string.pb_collapse_wide_hint
+                    }
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
             )
@@ -4947,29 +5009,6 @@ private fun localizeVideoTagSizeOptions(
     }
     opt.copy(label = label)
 }
-
-@Composable
-private fun localizedCollapseLabel(mode: PortraitPlayerCollapseMode): String = when (mode) {
-    PortraitPlayerCollapseMode.OFF -> stringResource(R.string.pb_opt_collapse_off)
-    PortraitPlayerCollapseMode.INTRO_ONLY -> stringResource(R.string.pb_opt_collapse_portrait)
-    PortraitPlayerCollapseMode.COMMENT_ONLY -> stringResource(R.string.pb_opt_collapse_landscape)
-    PortraitPlayerCollapseMode.BOTH -> stringResource(R.string.pb_opt_collapse_both)
-    PortraitPlayerCollapseMode.PAUSED_ONLY -> stringResource(R.string.pb_opt_collapse_paused)
-}
-
-@Composable
-private fun localizedCollapseDescription(mode: PortraitPlayerCollapseMode): String = when (mode) {
-    PortraitPlayerCollapseMode.OFF -> stringResource(R.string.pb_enum_collapse_desc_off)
-    PortraitPlayerCollapseMode.INTRO_ONLY -> stringResource(R.string.pb_enum_collapse_desc_intro)
-    PortraitPlayerCollapseMode.COMMENT_ONLY -> stringResource(R.string.pb_enum_collapse_desc_comment)
-    PortraitPlayerCollapseMode.BOTH -> stringResource(R.string.pb_enum_collapse_desc_both)
-    PortraitPlayerCollapseMode.PAUSED_ONLY -> stringResource(R.string.pb_enum_collapse_desc_paused)
-}
-
-@Composable
-private fun localizeCollapseOptions(
-    options: List<AppSegmentOption<PortraitPlayerCollapseMode>>,
-): List<AppSegmentOption<PortraitPlayerCollapseMode>> = options.map { it.copy(label = localizedCollapseLabel(it.value)) }
 
 @Composable
 private fun localizeTabletPanelWidthOptions(

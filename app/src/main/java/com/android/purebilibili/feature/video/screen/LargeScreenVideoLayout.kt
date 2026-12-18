@@ -41,10 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.TabletSecondaryDefaultTab
@@ -86,6 +86,7 @@ import com.android.purebilibili.R
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun LargeScreenVideoLayout(
+    scroll: TabletDetailScroll,
     windowWidthDp: Float,
     windowHeightDp: Float,
     playerState: VideoPlayerState,
@@ -135,13 +136,12 @@ internal fun LargeScreenVideoLayout(
     onPlayModeClick: () -> Unit = {},
     forceCoverOnlyOnReturn: Boolean = false,
     predictiveBackCancelRecoveryGeneration: Int = 0,
-    liveSurfaceCardTransitionEnabled: Boolean = true,
+    liveSurfaceCardTransitionEnabled: Boolean = false,
     isPlayerSurfaceReady: Boolean = true,
     primaryContentReady: Boolean = true,
     commentsContentReady: Boolean = true,
     relatedContentReady: Boolean = true,
-    videoAiSummaryEntryEnabled: Boolean = true,
-    videoNoteEnabled: Boolean = true,
+    headerSettings: SettingsManager.VideoDetailHeaderSettings?,
     videoNoteDefaultCollapsed: Boolean = true,
     modifier: Modifier = Modifier,
     playerContent: (@Composable (Modifier) -> Unit)? = null,
@@ -159,7 +159,9 @@ internal fun LargeScreenVideoLayout(
     } else Modifier
         val danmakuChrome = rememberTabletDanmakuChromeState(danmakuManager)
         val context = LocalContext.current
-        val (secondaryDefaultTab, secondaryDanmakuActionsEnabled) = rememberTabletPanePreferences()
+        val secondaryDefaultTab = headerSettings?.secondaryDefaultTab
+            ?: com.android.purebilibili.core.store.TabletSecondaryDefaultTab.RELATED
+        val secondaryDanmakuActionsEnabled = headerSettings?.secondaryDanmakuActions ?: true
         // 竖屏舞台（Split）里简介在侧栏 tab 中，互动操作固定在画面右缘的竖向 dock；
         // 评论按钮把侧栏 pager 切到评论 tab，分享复用详情页的分享面板。
         var requestedSideTabName by rememberSaveable(bvid) { mutableStateOf<String?>(null) }
@@ -187,9 +189,7 @@ internal fun LargeScreenVideoLayout(
             )
         }
         val companionPane = LocalVideoCompanionPane.current
-        val theaterModePreferred by SettingsManager
-            .getTabletTheaterModeEnabled(context)
-            .collectAsStateWithLifecycle(initialValue = false)
+        val theaterModePreferred = headerSettings?.tabletTheaterMode == true
         val theaterScope = rememberCoroutineScope()
         var theaterSideCurtainOpen by rememberSaveable(bvid) { mutableStateOf(false) }
         val canUseTheater = !companionPane && resolveLargeScreenTheaterAvailable(
@@ -249,7 +249,7 @@ internal fun LargeScreenVideoLayout(
         val applySideStatusBarPadding =
             metrics.mode != LargeScreenVideoLayoutMode.AlmostSquare &&
                 metrics.mode != LargeScreenVideoLayoutMode.Phone
-        val detailRelatedVisible = rememberDetailRelatedVisibility().isVisible()
+        val detailRelatedVisible = headerSettings?.showRelatedVideos == true
         val showRelatedInIntro = resolveShowRelatedInIntro(metrics.mode) && detailRelatedVisible
         val includeRelatedTab = resolveIncludeRelatedTabInSecondary(metrics.mode) && detailRelatedVisible
         val relatedTabFirst = includeRelatedTab && resolveRelatedTabFirstInSecondary(
@@ -311,7 +311,7 @@ internal fun LargeScreenVideoLayout(
             VideoDetailSkeletonHandoff(
                 identity = bvid,
                 ready = success != null,
-                entryContentReady = primaryContentReady,
+                entryContentReady = headerSettings != null && primaryContentReady,
                 loading = success == null && uiState is VideoPlaybackUiState.Loading,
                 modifier = modifier.videoDetailTransitionChrome(transitionChromeAlphaProvider),
                 skeleton = {
@@ -320,7 +320,7 @@ internal fun LargeScreenVideoLayout(
                     )
                 },
             ) {
-                if (success != null) {
+                if (success != null && headerSettings != null) {
                     TabletVideoInfoPane(
                         currentPositionMsProvider = { playerState.player.currentPosition },
                         success = success,
@@ -338,8 +338,7 @@ internal fun LargeScreenVideoLayout(
                             success.info.owner.mid.takeIf { it > 0L }?.let(onUpClick)
                         },
                         onUpClick = onUpClick,
-                        videoAiSummaryEntryEnabled = videoAiSummaryEntryEnabled,
-                        videoNoteEnabled = videoNoteEnabled,
+                        headerSettings = headerSettings,
                         videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                         modifier = Modifier.fillMaxSize(),
                         showRelatedVideos = showRelatedInIntro,
@@ -354,12 +353,12 @@ internal fun LargeScreenVideoLayout(
                 }
             }
         }
-        val side: @Composable (Boolean) -> Unit = { includeIntro ->
+        val side: @Composable (Boolean, StackedPlayer?) -> Unit = { includeIntro, stacked ->
             Box(Modifier.fillMaxSize().videoDetailTransitionChrome(transitionChromeAlphaProvider)) {
                 VideoDetailSkeletonHandoff(
                     identity = bvid,
                     ready = success != null,
-                    entryContentReady = sideContentReady,
+                    entryContentReady = headerSettings != null && sideContentReady,
                     loading = success == null && uiState is VideoPlaybackUiState.Loading,
                     modifier = Modifier.fillMaxSize(),
                     skeleton = {
@@ -372,8 +371,11 @@ internal fun LargeScreenVideoLayout(
                         )
                     },
                 ) {
-                    if (success != null) {
+                    if (success != null && headerSettings != null) {
                         TabletSecondaryContent(
+                            headerSettings = headerSettings,
+                            sharedComments = scroll.comments,
+                            playerScroll = stacked?.connection,
                             success = success,
                             commentStateHandle = commentStateHandle,
                             subReplyStateHandle = subReplyStateHandle,
@@ -500,7 +502,7 @@ internal fun LargeScreenVideoLayout(
                             .fillMaxHeight()
                             .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
-                        side(false)
+                        side(false, null)
                     }
                 }
             }
@@ -542,7 +544,7 @@ internal fun LargeScreenVideoLayout(
                             .fillMaxHeight()
                             .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
-                        side(false)
+                        side(false, null)
                     }
                 }
             }
@@ -647,18 +649,22 @@ internal fun LargeScreenVideoLayout(
                             )
                             .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
-                        side(true)
+                        side(true, null)
                     }
                 }
             }
             LargeScreenVideoLayoutMode.AlmostSquare -> {
+                val stacked = rememberStackedPlayer(
+                    scroll, metrics, windowWidthDp, windowHeightDp, playerState.player,
+                    usesTallPlayerCollapseRule(
+                        isVerticalVideo,
+                        resolvePhoneInlineVideoAspectRatio(success?.info, scroll.bvid, scroll.cid),
+                    ),
+                )
                 Column(modifier = Modifier.fillMaxSize()) {
-                    player(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(metrics.playerHeightDp.dp)
-                            .zIndex(1f)
-                            .then(playerBackdropModifier),
+                    StackedPlayerViewport(
+                        stacked, scroll, playerState.player, effectiveBackAction, onHomeClick,
+                        playerBackdropModifier, player,
                     )
                     AppHorizontalDivider(
                         modifier = Modifier
@@ -690,7 +696,7 @@ internal fun LargeScreenVideoLayout(
                                     liquidGlassEnabled = foldableLiquidGlass,
                                 ),
                         ) {
-                            intro(Modifier.fillMaxSize())
+                            intro(Modifier.fillMaxSize().nestedScroll(stacked.connection))
                         }
                         AppVerticalDivider(
                             modifier = Modifier.fillMaxHeight()
@@ -713,7 +719,7 @@ internal fun LargeScreenVideoLayout(
                                 )
                                 .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                         ) {
-                            side(false)
+                            side(false, stacked)
                         }
                     }
                 }
@@ -768,7 +774,7 @@ internal fun LargeScreenVideoLayout(
                             )
                             .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
-                        side(!metrics.introBelowPlayer)
+                        side(!metrics.introBelowPlayer, null)
                     }
                 }
             }
@@ -788,7 +794,7 @@ internal fun LargeScreenVideoLayout(
                             .weight(1f)
                             .videoDetailTransitionSurface(sidePaneSurfaceColor, transitionChromeAlphaProvider),
                     ) {
-                        side(true)
+                        side(true, null)
                     }
                 }
             }

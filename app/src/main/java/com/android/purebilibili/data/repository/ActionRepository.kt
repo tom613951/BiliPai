@@ -8,6 +8,9 @@ import com.android.purebilibili.core.refresh.WatchLaterRefreshBus
 import com.android.purebilibili.core.store.AccountPurpose
 import com.android.purebilibili.core.store.AccountSessionIdentity
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.core.store.WatchLaterDestination
+import com.android.purebilibili.data.model.response.FavFolder
+import com.android.purebilibili.data.model.response.FavFolderSource
 import com.android.purebilibili.core.util.IdUtils
 import com.android.purebilibili.data.model.response.FollowingUser
 import com.android.purebilibili.data.model.response.RecommendationFeedbackMetadata
@@ -27,6 +30,11 @@ private const val FAVORITE_SEASON_PATH = "x/v3/fav/season/fav"
 private const val UNFAVORITE_SEASON_PATH = "x/v3/fav/season/unfav"
 private const val COLLECTION_SUBSCRIPTION_PLATFORM = "web"
 
+internal fun FavFolder.matchesWatchLaterDestination(mid: Long?, folderId: Long): Boolean =
+    mid != null && mid > 0L && source == FavFolderSource.OWNED &&
+        (this.mid == 0L || this.mid == mid) && folderId > 0L &&
+        (id.takeIf { it > 0L } ?: fid) == folderId
+
 internal fun isWatchLaterAid(items: List<WatchLaterItem>, aid: Long): Boolean {
     return aid > 0L && items.any { it.aid == aid }
 }
@@ -43,6 +51,12 @@ internal data class RecommendationFeedbackRequest(
     val resourceId: String,
     val reasonId: Long?,
     val feedbackId: Long?,
+    val trackId: String = "",
+    val spmid: String = "tm.recommend.0.0",
+    val creatorMid: Long = 0L,
+    val rid: Long = 0L,
+    val tagId: Long = 0L,
+    val reportData: String = "",
 )
 
 internal fun buildRecommendationFeedbackRequest(
@@ -58,6 +72,12 @@ internal fun buildRecommendationFeedbackRequest(
         resourceId = metadata.param,
         reasonId = reasonId.takeIf { reason.type == RecommendationFeedbackType.DISLIKE },
         feedbackId = reasonId.takeIf { reason.type == RecommendationFeedbackType.FEEDBACK },
+        trackId = metadata.trackId,
+        spmid = metadata.spmid,
+        creatorMid = metadata.creatorMid,
+        rid = metadata.rid,
+        tagId = metadata.tagId,
+        reportData = metadata.reportData,
     )
 }
 
@@ -75,8 +95,15 @@ internal fun buildRecommendationFeedbackParams(
         put("id", request.resourceId)
         request.reasonId?.let { put("reason_id", it.toString()) }
         request.feedbackId?.let { put("feedback_id", it.toString()) }
+        // 官方 /x/feed/dislike 的归因字段。
+        request.spmid.takeIf { it.isNotBlank() }?.let { put("spmid", it) }
+        request.trackId.takeIf { it.isNotBlank() }?.let { put("track_id", it) }
+        request.creatorMid.takeIf { it > 0L }?.let { put("mid", it.toString()) }
+        request.rid.takeIf { it > 0L }?.let { put("rid", it.toString()) }
+        request.tagId.takeIf { it > 0L }?.let { put("tag_id", it.toString()) }
+        request.reportData.takeIf { it.isNotBlank() }?.let { put("report_data", it) }
         put("build", "1")
-        put("mobi_app", "android")
+        put("mobi_app", if (tokenPlatform == TokenManager.ACCESS_TOKEN_PLATFORM_ANDROID_HD) "android_hd" else "android")
         put("access_key", accessToken)
         put("appkey", when (tokenPlatform) {
             TokenManager.ACCESS_TOKEN_PLATFORM_TV -> AppSignUtils.TV_APP_KEY
@@ -1296,7 +1323,51 @@ object ActionRepository {
     /**
      *  添加/移除稍后再看
      */
-    suspend fun toggleWatchLater(aid: Long, add: Boolean): Result<Boolean> {
+    suspend fun toggleWatchLater(
+        aid: Long,
+        add: Boolean? = null,
+        isCurrent: () -> Boolean = { true },
+    ): Result<Boolean> {
+        return try {
+            TokenManager.awaitRestore()
+            val identity = TokenManager.accountIdentity.value
+            val folderId = WatchLaterDestination.read(identity)
+            val session = interactionSession()
+            check(identity == TokenManager.accountIdentity.value) { "账号已切换，请重试" }
+            if (folderId == null) {
+                val adding = add ?: !isWatchLaterAid(WatchLaterRepository.getWatchLaterItems(session).getOrThrow(), aid)
+                check(WatchLaterDestination.read(identity) == null && session == interactionSession()) {
+                    "账号或保存位置已变化，请重试"
+                }
+                if (!isCurrent()) return Result.failure(IllegalStateException("视频已切换"))
+                return updateOfficialWatchLater(aid, adding)
+            }
+            val folder = getFavoriteFolders(aid).getOrThrow().firstOrNull {
+                it.matchesWatchLaterDestination(identity.mid, folderId)
+            } ?: error("目标收藏夹不可用，请在我的收藏中重新选择稍后再看的保存位置")
+            check(session == interactionSession() && WatchLaterDestination.read(identity) == folderId &&
+                identity == TokenManager.accountIdentity.value) { "保存位置已变化，请重试" }
+            if (!isCurrent()) return Result.failure(IllegalStateException("视频已切换"))
+            val saved = folder.fav_state == 1
+            // 未展示已保存状态的快捷入口只添加，避免误删已有收藏。
+            val adding = add ?: true
+            if (saved != adding) {
+                updateFavoriteFolders(
+                    aid, if (adding) setOf(folderId) else emptySet(),
+                    if (adding) emptySet() else setOf(folderId)
+                ).getOrThrow()
+                check(session == interactionSession()) { "账号已切换，请重试" }
+                FavoriteRepository.invalidateFavFolders(identity.mid)
+            }
+            Result.success(adding)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    internal suspend fun updateOfficialWatchLater(aid: Long, add: Boolean): Result<Boolean> {
         val result = if (add) WatchLaterRepository.add(aid) else WatchLaterRepository.remove(aid)
         return result.rethrowCancellation().onSuccess {
             WatchLaterRepository.invalidateWatchLaterListCache()
@@ -1310,6 +1381,15 @@ object ActionRepository {
         val session = interactionSession()
         if (TokenManager.sessDataCache.isNullOrEmpty()) return@withContext false
         try {
+            val identity = TokenManager.accountIdentity.value
+            val folderId = WatchLaterDestination.read(identity)
+            if (session != interactionSession()) return@withContext false
+            if (folderId != null) {
+                val folders = getFavoriteFolders(aid).getOrThrow()
+                return@withContext session == interactionSession() && folders.any {
+                    it.matchesWatchLaterDestination(identity.mid, folderId) && it.fav_state == 1
+                }
+            }
             val items = WatchLaterRepository.getWatchLaterItems(session).rethrowCancellation().getOrNull()
                 ?: return@withContext false
             isWatchLaterAid(items, aid)

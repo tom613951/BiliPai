@@ -35,10 +35,10 @@ internal fun StateFlow<SearchUiState>.filteredSearchContent(scope: CoroutineScop
             val rooms = roomsCache.getOrPut(type) { ContentListProjection() }.filter(page.liveResults, rules) { !rules.blocksUser(it.uid) }
             val liveUsers = liveUsersCache.getOrPut(type) { ContentListProjection() }.filter(page.liveUserResults, rules) { !rules.blocksUser(it.uid) }
             val visible = filtered.size + users.size + page.bangumiResults.size + page.matchResults.size +
-                rooms.size + liveUsers.size +
+                page.activityResults.size + rooms.size + liveUsers.size +
                 page.articleResults.size + page.topicResults.size + page.photoResults.size
             val raw = page.searchResults.size + page.upResults.size + page.bangumiResults.size + page.matchResults.size +
-                page.liveResults.size + page.liveUserResults.size + page.articleResults.size + page.topicResults.size + page.photoResults.size
+                page.activityResults.size + page.liveResults.size + page.liveUserResults.size + page.articleResults.size + page.topicResults.size + page.photoResults.size
             return page.copy(
                 searchResults = filtered, upResults = users,
                 liveResults = rooms, liveUserResults = liveUsers,
@@ -50,3 +50,94 @@ internal fun StateFlow<SearchUiState>.filteredSearchContent(scope: CoroutineScop
         state.copy(resultPages = pages).withSearchResultPageMirrored(state.searchType, current)
     }
 }
+
+internal fun SearchUiState.videoItemsForTagBackfill(): List<VideoItem> {
+    val pages = buildList {
+        addAll(resultPages.values)
+        add(toCurrentSearchResultPage())
+    }
+    return pages.flatMap { page ->
+        buildList {
+            addAll(page.searchResults)
+            page.upResults.forEach { up ->
+                up.res.orEmpty().forEach { add(it.toVideoItem()) }
+            }
+        }
+    }.filter { it.bvid.isNotBlank() }.distinctBy { it.bvid }
+}
+
+internal fun SearchUiState.withoutBlockedVideoTags(
+    blockedBvids: Set<String>,
+): SearchUiState {
+    if (blockedBvids.isEmpty()) return this
+    val updatedPages = resultPages.mapValues { (_, page) ->
+        page.withoutBlockedVideoTags(blockedBvids)
+    }
+    val currentPage = updatedPages[searchType]
+    if (currentPage != null) {
+        return copy(resultPages = updatedPages)
+            .withSearchResultPageMirrored(searchType, currentPage)
+    }
+    val filteredSearchResults = searchResults.filterNot { it.bvid in blockedBvids }
+    val filteredUpResults = upResults.withoutBlockedVideoTags(blockedBvids)
+    if (filteredSearchResults.size == searchResults.size && filteredUpResults == upResults) {
+        return this
+    }
+    val beforeVisibleCount = visibleResultCount()
+    val visibleCount = filteredSearchResults.size + filteredUpResults.size +
+        bangumiResults.size + matchResults.size + activityResults.size + liveResults.size +
+        liveUserResults.size + articleResults.size + topicResults.size + photoResults.size
+    return copy(
+        resultPages = updatedPages,
+        searchResults = filteredSearchResults,
+        upResults = filteredUpResults,
+        emptyStateReason = when {
+            visibleCount > 0 -> SearchEmptyStateReason.NONE
+            beforeVisibleCount > 0 -> SearchEmptyStateReason.FILTERED_OUT
+            else -> emptyStateReason
+        },
+    )
+}
+
+internal fun SearchResultPageUiState.withoutBlockedVideoTags(
+    blockedBvids: Set<String>,
+): SearchResultPageUiState {
+    if (blockedBvids.isEmpty()) return this
+    val filteredSearchResults = searchResults.filterNot { it.bvid in blockedBvids }
+    val filteredUpResults = upResults.withoutBlockedVideoTags(blockedBvids)
+    if (filteredSearchResults.size == searchResults.size && filteredUpResults == upResults) {
+        return this
+    }
+    val beforeVisibleCount = visibleResultCount()
+    val visibleCount = filteredSearchResults.size + filteredUpResults.size +
+        bangumiResults.size + matchResults.size + activityResults.size + liveResults.size +
+        liveUserResults.size + articleResults.size + topicResults.size + photoResults.size
+    return copy(
+        searchResults = filteredSearchResults,
+        upResults = filteredUpResults,
+        totalCount = visibleCount,
+        emptyStateReason = when {
+            visibleCount > 0 -> SearchEmptyStateReason.NONE
+            beforeVisibleCount > 0 -> SearchEmptyStateReason.FILTERED_OUT
+            else -> emptyStateReason
+        },
+    )
+}
+
+private fun List<SearchUpItem>.withoutBlockedVideoTags(
+    blockedBvids: Set<String>,
+): List<SearchUpItem> = map { up ->
+    val nested = up.res ?: return@map up
+    val filtered = nested.filterNot { it.bvid in blockedBvids }
+    if (filtered.size == nested.size) up else up.copy(res = filtered)
+}
+
+private fun SearchResultPageUiState.visibleResultCount(): Int =
+    searchResults.size + upResults.size + bangumiResults.size + matchResults.size +
+        activityResults.size + liveResults.size + liveUserResults.size + articleResults.size +
+        topicResults.size + photoResults.size
+
+private fun SearchUiState.visibleResultCount(): Int =
+    searchResults.size + upResults.size + bangumiResults.size + matchResults.size +
+        activityResults.size + liveResults.size + liveUserResults.size + articleResults.size +
+        topicResults.size + photoResults.size

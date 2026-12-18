@@ -94,6 +94,23 @@ internal fun DynamicUpListVisibilityPreference() {
 }
 
 @Composable
+internal fun DynamicUpUpdateRedDotPreference() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val visible by remember(context) { DynamicSettingsStore.observeUpUpdateRedDotVisible(context) }
+        .collectAsStateWithLifecycle(initialValue = true)
+    SettingsItemAnchor("home.dynamic_up_update_red_dot_visible") {
+        com.android.purebilibili.core.ui.components.AppSwitchPreference(
+            title = settingItemTitle("home.dynamic_up_update_red_dot_visible"),
+            subtitle = stringResource(R.string.feed_dynamic_up_update_red_dot_summary),
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_UP_UPDATE_RED_DOT),
+            checked = visible,
+            onCheckedChange = { value -> scope.launch { DynamicSettingsStore.setUpUpdateRedDotVisible(context, value) } },
+        )
+    }
+}
+
+@Composable
 internal fun DynamicUpListSortModePreference() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -114,6 +131,31 @@ internal fun DynamicUpListSortModePreference() {
             onSelectionChange = { value ->
                 val mode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.fromValue(value)
                 scope.launch { DynamicSettingsStore.setUpListSortMode(context, mode) }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun DynamicReturnAutoRefreshPreference() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val minutes by remember(context) { DynamicSettingsStore.observeReturnAutoRefreshMinutes(context) }
+        .collectAsStateWithLifecycle(initialValue = DynamicSettingsStore.DEFAULT_RETURN_AUTO_REFRESH_MINUTES)
+    SettingsItemAnchor("home.dynamic_return_auto_refresh_minutes") {
+        SettingsSingleChoicePreference(
+            title = settingItemTitle("home.dynamic_return_auto_refresh_minutes"),
+            subtitle = "离开动态页超过设定时长且有新动态时，返回动态页自动回顶并刷新；无更新或筛选单个 UP 主时保留浏览位置",
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_RETURN_AUTO_REFRESH),
+            selectedValue = minutes,
+            options = DynamicSettingsStore.RETURN_AUTO_REFRESH_MINUTE_OPTIONS.map { option ->
+                com.android.purebilibili.core.ui.components.AppSegmentOption(
+                    value = option,
+                    label = DynamicSettingsStore.formatReturnAutoRefreshMinutesLabel(option),
+                )
+            },
+            onSelectionChange = { selected ->
+                scope.launch { DynamicSettingsStore.setReturnAutoRefreshMinutes(context, selected) }
             },
         )
     }

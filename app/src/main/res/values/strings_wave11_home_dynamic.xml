@@ -184,6 +184,7 @@
     <string name="w11_hide_reserve">隐藏预约</string>
     <string name="w11_hide_article">隐藏专栏</string>
     <string name="w11_hide_live_rcmd">隐藏直播推荐</string>
+    <string name="w11_hide_charging_exclusive">隐藏充电专属动态</string>
     <string name="w11_filter_keyword_tip">关键词屏蔽已并入「插件中心 → 内容过滤 → 共享屏蔽词」，勾选「动态内容」即可跨页面生效。</string>
     <string name="w11_img_load_failed_retry">图片加载失败，请重试</string>
     <string name="w11_crop_image">裁剪图片</string>
@@ -462,4 +463,7 @@
     <string name="w11_vis_content_fmt">动态内容：%1$s</string>
     <string name="w11_got_it">知道了</string>
     <string name="w11_appeal">申诉</string>
+    <string name="w11_charging_dynamic_title">充电专属动态</string>
+    <string name="w11_charging_dynamic_hint">该内容为充电专属动态，充电后可查看完整内容</string>
+    <string name="w11_dynamic_comments_unsupported">该动态暂不支持评论</string>
 </resources>

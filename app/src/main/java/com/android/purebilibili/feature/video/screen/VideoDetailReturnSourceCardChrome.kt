@@ -112,7 +112,12 @@ internal fun resolveVideoDetailNativeInfoCrop(
     layerSize: IntSize,
     recordedInfoBounds: Rect?,
 ): Rect {
-    if (recordedInfoBounds != null) return recordedInfoBounds
+    if (recordedInfoBounds != null && recordedInfoBounds.width > 1f && recordedInfoBounds.height > 1f) {
+        return recordedInfoBounds
+    }
+    if (sourceCardSize.width <= 1f || sourceCardSize.height <= 1f || layerSize.width <= 1 || layerSize.height <= 1) {
+        return Rect.Zero
+    }
     val scaleX = layerSize.width / sourceCardSize.width
     val scaleY = layerSize.height / sourceCardSize.height
     return Rect(
@@ -488,7 +493,9 @@ internal fun BoxScope.VideoDetailReturnSourceCardChrome(
                     preserveNativeViewport = preserveNativeViewport,
                 )
             }.drawWithContent {
-                if (CardPositionManager.nativeVideoCardLayerFor(sourceChromeSnapshot) !== nativeCardLayer) {
+                if (CardPositionManager.nativeVideoCardLayerFor(sourceChromeSnapshot) !== nativeCardLayer ||
+                    crop.width <= 1f || crop.height <= 1f
+                ) {
                     return@drawWithContent
                 }
                 clipRect(left = horizontalInfoClipLeftPx().coerceAtMost(size.width)) {
@@ -1178,9 +1185,12 @@ internal fun VideoDetailPhoneReturnCoverChrome(
     miuixLandingState: MiuixVideoCardTransitionState,
     videoCardDepthBackgroundState: VideoCardTransitionBackgroundState,
     phoneReturnGeometry: VideoDetailPhoneReturnGeometry,
+    isCommittedCardReturn: Boolean,
     modifier: Modifier,
 ) {
+    val phase = videoCardDepthBackgroundState.phaseProvider()
     if (
+        (phase == VideoCardTransitionBackgroundPhase.OPENING || isCommittedCardReturn) &&
         miuixVisualAssetsActive &&
         shouldDrawFlyingReconstructedSourceChrome(
             phase = videoCardDepthBackgroundState.phaseProvider(),
@@ -1252,6 +1262,11 @@ internal fun BoxScope.VideoDetailPhoneReturnSourceCardChrome(
         // Nested detail entries share the host CompositionLocals. Only the
         // outgoing child owns this session; the retained parent must not draw
         // the child's frozen cover/chrome over its related-video list.
+        (
+            videoCardDepthBackgroundState.phaseProvider() ==
+                VideoCardTransitionBackgroundPhase.OPENING ||
+                isCommittedCardReturn
+            ) &&
         miuixVisualAssetsActive &&
         miuixCardTransitionState.enabled &&
         !suppressPhoneDetailBodyForDirectPortrait &&

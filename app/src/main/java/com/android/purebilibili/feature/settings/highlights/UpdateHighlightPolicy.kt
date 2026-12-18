@@ -76,7 +76,7 @@ internal data class UpdateHighlight(
  * Each release adds entries tagged with its `introducedVersionCode` (matching `app/build.gradle.kts`).
  * `latestReleaseHighlights(versionCode)` always resolves only the highest `introducedVersionCode <= versionCode`,
  * so every new version automatically replaces the previous release's preview cards.
- * 每版的赞赏入口默认放在第一位。只有点击「支持作者」时才打开赞赏弹窗。
+ * 赞赏入口放在首位，仅在点击「支持作者」时打开赞赏弹窗。
  */
 internal val updateHighlightCatalog: List<UpdateHighlight>
     get() = listOf(
@@ -1496,7 +1496,10 @@ internal val updateHighlightCatalog: List<UpdateHighlight>
 ) + communityReleaseHighlights(658) + communityReleaseHighlights(659) + communityReleaseHighlights(660) +
     release0129Highlights(661) + release0129Highlights(662) +
     release0130Highlights(663) + release0130Highlights(664) +
-    release0131Highlights(665) + release0132Highlights(666) + release0133Highlights(667)
+    release0131Highlights(665) + release0132Highlights(666) + release0133Highlights(667) +
+    release0134Highlights(669) + release0136Highlights(672) + release0137Highlights(675) +
+    release0138Highlights(676) + release0139Highlights(677) + release0140Highlights(678) +
+    release0141Highlights(679) + release0142Highlights(682)
 
 private fun supportAuthorHighlight(versionCode: Int): UpdateHighlight = UpdateHighlight(
     id = "support_author_polish_$versionCode",
@@ -1542,6 +1545,505 @@ private fun release0132Highlights(versionCode: Int): List<UpdateHighlight> = lis
         title = localizedString(R.string.release666_hl_comment_network_t, "评论层级、网络与动效细节优化"),
         description = localizedString(R.string.release666_hl_comment_network_d, "增强评论楼中楼预览层级背景区分，优化代理、DoH、CDN 预取竞速、封面预加载与卡片动效。"),
         icon = UpdateHighlightIcon.AUTO_FIX_HIGH,
+    ),
+)
+
+private fun release0141Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "predictive_freeze_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release679_hl_predictive_freeze_t, "预测返回时冻结视频与番剧详情"),
+        description = localizedString(
+            R.string.release679_hl_predictive_freeze_d,
+            "手势期间保留当前画面、评论位置和播放器折叠状态；取消返回后从原内容继续，减少页面跳动，并修正番剧折叠栏播放状态。",
+        ),
+        icon = UpdateHighlightIcon.PREDICTIVE_BACK_GESTURE,
+    ),
+    UpdateHighlight(
+        id = "video_detail_settings_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release679_hl_video_detail_settings_t, "视频详情首帧与播放体验优化"),
+        description = localizedString(
+            R.string.release679_hl_video_detail_settings_d,
+            "提前缓存详情显示设置，稳定播放器、正文和弹幕的首帧布局，完善播放面板、相关推荐与返回过渡。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLAYBACK_SETTINGS,
+        actionLabel = localizedString(R.string.release653_hl_player_action, "播放设置"),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "space_compact_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release679_hl_space_compact_t, "UP 主空间信息与投稿更紧凑"),
+        description = localizedString(
+            R.string.release679_hl_space_compact_d,
+            "新增实名信息和关注列表查看，视频与图文二级标签改为紧凑宽度，长标签支持横向滚动。",
+        ),
+        icon = UpdateHighlightIcon.CREATOR_PROFILE,
+    ),
+    UpdateHighlight(
+        id = "data_network_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release679_hl_data_network_t, "省流量封面与网络边界优化"),
+        description = localizedString(
+            R.string.release679_hl_data_network_d,
+            "省流量模式可进一步降低全局封面清晰度；加固 WebView Cookie 边界，并完善插件标签过滤的并发、退避与列表回填。",
+        ),
+        icon = UpdateHighlightIcon.NETWORK_SHIELD,
+    ),
+    UpdateHighlight(
+        id = "search_motion_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release679_hl_search_motion_t, "搜索与列表交互细节打磨"),
+        description = localizedString(
+            R.string.release679_hl_search_motion_d,
+            "搜索历史改用历史记录图标并适配多种图标族，顶部搜索框接入全局拖拽反馈；优化异步列表动效和胶囊标签布局。",
+        ),
+        icon = UpdateHighlightIcon.SEARCH,
+    ),
+)
+
+private fun release0142Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "return_surface_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release682_hl_return_surface_t, "共享转场与返回播放更稳定"),
+        description = localizedString(
+            R.string.release682_hl_return_surface_d,
+            "视频、番剧与直播返回时保留当前画面与弹幕，取消返回可继续原内容；快速切换全屏时按实际窗口尺寸过渡，减少黑帧、拉伸和重复缩放。",
+        ),
+        icon = UpdateHighlightIcon.PREDICTIVE_BACK_GESTURE,
+    ),
+    UpdateHighlight(
+        id = "fullscreen_comments_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release682_hl_fullscreen_comments_t, "大屏全屏评论与播放器衔接"),
+        description = localizedString(
+            R.string.release682_hl_fullscreen_comments_d,
+            "大屏或近平屏进入全屏后仍可打开评论面板；播放器使用真实宿主尺寸布局，并改善评论区玻璃背景和全屏进出时的画面衔接。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLAYBACK_SETTINGS,
+        actionLabel = localizedString(R.string.release653_hl_player_action, "播放设置"),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "filter_backfill_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release682_hl_filter_backfill_t, "标签屏蔽先展示后回填"),
+        description = localizedString(
+            R.string.release682_hl_filter_backfill_d,
+            "首页、搜索和相关推荐会先显示内容，标签规则解析完成后再移除命中视频并保留当前顺序；搜索刷新或切换账号不会带入旧会话结果。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLUGINS_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_plugins_title, "插件中心"),
+        icon = UpdateHighlightIcon.CONTENT_CUT,
+    ),
+    UpdateHighlight(
+        id = "side_dock_actions_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release682_hl_side_dock_actions_t, "侧边 Dock 悬浮与卡片操作修复"),
+        description = localizedString(
+            R.string.release682_hl_side_dock_actions_d,
+            "侧边 Dock 继续悬浮在视频流上方，最右列视频的三点菜单可以正常点击。",
+        ),
+        action = UpdateHighlightAction.OPEN_HOME_SETTINGS,
+        actionLabel = localizedString(R.string.w16a_hl_home_settings_btn, "首页设置"),
+        icon = UpdateHighlightIcon.HOME,
+    ),
+    UpdateHighlight(
+        id = "indicator_media_controls_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release682_hl_indicator_media_controls_t, "底栏、分区与媒体按键修复"),
+        description = localizedString(
+            R.string.release682_hl_indicator_media_controls_d,
+            "恢复分区侧栏液态玻璃指示器的完整点击区域，修正底栏指示高光，并让耳机与媒体按键在抬起时触发，减少重复控制。",
+        ),
+        action = UpdateHighlightAction.OPEN_BOTTOM_BAR_SETTINGS,
+        actionLabel = localizedString(R.string.w16a_hl_bar_settings_btn, "底栏设置"),
+        icon = UpdateHighlightIcon.TUNE,
+    ),
+)
+
+private fun release0140Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "live_route_probe_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release678_hl_live_route_probe_t, "直播间新增线路测速"),
+        description = localizedString(
+            R.string.release678_hl_live_route_probe_d,
+            "可探测并一键切换至实测最快的直播线路，连接失败与冷却状态也有明确提示。",
+        ),
+        icon = UpdateHighlightIcon.AUTO_FIX_HIGH,
+    ),
+    UpdateHighlight(
+        id = "live_room_refactor_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release678_hl_live_room_refactor_t, "直播间交互全面打磨"),
+        description = localizedString(
+            R.string.release678_hl_live_room_refactor_d,
+            "重构直播间页面，优化醒目留言、粉丝勋章面板、控制层与新消息回到底部的体验。",
+        ),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "live_follow_search_danmaku_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release678_hl_live_follow_search_danmaku_t, "关注直播、搜索与弹幕更稳"),
+        description = localizedString(
+            R.string.release678_hl_live_follow_search_danmaku_d,
+            "完善关注直播分页、直播搜索与表情数据，并改进直播弹幕连接的稳定性。",
+        ),
+        icon = UpdateHighlightIcon.NOTIFICATIONS,
+    ),
+    UpdateHighlight(
+        id = "shared_transition_polish_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release678_hl_shared_transition_polish_t, "共享转场与跟手返回打磨"),
+        description = localizedString(
+            R.string.release678_hl_shared_transition_polish_d,
+            "优化共享容器转场落点、自由跟手返回物理与悬浮底栏表现，直播卡片转场更连贯。",
+        ),
+        icon = UpdateHighlightIcon.TRANSITION_CURVE,
+    ),
+)
+
+private fun release0139Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "dynamic_up_red_dot_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_dynamic_up_red_dot_t, "动态页新增「UP更新红点」开关"),
+        description = localizedString(
+            R.string.release677_hl_dynamic_up_red_dot_d,
+            "可在首页与动态设置中单独隐藏 UP 主头像右上角未读红点，不影响排序与通知，重新开启即时恢复。",
+        ),
+        action = UpdateHighlightAction.OPEN_HOME_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_home_title, "首页与动态"),
+        icon = UpdateHighlightIcon.NOTIFICATIONS,
+    ),
+    UpdateHighlight(
+        id = "liquid_indicator_perf_drag_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_liquid_indicator_perf_drag_t, "液态玻璃指示器拖动性能与手感优化"),
+        description = localizedString(
+            R.string.release677_hl_liquid_indicator_perf_drag_d,
+            "消除拖动期整栏逐帧重组，恢复按住胶囊向下拉扯弹性放大，并统一接入「全局拖拽反馈」开关。",
+        ),
+        action = UpdateHighlightAction.OPEN_APPEARANCE_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_appearance_title, "外观与主题"),
+        icon = UpdateHighlightIcon.AUTO_FIX_HIGH,
+    ),
+    UpdateHighlight(
+        id = "live_bangumi_free_drag_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_live_bangumi_free_drag_t, "直播与番剧页支持自由跟手返回"),
+        description = localizedString(
+            R.string.release677_hl_live_bangumi_free_drag_d,
+            "直播间与番剧详情页同步接入自由跟手返回手势，并优化直播卡片共享转场与播控体验。",
+        ),
+        action = UpdateHighlightAction.OPEN_APPEARANCE_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_appearance_title, "外观与主题"),
+        icon = UpdateHighlightIcon.PALETTE,
+    ),
+    UpdateHighlight(
+        id = "dynamic_charging_card_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_dynamic_charging_card_t, "充电专属动态与评论边界完善"),
+        description = localizedString(
+            R.string.release677_hl_dynamic_charging_card_d,
+            "完善充电专属动态卡片与富文本展示，并对不支持评论的动态提供清晰提示与静默处理。",
+        ),
+        icon = UpdateHighlightIcon.CREATOR_PROFILE,
+    ),
+    UpdateHighlight(
+        id = "tabletop_player_danmaku_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_tabletop_player_danmaku_t, "大屏悬停播控与弹幕回放优化"),
+        description = localizedString(
+            R.string.release677_hl_tabletop_player_danmaku_d,
+            "优化平板及折叠屏悬停播控布局与单行倍速提示胶囊，修复弹幕替换时间线时的本地缓存回放。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLAYBACK_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_playback_title, "播放与解码"),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "home_card_compact_dock_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release677_hl_home_card_compact_dock_t, "首页卡片预热与底栏滚动收缩打磨"),
+        description = localizedString(
+            R.string.release677_hl_home_card_compact_dock_d,
+            "优化首页卡片共享转场与返回封面预热，打磨底栏滚动收缩形变及图标落槽动效。",
+        ),
+        icon = UpdateHighlightIcon.HOME,
+    ),
+)
+
+private fun release0138Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "video_free_drag_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_video_free_drag_t, "新增视频自由跟手返回"),
+        description = localizedString(
+            R.string.release676_hl_video_free_drag_d,
+            "在动画设置中开启后，横滑、滑到顶部下拉或系统返回手势均可全向拖动视频并弹回原卡片。",
+        ),
+        action = UpdateHighlightAction.OPEN_APPEARANCE_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_appearance_title, "外观与主题"),
+        icon = UpdateHighlightIcon.AUTO_FIX_HIGH,
+    ),
+    UpdateHighlight(
+        id = "listen_auto_resume_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_listen_auto_resume_t, "听视频支持自动续播开关"),
+        description = localizedString(
+            R.string.release676_hl_listen_auto_resume_d,
+            "可在播放设置中控制启动后首次进入听视频是否自动播放上次曲目，关闭后停留在列表自由选曲。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLAYBACK_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_playback_title, "播放与解码"),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "home_feed_cursor_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_home_feed_cursor_t, "首页推荐列数、游标与封面优化"),
+        description = localizedString(
+            R.string.release676_hl_home_feed_cursor_d,
+            "推荐请求跟随实际网格列数，手机端分页改用官方游标并按卡片框比例裁切封面。",
+        ),
+        action = UpdateHighlightAction.OPEN_HOME_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_home_title, "首页与动态"),
+        icon = UpdateHighlightIcon.NOTIFICATIONS,
+    ),
+    UpdateHighlight(
+        id = "mobile_heartbeat_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_mobile_heartbeat_t, "心跳升级官方接口与负反馈归因"),
+        description = localizedString(
+            R.string.release676_hl_mobile_heartbeat_d,
+            "播放心跳改走官方移动端接口并完善进度与音频字段，推荐负反馈补齐完整归因参数。",
+        ),
+        icon = UpdateHighlightIcon.HISTORY,
+    ),
+    UpdateHighlight(
+        id = "player_recovery_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_player_recovery_t, "播放器超时与 Surface 恢复加固"),
+        description = localizedString(
+            R.string.release676_hl_player_recovery_d,
+            "修复播放器超时恢复策略，改进视频画面恢复、小窗释放与后台播放生命周期稳定性。",
+        ),
+        icon = UpdateHighlightIcon.SPEED,
+    ),
+    UpdateHighlight(
+        id = "liquid_indicator_drag_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_liquid_indicator_drag_t, "液态玻璃指示器手势稳定性修复"),
+        description = localizedString(
+            R.string.release676_hl_liquid_indicator_drag_d,
+            "修复减弱动态效果、关闭组件动效或分屏失焦下拖动无反应，以及斜滑抖动误吞点击的问题。",
+        ),
+        icon = UpdateHighlightIcon.PALETTE,
+    ),
+    UpdateHighlight(
+        id = "shared_transition_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release676_hl_shared_transition_t, "共享容器转场与大屏分栏优化"),
+        description = localizedString(
+            R.string.release676_hl_shared_transition_d,
+            "优化页面共享容器过渡、预测返回背景模糊以及平板/折叠屏分栏拖动手感。",
+        ),
+        icon = UpdateHighlightIcon.CREATOR_PROFILE,
+    ),
+)
+
+private fun release0137Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "dynamic_refresh_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_dynamic_refresh_t, "动态页支持离开后自动刷新"),
+        description = localizedString(
+            R.string.release675_hl_dynamic_refresh_d,
+            "离开动态页超过设定时长且有新动态时，返回自动回顶并刷新；无更新或筛选单个 UP 主时保留浏览位置。",
+        ),
+        action = UpdateHighlightAction.OPEN_HOME_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_home_title, "首页与动态"),
+        icon = UpdateHighlightIcon.HISTORY,
+    ),
+    UpdateHighlight(
+        id = "fine_scrub_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_fine_scrub_t, "进度条新增精准时间轴引导"),
+        description = localizedString(
+            R.string.release675_hl_fine_scrub_d,
+            "拖动进度条时可一键开启精准时间轴，方便后续上滑进入逐秒微调。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLAYBACK_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_playback_title, "播放与解码"),
+        icon = UpdateHighlightIcon.SPEED,
+    ),
+    UpdateHighlight(
+        id = "feedback_glass_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_feedback_glass_t, "播放器提示统一玻璃胶囊"),
+        description = localizedString(
+            R.string.release675_hl_feedback_glass_d,
+            "音量、亮度、二指倍速与进度预览提示统一采用液态玻璃胶囊样式，阅读对比更清晰。",
+        ),
+        icon = UpdateHighlightIcon.TUNE,
+    ),
+    UpdateHighlight(
+        id = "space_pull_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_space_pull_t, "主页下拉展开全图可独立开关"),
+        description = localizedString(
+            R.string.release675_hl_space_pull_d,
+            "可在外观设置中控制个人主页与 UP 主空间是否支持下拉展开完整头图或头像。",
+        ),
+        action = UpdateHighlightAction.OPEN_IMAGE_DISPLAY_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_appearance_title, "外观与主题"),
+        icon = UpdateHighlightIcon.CREATOR_PROFILE,
+    ),
+    UpdateHighlight(
+        id = "dynamic_card_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_dynamic_card_t, "动态卡片壁纸与展示优化"),
+        description = localizedString(
+            R.string.release675_hl_dynamic_card_d,
+            "改善动态卡片与侧栏在壁纸背景下的对比度，优化转发内容与角标显示。",
+        ),
+        icon = UpdateHighlightIcon.PALETTE,
+    ),
+    UpdateHighlight(
+        id = "today_watch_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_today_watch_t, "今晚看什么画像按账号隔离"),
+        description = localizedString(
+            R.string.release675_hl_today_watch_d,
+            "本地推荐画像按当前观看账号独立保存，关闭插件即停止学习，清空前会明确提示影响范围。",
+        ),
+        action = UpdateHighlightAction.OPEN_PLUGINS_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_plugins_title, "插件中心"),
+        icon = UpdateHighlightIcon.AUTO_FIX_HIGH,
+    ),
+    UpdateHighlight(
+        id = "phosphor_prev_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release675_hl_phosphor_prev_t, "补齐全局 Phosphor 上一集图标"),
+        description = localizedString(
+            R.string.release675_hl_phosphor_prev_d,
+            "修复全局 Phosphor 图标模式下播放器「上一集」与「下一集」图标风格、大小不一致的问题。",
+        ),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+)
+
+private fun release0136Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "wallpaper_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_wallpaper_t, "壁纸新增「浏览页面」范围"),
+        description = localizedString(R.string.release672_hl_wallpaper_d, "首页、动态、搜索和列表可共用壁纸。即使选择全局页面，设置页也始终使用主题背景。"),
+        icon = UpdateHighlightIcon.PALETTE,
+    ),
+    UpdateHighlight(
+        id = "search_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_search_t, "综合搜索新增直播活动"),
+        description = localizedString(R.string.release672_hl_search_d, "在综合结果中查看直播活动。翻页时会合并重复视频，分类结果计数也已调整。"),
+        icon = UpdateHighlightIcon.SEARCH,
+    ),
+    UpdateHighlight(
+        id = "portrait_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_portrait_t, "竖向视频全屏居中"),
+        description = localizedString(R.string.release672_hl_portrait_d, "从详情页直接点全屏，画面会按全屏区域重新布局，避免偏左或停留在原来的大小。"),
+        icon = UpdateHighlightIcon.PLAY_CIRCLE,
+    ),
+    UpdateHighlight(
+        id = "comments_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_comments_t, "收起播放器时评论连续滚动"),
+        description = localizedString(R.string.release672_hl_comments_d, "关闭液态玻璃后，评论标题栏随列表移动，播放器收起时渐进模糊不再突然消失。"),
+        icon = UpdateHighlightIcon.SWIPE_COLLAPSE,
+    ),
+    UpdateHighlight(
+        id = "glass_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_glass_t, "音量和亮度提示向上淡出"),
+        description = localizedString(R.string.release672_hl_glass_d, "玻璃提示从上方滑入，松手后向上淡出，直到完全消失才停止背景采样。"),
+        icon = UpdateHighlightIcon.TUNE,
+    ),
+    UpdateHighlight(
+        id = "refresh_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_refresh_t, "弹幕空闲时释放高刷请求"),
+        description = localizedString(R.string.release672_hl_refresh_d, "自动模式下，遇到较长的弹幕空档，刷新率交回系统调节。下一条弹幕临近时恢复调度。"),
+        icon = UpdateHighlightIcon.SPEED,
+    ),
+    UpdateHighlight(
+        id = "cache_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release672_hl_cache_t, "分开查看磁盘和内存占用"),
+        description = localizedString(R.string.release672_hl_cache_d, "清理缓存前，可分别查看能腾出的磁盘空间和估算的内存占用。"),
+        action = UpdateHighlightAction.OPEN_STORAGE_SETTINGS,
+        actionLabel = localizedString(R.string.settings_category_storage_title, "下载与备份"),
+        icon = UpdateHighlightIcon.CLEANING_SERVICES,
+    ),
+)
+
+private fun release0134Highlights(versionCode: Int): List<UpdateHighlight> = listOf(
+    supportAuthorHighlight(versionCode),
+    UpdateHighlight(
+        id = "transition_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_transition_t, "一镜到底默认开启"),
+        description = localizedString(R.string.release669_hl_transition_d, "点开视频时，卡片默认通过安卓共享元素展开，返回时落回原位。已保存的开关和接口选择会保留。"),
+        icon = UpdateHighlightIcon.TRANSITION_CURVE,
+    ),
+    UpdateHighlight(
+        id = "levels_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_levels_t, "音量和亮度有了玻璃刻度尺"),
+        description = localizedString(R.string.release669_hl_levels_d, "玻璃提示跟随深浅色。滑动时数字滚动，太阳随亮度旋转，经过长刻度和到达两端时触感更明显。"),
+        icon = UpdateHighlightIcon.TUNE,
+    ),
+    UpdateHighlight(
+        id = "filmstrip_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_filmstrip_t, "精细拖动时预览连续画面"),
+        description = localizedString(R.string.release669_hl_filmstrip_d, "沿缩略图找到想看的瞬间。没有预览图时，仍可对照时间刻度精确定位。"),
+        icon = UpdateHighlightIcon.CHAPTER_SEGMENTS,
+    ),
+    UpdateHighlight(
+        id = "comments_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_comments_t, "长按评论即可屏蔽"),
+        description = localizedString(R.string.release669_hl_comments_d, "按昵称或正文添加本机屏蔽词，误操作可撤销。设置中还可按 UID、表情和 @ 规则过滤评论。"),
+        icon = UpdateHighlightIcon.CONTENT_CUT,
+    ),
+    UpdateHighlight(
+        id = "later_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_later_t, "自选稍后再看的保存位置"),
+        description = localizedString(R.string.release669_hl_later_d, "在收藏夹管理中选择一个收藏夹，之后添加的视频会存到那里。仅当前账号生效，原列表保持不变。"),
+        icon = UpdateHighlightIcon.WATCH_LATER,
+    ),
+    UpdateHighlight(
+        id = "sponsor_$versionCode",
+        introducedVersionCode = versionCode,
+        title = localizedString(R.string.release669_hl_sponsor_t, "空降助手新增测速与年度回顾"),
+        description = localizedString(R.string.release669_hl_sponsor_d, "一次测试多个社区服务器，选择最快的节点。支持年度回顾的服务器还可查看投稿和节省时间统计。"),
+        action = UpdateHighlightAction.OPEN_PLUGINS_SETTINGS,
+        actionLabel = localizedString(R.string.release653_hl_plugins_action, "插件中心"),
+        icon = UpdateHighlightIcon.NETWORK_SHIELD,
     ),
 )
 

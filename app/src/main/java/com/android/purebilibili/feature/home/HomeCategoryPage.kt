@@ -33,6 +33,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
@@ -1594,8 +1595,13 @@ private fun TodayWatchPlanCard(
     onUndoKeyword: (String) -> Unit = {},
     onClearAllNegativeFeedback: () -> Unit = {},
 ) {
-    val todayWatchBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
-    val todayWatchBackdrop = todayWatchBackdropSource.backdrop
+    val todayWatchGlassBackdropNeeded = !collapsed &&
+        com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled &&
+        !com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced()
+    val todayWatchBackdropSource = if (todayWatchGlassBackdropNeeded) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+    } else null
+    val todayWatchBackdrop = todayWatchBackdropSource?.takeIf { it.isReady }?.backdrop
     val haptics = rememberAppHapticFeedback(AppHapticScene.CONTROLS)
     val reduceMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
     var showTasteSheet by remember { mutableStateOf(false) }
@@ -1643,7 +1649,7 @@ private fun TodayWatchPlanCard(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .then(todayWatchBackdropSource.modifier)
+                    .then(todayWatchBackdropSource?.modifier ?: Modifier)
                     .background(cardContainerColor),
             )
             Column(
@@ -2243,7 +2249,9 @@ private fun TodayWatchQueueVideoRow(
                 AppGlassMenuAnchor(onOpen = { menuExpanded = true }) {
                     AppIconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier
+                            .size(28.dp)
+                            .systemGestureExclusion(),
                     ) {
                         AppIcon(
                             imageVector = Icons.Rounded.MoreVert,

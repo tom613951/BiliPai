@@ -40,6 +40,16 @@ internal fun resolvePlayerInteractionIdentity(
 enum class VideoGestureMode { None, Brightness, Volume, Seek, SwipeToFullscreen }
 
 private const val PLAYBACK_STALL_LOG_THRESHOLD_MS = 700L
+
+internal enum class OpeningCoverLoad {
+    Loading, Decoded, Failed;
+
+    fun keepPreview(imageAlpha: Float): Boolean = this != Decoded || imageAlpha < 1f
+
+    fun usePlayButtonAsFallback(hasRequest: Boolean, hasPreview: Boolean): Boolean =
+        !hasPreview && (!hasRequest || this == Failed)
+}
+
 private const val VIDEO_PLAYER_COVER_FADE_ENTER_DURATION_MILLIS = 200
 // 封面退出时长不再固定：由 surface 淡入时长派生，保证两者同一条时间轴（见
 // resolveVideoPlayerCoverMotionSpec）。历史上这里是 300ms，比 surface 的 140ms 慢，
@@ -358,6 +368,56 @@ fun resolveSystemStreamVolumeFromGesture(
     return (startVolumeStep + deltaStep).coerceIn(0, maxVolumeStep)
 }
 
+/**
+ * Incremental vertical drag level update clamped to 0..1 on every frame so brightness/volume
+ * starts without a post-slop jump and reverses immediately at 0% / 100% with no dead zone.
+ */
+internal fun resolveIncrementalLevelGestureValue(
+    currentFraction: Float,
+    dragDeltaY: Float,
+    gestureHeightPx: Float,
+    gestureSensitivity: Float,
+): Float {
+    val clampedCurrent = currentFraction.coerceIn(0f, 1f)
+    if (gestureHeightPx <= 0f || !dragDeltaY.isFinite() || !gestureSensitivity.isFinite()) {
+        return clampedCurrent
+    }
+    val deltaFraction = -dragDeltaY / gestureHeightPx * gestureSensitivity
+    return (clampedCurrent + deltaFraction).coerceIn(0f, 1f)
+}
+
+/**
+ * Maps a continuous 0..1 UI volume fraction to Android's discrete stream step while keeping
+ * displayed 0% strictly muted (step 0) and displayed 1%..100% strictly audible (>= step 1).
+ */
+internal fun resolveVolumeStreamStepFromContinuousFraction(
+    volumeFraction: Float,
+    maxVolumeStep: Int,
+): Int {
+    if (maxVolumeStep <= 0) return 0
+    val clamped = volumeFraction.coerceIn(0f, 1f)
+    val displayedPercent = (clamped * 100f).roundToInt().coerceIn(0, 100)
+    if (displayedPercent == 0) return 0
+    return (clamped * maxVolumeStep).roundToInt().coerceIn(1, maxVolumeStep)
+}
+
+/**
+ * Gates window/system brightness writes so the HUD tracks continuously at 120Hz while
+ * avoiding redundant WindowManager IPC and still guaranteeing exact 0% / 100% endpoints.
+ */
+internal fun shouldApplyGestureBrightnessUpdate(
+    targetFraction: Float,
+    lastAppliedFraction: Float,
+    minDelta: Float = 0.01f,
+): Boolean {
+    val clamped = targetFraction.coerceIn(0f, 1f)
+    if (!lastAppliedFraction.isFinite() || lastAppliedFraction < 0f) return true
+    if ((clamped == 0f && lastAppliedFraction > 0f) || (clamped == 1f && lastAppliedFraction < 1f)) {
+        return true
+    }
+    return abs(clamped - lastAppliedFraction) >= minDelta
+}
+
 internal fun shouldTriggerPinchExitFullscreen(
     isFullscreen: Boolean,
     isScreenLocked: Boolean,
@@ -483,7 +543,8 @@ internal fun resolveVerticalGestureMode(
     rightZoneStart: Float,
     portraitSwipeToFullscreenEnabled: Boolean,
     centerSwipeToFullscreenEnabled: Boolean,
-    slideVolumeBrightnessEnabled: Boolean = true
+    slideVolumeBrightnessEnabled: Boolean = true,
+    reverseGesture: Boolean = false,
 ): VideoGestureMode {
     if (!slideVolumeBrightnessEnabled && startX < leftZoneEnd) {
         return VideoGestureMode.None
@@ -491,12 +552,13 @@ internal fun resolveVerticalGestureMode(
     if (!slideVolumeBrightnessEnabled && startX > rightZoneStart) {
         return VideoGestureMode.None
     }
+    val matchesPortraitFullscreenDirection = if (reverseGesture) !isSwipeUp else isSwipeUp
     return when {
         startX < leftZoneEnd -> VideoGestureMode.Brightness
         startX > rightZoneStart -> VideoGestureMode.Volume
         else -> if (
             centerSwipeToFullscreenEnabled ||
-            (!isFullscreen && portraitSwipeToFullscreenEnabled && isSwipeUp)
+            (!isFullscreen && portraitSwipeToFullscreenEnabled && matchesPortraitFullscreenDirection)
         ) {
             VideoGestureMode.SwipeToFullscreen
         } else {
@@ -504,6 +566,15 @@ internal fun resolveVerticalGestureMode(
         }
     }
 }
+
+/**
+ * Use the live player viewport height (floored to a sensible minimum baseline) so inline portrait,
+ * split-screen, and fullscreen brightness/volume drags stay evenly responsive.
+ */
+internal fun resolveVerticalLevelGestureHeightPx(
+    containerHeightPx: Float,
+    minBaselinePx: Float,
+): Float = maxOf(containerHeightPx, minBaselinePx).coerceAtLeast(1f)
 
 /** Inline ambient capture stops while portrait fullscreen owns playback. */
 internal fun shouldCaptureInlineStatusBarAmbientFrame(
@@ -553,6 +624,11 @@ internal fun shouldRunDanmakuRenderWork(
 ): Boolean = pageActive && lifecycleState.isAtLeast(
     playbackWindowMinimumLifecycle(inMultiWindowPlayback, isInPipMode)
 )
+
+internal fun shouldPauseDanmakuForTransition(
+    suppressOverlayControlsForTransition: Boolean,
+    effectiveSharedSurfaceVisible: Boolean,
+): Boolean = suppressOverlayControlsForTransition && !effectiveSharedSurfaceVisible
 
 internal fun shouldPollVideoPlayerProgress(
     controlsVisible: Boolean,
@@ -703,7 +779,7 @@ internal const val LONG_PRESS_CONTINUOUS_SPEED_MIN = 0.5f
 internal const val LONG_PRESS_CONTINUOUS_SPEED_MAX = 5.0f
 internal const val LONG_PRESS_CONTINUOUS_SPEED_STEP = 0.1f
 internal const val LONG_PRESS_CONTINUOUS_SPEED_DEADZONE_DP = 18f
-internal const val LONG_PRESS_CONTINUOUS_SPEED_STEP_DP = 14f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_STEP_DP = 6f
 internal const val LONG_PRESS_CONTINUOUS_SPEED_APPLY_THROTTLE_MS = 55L
 internal const val LONG_PRESS_CONTINUOUS_SPEED_HAPTIC_THROTTLE_MS = 45L
 
@@ -880,6 +956,20 @@ internal fun shouldTriggerPortraitSwipeDownMinimize(
     return totalDragDistanceY >= thresholdPx
 }
 
+internal fun resolvePortraitSwipeDownMinimizeHintFraction(
+    enabled: Boolean,
+    isFullscreen: Boolean,
+    isPortraitFullscreen: Boolean,
+    isInPipMode: Boolean,
+    reverseGesture: Boolean,
+    totalDragDistanceY: Float,
+    thresholdPx: Float,
+): Float {
+    if (!enabled || isFullscreen || isPortraitFullscreen || isInPipMode || reverseGesture) return 0f
+    if (thresholdPx <= 0f || totalDragDistanceY <= 0f) return 0f
+    return (totalDragDistanceY / thresholdPx).coerceIn(0f, 1f)
+}
+
 /** 上滑/下滑触发全屏的拖动阈值；跟随提示与松手判定共用同一距离。 */
 internal val SwipeToFullscreenDragThresholdDp = 50.dp
 internal fun shouldTriggerFullscreenBySwipe(
@@ -897,6 +987,14 @@ internal fun shouldTriggerFullscreenBySwipe(
         if (reverseGesture) isSwipeUp else isSwipeDown
     }
 }
+
+/** 竖屏视频在竖屏内嵌态通过上滑手势进入竖屏全屏；横屏视频或横屏态仍走常规全屏切换。 */
+internal fun shouldEnterPortraitFullscreenBySwipe(
+    isFullscreen: Boolean,
+    isPortraitFullscreen: Boolean,
+    isVerticalVideo: Boolean,
+    isPortraitOrientation: Boolean,
+): Boolean = !isFullscreen && !isPortraitFullscreen && isVerticalVideo && isPortraitOrientation
 
 /**
  * 拖动跟随提示进度 0..1，方向判定与 [shouldTriggerFullscreenBySwipe] 一致：
@@ -1124,9 +1222,26 @@ internal fun resolveGestureLevelOverlayVisualPolicy(
 internal fun resolveNavigationLiveSurfaceTextureEnabled(
     cardTransitionEnabled: Boolean,
     liveSurfaceCardTransitionEnabled: Boolean,
+    sharedContainerActive: Boolean = false,
 ): Boolean {
-    return cardTransitionEnabled && liveSurfaceCardTransitionEnabled
+    return liveSurfaceCardTransitionEnabled && (cardTransitionEnabled || sharedContainerActive)
 }
+
+/** 输出面重建后，历史首帧只能用于恢复进度，当前纹理出画或交接帧就绪才能撤掉封面。 */
+internal fun canRevealFreeDragOutput(
+    surfaceVisible: Boolean,
+    waitForTexture: Boolean,
+    currentFrame: Boolean,
+    handoffFrame: Boolean,
+): Boolean = surfaceVisible && (!waitForTexture || currentFrame || handoffFrame)
+
+/** 仅给自由跟手详情页预留可合成输出。全屏与 HDR 仍由最终输出策略裁决。 */
+internal fun shouldPrepareFreeDragTexture(
+    freeDragDestination: Boolean,
+    isPortraitFullscreen: Boolean,
+    isAudioOnly: Boolean,
+    anime4k: Boolean,
+): Boolean = freeDragDestination && !isPortraitFullscreen && !isAudioOnly && !anime4k
 
 /**
  * Live player sharedElement is only useful when TextureView can own the frame.
@@ -1698,6 +1813,22 @@ internal fun shouldRebindInlineSurfaceAfterPortraitFullscreenExit(
 ): Boolean = wasPortraitFullscreen && !isPortraitFullscreen &&
     shouldBindInlinePlayerView && hasPlayerView
 
+internal enum class PlayerViewportSource { Native, AwaitingPane, Placed }
+
+/** 详情先切换播放模式，外层伴随面板下一次布局才展开或收回，期间的非零尺寸仍属于旧宿主。 */
+internal fun resolvePlayerViewportSource(
+    isFullscreen: Boolean,
+    companionFillsWindow: Boolean?,
+    usePlacedLandscapeViewport: Boolean,
+    usePlacedPortraitViewport: Boolean = false,
+): PlayerViewportSource = when {
+    companionFillsWindow != null && companionFillsWindow != isFullscreen -> PlayerViewportSource.AwaitingPane
+    // 竖向单视频全屏复用详情播放器，窗口方向不变，原生子视图可能仍保留内嵌高度。
+    companionFillsWindow != null || (isFullscreen && (usePlacedLandscapeViewport || usePlacedPortraitViewport)) ->
+        PlayerViewportSource.Placed
+    else -> PlayerViewportSource.Native
+}
+
 /** 大屏横屏全屏直接使用新宿主尺寸；手机旋转和分屏继续等待原生布局。 */
 internal fun shouldUsePlacedLandscapeFullscreenViewport(
     displayContext: AppDisplayContext,
@@ -1750,44 +1881,70 @@ internal fun shouldClearPlayerScreenLock(
     isPortraitFullscreen: Boolean,
 ): Boolean = !isFullscreen || isInPipMode || isPortraitFullscreen
 
+internal enum class PlayerSurfaceRebindMode {
+    SKIP_AFTER_TIMEOUT_ERROR,
+    ASSIGN_PLAYER_TO_VIEW,
+    REASSERT_VIDEO_SURFACE,
+}
+
+internal fun resolvePlayerSurfaceRebindMode(
+    playerViewAlreadyBoundToPlayer: Boolean,
+    hasPlayerTimeoutError: Boolean,
+): PlayerSurfaceRebindMode = when {
+    hasPlayerTimeoutError -> PlayerSurfaceRebindMode.SKIP_AFTER_TIMEOUT_ERROR
+    !playerViewAlreadyBoundToPlayer -> PlayerSurfaceRebindMode.ASSIGN_PLAYER_TO_VIEW
+    else -> PlayerSurfaceRebindMode.REASSERT_VIDEO_SURFACE
+}
+
+/**
+ * 同窗分栏或伴随分栏切换全屏且使用独立 [SurfaceView]（如杜比视界 / HDR）时，
+ * 随全屏宿主状态重建 PlayerView，避免 Android 14–17 下复用 SurfaceView 的 BLAST 图层停留在旧分栏区域。
+ * SDR 同窗全屏走 TextureView、手机旋转全屏不经此重建。
+ */
+internal fun resolveSurfaceViewFullscreenRebuildKey(
+    useTextureSurface: Boolean,
+    isInWindowFullscreenHost: Boolean,
+    companionFillsWindow: Boolean?,
+    isFullscreen: Boolean,
+): Boolean {
+    if (useTextureSurface) return false
+    if (companionFillsWindow != null) return companionFillsWindow
+    return isInWindowFullscreenHost && isFullscreen
+}
+
 internal fun rebindPlayerSurfaceIfNeeded(
     playerView: PlayerView,
     player: Player,
     sdkInt: Int = Build.VERSION.SDK_INT,
     expectedViewport: IntSize = IntSize.Zero,
 ) {
-    val videoSurface = playerView.videoSurfaceView
-    // Android 9/native SurfaceView only: avoid clearing a live decoder output merely to
-    // reassert it. Media3 can synchronously wait when replacing that output with null.
-    // Keep explicit output selection for retained views whose player reference is still
-    // correct but whose surface was taken by another view. TextureView creates an owned
-    // Surface on each assignment, so it and all other API levels retain the recovery path.
-    if (sdkInt == 28 && videoSurface is SurfaceView) {
-        if (playerView.player !== player) {
+    val playerError = player.playerError
+    val hasTimeoutError = playerError != null && com.android.purebilibili.core.player.isPlayerTimeoutFailure(
+        errorMessage = playerError.message,
+        causeClassName = playerError.cause?.javaClass?.name,
+        causeMessage = playerError.cause?.message,
+        errorCode = playerError.errorCode,
+    )
+    when (
+        resolvePlayerSurfaceRebindMode(
+            playerViewAlreadyBoundToPlayer = playerView.player === player,
+            hasPlayerTimeoutError = hasTimeoutError,
+        )
+    ) {
+        PlayerSurfaceRebindMode.SKIP_AFTER_TIMEOUT_ERROR -> return
+        PlayerSurfaceRebindMode.ASSIGN_PLAYER_TO_VIEW -> {
+            // PlayerView.setPlayer 内部会解绑旧播放器并把当前 SurfaceView/TextureView 绑定到新播放器；
+            // 不再先显式 clear 再重复 set，避免叠加 Media3 detachSurfaceTimeoutMs 主线程同步等待。
             playerView.player = player
-        } else {
-            player.setVideoSurfaceView(videoSurface)
         }
-        return
-    }
-    when (videoSurface) {
-        is TextureView -> {
-            player.clearVideoTextureView(videoSurface)
-        }
-        is SurfaceView -> {
-            player.clearVideoSurfaceView(videoSurface)
-        }
-    }
-    if (playerView.player === player) {
-        playerView.player = null
-    }
-    playerView.player = player
-    when (videoSurface) {
-        is TextureView -> {
-            player.setVideoTextureView(videoSurface)
-        }
-        is SurfaceView -> {
-            player.setVideoSurfaceView(videoSurface)
+        PlayerSurfaceRebindMode.REASSERT_VIDEO_SURFACE -> {
+            // 同一 PlayerView 重申视频输出时不再先 clearVideo* 和 player=null 中转：
+            // SurfaceView 指向同一输出时 ExoPlayer 走非阻塞路径且仍触发首帧回调，
+            // TextureView 也只做单次输出替换而非连续三次同步等待。
+            when (val videoSurface = playerView.videoSurfaceView) {
+                is TextureView -> player.setVideoTextureView(videoSurface)
+                is SurfaceView -> player.setVideoSurfaceView(videoSurface)
+            }
         }
     }
     com.android.purebilibili.feature.video.ui.components.schedulePlayerViewViewportRefresh(

@@ -1,4 +1,6 @@
 package com.android.purebilibili.feature.live.components
+import com.android.purebilibili.feature.video.ui.overlay.BindTabletopDetailControls
+import com.android.purebilibili.feature.video.ui.overlay.LocalTabletopDetailControls
 import com.android.purebilibili.core.ui.components.appElasticPress
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -21,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import com.android.purebilibili.feature.video.ui.gesture.detectEdgeSafeVerticalDragGestures
 import com.android.purebilibili.feature.video.ui.gesture.detectPlayerTapGestures
@@ -94,6 +98,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.android.purebilibili.feature.live.rememberLiveChromePalette
 import com.android.purebilibili.feature.live.resolveLivePlayerControlVisualSpec
@@ -196,13 +202,26 @@ private enum class LiveGestureZone {
     Volume,
     FullscreenToggle
 }
+
+@Immutable
+data class LivePlayerSubtitle(
+    val host: String = "",
+    val watched: String = "",
+    val duration: String = "",
+    val rank: String = "",
+) {
+    val hasContent: Boolean get() = host.isNotBlank() || watched.isNotBlank() ||
+        duration.isNotBlank() || rank.isNotBlank()
+}
+
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun LivePlayerControls(
     isPlaying: Boolean,
     isFullscreen: Boolean,
     showTopBar: Boolean = true,
     title: String,
-    subtitle: String = "",
+    subtitleContent: @Composable () -> LivePlayerSubtitle = { LivePlayerSubtitle() },
     onPlayPause: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onBack: () -> Unit,
@@ -238,8 +257,9 @@ fun LivePlayerControls(
     qualityOptions: List<AppWindowAction> = emptyList(),
     // [新增] 手动线路切换
     onSourceClick: () -> Unit = {},
-    videoScale: Float = 1f,
+    videoScale: () -> Float = { 1f },
     onScale: (Float) -> Unit = {},
+    onPan: (androidx.compose.ui.geometry.Offset, androidx.compose.ui.unit.IntSize) -> Unit = { _, _ -> },
     onResetScale: () -> Unit = {},
     showPipButton: Boolean = false,
     canEnterPip: Boolean = true,
@@ -255,11 +275,15 @@ fun LivePlayerControls(
     // [新增] 点赞连击
     gesturePolicy: LivePlayerGesturePolicy = LivePlayerGesturePolicy.Shared,
     fullscreenGestureReverse: Boolean = false,
+    slideVolumeBrightnessEnabled: Boolean = true,
     captureDanmakuTap: (androidx.compose.ui.geometry.Offset) -> com.android.purebilibili.danmaku.engine.DanmakuClickCapture? = { null },
     onDanmakuInteractionEnabledChange: (Boolean) -> Unit = {},
     // 玻璃调用方显式开启，横竖屏共用材质；原生路径沿用既有尺寸和背景。
     glassEnabled: Boolean = false,
+    onControlsVisibilityChange: (Boolean) -> Unit = {},
+    onControlMenuChange: (Boolean) -> Unit = {},
     onBackdropRequiredChange: (Boolean) -> Unit = {},
+    gestureGlassVisible: MutableState<Boolean>? = null,
     // 手势按请求意图判定方向，旋转尚未完成时重复上滑不会反向取消全屏。
     fullscreenRequested: Boolean = isFullscreen,
 ) {
@@ -267,6 +291,11 @@ fun LivePlayerControls(
     val latestCaptureDanmakuTap by rememberUpdatedState(captureDanmakuTap)
     var isControlsVisible by remember { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
+    DisposableEffect(menuExpanded, onControlMenuChange) {
+        val open = menuExpanded
+        if (open) onControlMenuChange(true)
+        onDispose { if (open) onControlMenuChange(false) }
+    }
     // 全屏锁屏状态（仅 showLockButton 场景生效）
     var isLocked by rememberSaveable { mutableStateOf(false) }
     fun unlockControls() {
@@ -313,8 +342,6 @@ fun LivePlayerControls(
     val audioManager = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager }
     val backIcon = rememberAppBackIcon()
     val commentIcon = rememberAppCommentIcon()
-    val playIcon = rememberAppPlayIcon()
-    val refreshIcon = rememberAppRefreshIcon()
     var gestureKind by remember { mutableStateOf(GestureLevelKind.Volume) }
     var gesturePercent by remember { mutableFloatStateOf(0f) }
     // 中部手势按当前全屏状态决定进入或退出。
@@ -323,7 +350,19 @@ fun LivePlayerControls(
     val latestToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
     val latestFullscreen by rememberUpdatedState(fullscreenRequested)
     val latestFullscreenGestureReverse by rememberUpdatedState(fullscreenGestureReverse)
+    val latestSlideVolumeBrightnessEnabled by rememberUpdatedState(slideVolumeBrightnessEnabled)
     val latestOnScale by rememberUpdatedState(onScale)
+    val latestOnPan by rememberUpdatedState(onPan)
+    val latestScale by rememberUpdatedState(videoScale)
+    val liveScope = rememberCoroutineScope()
+    val liveGestureSensitivity by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getGestureSensitivity(context)
+    }.collectAsStateWithLifecycle(initialValue = 1.0f)
+    val liveSetSystemBrightnessEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSetSystemBrightnessEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val latestGestureSensitivity by rememberUpdatedState(liveGestureSensitivity)
+    val latestSetSystemBrightnessEnabled by rememberUpdatedState(liveSetSystemBrightnessEnabled)
     // 锁定/解锁、双击播放与手势切全屏的状态切换反馈；按钮点击由 LivePlayerIconButton 统一触发。
     val stateHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.PLAYER_GESTURES)
 
@@ -331,6 +370,7 @@ fun LivePlayerControls(
     val effectiveControlsVisible = (isControlsVisible || interactionWindowVisible) && !isLocked
     // 将需求交给页面控制录制周期；锁定时解锁按钮仍消费玻璃背景。
     SideEffect {
+        onControlsVisibilityChange(effectiveControlsVisible)
         onBackdropRequiredChange(effectiveControlsVisible || isLocked || isGestureVisible || menuExpanded || danmakuSettingsVisible)
     }
 
@@ -350,20 +390,45 @@ fun LivePlayerControls(
                     Modifier
                         .pointerInput(Unit) {
                             awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                do {
-                                    val event = awaitPointerEvent()
-                                    if (event.changes.count { it.pressed } >= 2) {
-                                        latestOnScale(event.calculateZoom())
-                                        event.changes.forEach { it.consume() }
+                                awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                                )
+                                var transforming = false
+                                var zoom = 1f
+                                var pan = androidx.compose.ui.geometry.Offset.Zero
+                                while (true) {
+                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                    val count = event.changes.count { it.pressed }
+                                    if (count == 0 || count > 2) break
+                                    if (count != 2) {
+                                        if (transforming) event.changes.forEach { it.consume() }
+                                        zoom = 1f
+                                        pan = androidx.compose.ui.geometry.Offset.Zero
+                                        continue
                                     }
-                                } while (event.changes.any { it.pressed })
+                                    zoom *= event.calculateZoom()
+                                    pan += event.calculatePan()
+                                    if (!transforming) {
+                                        val distance = kotlin.math.abs(zoom - 1f) * event.calculateCentroidSize(useCurrent = false)
+                                        val canPan = latestScale() > 1f && pan.getDistance() > viewConfiguration.touchSlop
+                                        if (distance <= viewConfiguration.touchSlop && !canPan) continue
+                                        transforming = true
+                                        isGestureVisible = false
+                                        gestureZone = LiveGestureZone.None
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                    if (zoom != 1f) latestOnScale(zoom)
+                                    latestOnPan(pan, size)
+                                    zoom = 1f
+                                    pan = androidx.compose.ui.geometry.Offset.Zero
+                                }
                             }
                         }
                         .pointerInput(gesturePolicy.doubleTapPlayback) {
                             detectPlayerTapGestures(
                                 detectDoubleTap = gesturePolicy.doubleTapPlayback,
-                                doubleTapSlopPx = 100.dp.toPx(),
+                                doubleTapSlopPx = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat(),
                                 captureSingleTap = { latestCaptureDanmakuTap(it + controlsWindowOffset) },
                                 onTap = { isControlsVisible = !isControlsVisible },
                                 onDoubleTap = { if (gesturePolicy.doubleTapPlayback) {
@@ -374,8 +439,10 @@ fun LivePlayerControls(
                         }
                         .pointerInput(gesturePolicy.centerDragFullscreen) {
                             // 使用 Float 累积变化量，解决"不跟手"问题
-                            var volumeAccumulator = 0f
+                            var volumeFraction = 0f
+                            var lastAppliedVolumeStep = -1
                             var brightnessAccumulator = 0f
+                            var lastAppliedBrightness = -1f
                             var centerDragAccumulator = 0f
                             var centerDragResolved = false
 
@@ -410,11 +477,13 @@ fun LivePlayerControls(
                                 },
                                 onDragStart = { offset ->
                                     val containerWidth = size.width.toFloat()
+                                    val allowLevelGestures = latestSlideVolumeBrightnessEnabled
                                     // 三分区：左 1/3 亮度、右 1/3 音量、中间 1/3 上下滑切换全屏
                                     gestureZone = when {
-                                        offset.x < containerWidth / 3f -> LiveGestureZone.Brightness
-                                        offset.x > 2f * containerWidth / 3f -> LiveGestureZone.Volume
-                                        gesturePolicy.centerDragFullscreen -> LiveGestureZone.FullscreenToggle
+                                        offset.x < containerWidth / 3f && allowLevelGestures -> LiveGestureZone.Brightness
+                                        offset.x > 2f * containerWidth / 3f && allowLevelGestures -> LiveGestureZone.Volume
+                                        offset.x in (containerWidth / 3f)..(2f * containerWidth / 3f) &&
+                                            gesturePolicy.centerDragFullscreen -> LiveGestureZone.FullscreenToggle
                                         else -> LiveGestureZone.None
                                     }
                                     centerDragAccumulator = 0f
@@ -424,17 +493,27 @@ fun LivePlayerControls(
                                             // 左侧：亮度
                                             val windowAttr = activity?.window?.attributes?.screenBrightness ?: -1f
                                             brightnessAccumulator = if (windowAttr >= 0) {
-                                                windowAttr
+                                                windowAttr.coerceIn(0f, 1f)
                                             } else {
                                                 com.android.purebilibili.core.util.SystemBrightnessController
                                                     .readSystemBrightnessFraction(context)
                                             }
+                                            lastAppliedBrightness = brightnessAccumulator
+                                            gestureKind = GestureLevelKind.Brightness
+                                            gesturePercent = brightnessAccumulator
                                         }
                                         LiveGestureZone.Volume -> {
                                             // 右侧：音量
                                             val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                                             maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                            volumeAccumulator = currentVol.toFloat()
+                                            volumeFraction = if (maxVolume > 0) {
+                                                (currentVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                            } else {
+                                                0f
+                                            }
+                                            lastAppliedVolumeStep = currentVol
+                                            gestureKind = GestureLevelKind.Volume
+                                            gesturePercent = volumeFraction
                                         }
                                         else -> {}
                                     }
@@ -442,6 +521,13 @@ fun LivePlayerControls(
                                         gestureZone == LiveGestureZone.Volume
                                 },
                                 onDragEnd = {
+                                    if (gestureZone == LiveGestureZone.Brightness && latestSetSystemBrightnessEnabled) {
+                                        val finalBrightness = brightnessAccumulator.coerceIn(0f, 1f)
+                                        liveScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.android.purebilibili.core.util.SystemBrightnessController
+                                                .writeSystemBrightnessFraction(context, finalBrightness)
+                                        }
+                                    }
                                     isGestureVisible = false
                                     gestureZone = LiveGestureZone.None
                                 },
@@ -450,46 +536,59 @@ fun LivePlayerControls(
                                     gestureZone = LiveGestureZone.None
                                 },
                                 onVerticalDrag = { _, dragAmount ->
-                                    // 灵敏度基于屏幕高度: 拖动全屏高度 = 100% 调整
-                                    val sensitivity = size.height.toFloat().coerceAtLeast(1f)
-                                    val delta = -dragAmount / sensitivity
+                                    val sensitivity = com.android.purebilibili.feature.video.ui.section
+                                        .resolveVerticalLevelGestureHeightPx(
+                                            containerHeightPx = size.height.toFloat(),
+                                            minBaselinePx = 220.dp.toPx(),
+                                        )
 
                                     when (gestureZone) {
                                         LiveGestureZone.Brightness -> {
-                                            // 调节亮度
-                                            // 亮度范围 0.0 ~ 1.0 (增加拖动系数使调节稍快一点，比如 1.5 倍)
-                                            val targetBrightness = (brightnessAccumulator + delta * 1.5f).coerceIn(0.01f, 1f)
-                                            brightnessAccumulator = targetBrightness // 更新累积值以保持连续性
-
-                                            val lp = activity?.window?.attributes
-                                            lp?.screenBrightness = targetBrightness
-                                            activity?.window?.attributes = lp
+                                            // 调节亮度（保持 0..1 连续丝滑并即时响应反向拖动）
+                                            val targetBrightness = com.android.purebilibili.feature.video.ui.section
+                                                .resolveIncrementalLevelGestureValue(
+                                                    currentFraction = brightnessAccumulator,
+                                                    dragDeltaY = dragAmount,
+                                                    gestureHeightPx = sensitivity,
+                                                    gestureSensitivity = latestGestureSensitivity,
+                                                )
+                                            brightnessAccumulator = targetBrightness
+                                            if (com.android.purebilibili.feature.video.ui.section
+                                                    .shouldApplyGestureBrightnessUpdate(targetBrightness, lastAppliedBrightness)
+                                            ) {
+                                                val lp = activity?.window?.attributes
+                                                lp?.screenBrightness = targetBrightness
+                                                activity?.window?.attributes = lp
+                                                lastAppliedBrightness = targetBrightness
+                                            }
 
                                             gestureKind = GestureLevelKind.Brightness
                                             gesturePercent = targetBrightness
                                         }
                                         LiveGestureZone.Volume -> {
-                                            // 调节音量 (maxVolume 比如 15)
+                                            // 调节音量（连续滑动标尺，仅在离散步进变化时写入 AudioManager）
                                             if (maxVolume > 0) {
-                                                // 音量需要映射到 0~maxVolume
-                                                val targetVolFloat = (volumeAccumulator + delta * maxVolume * 1.2f).coerceIn(0f, maxVolume.toFloat())
-                                                volumeAccumulator = targetVolFloat
+                                                val targetFraction = com.android.purebilibili.feature.video.ui.section
+                                                    .resolveIncrementalLevelGestureValue(
+                                                        currentFraction = volumeFraction,
+                                                        dragDeltaY = dragAmount,
+                                                        gestureHeightPx = sensitivity,
+                                                        gestureSensitivity = latestGestureSensitivity,
+                                                    )
+                                                volumeFraction = targetFraction
 
-                                                val newVolInt = targetVolFloat.toInt()
-                                                val currentVolInt = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-
-                                                if (newVolInt != currentVolInt) {
+                                                val newVolInt = com.android.purebilibili.feature.video.ui.section
+                                                    .resolveVolumeStreamStepFromContinuousFraction(
+                                                        volumeFraction = targetFraction,
+                                                        maxVolumeStep = maxVolume,
+                                                    )
+                                                if (newVolInt != lastAppliedVolumeStep) {
                                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolInt, 0)
-                                                    // 注意：不要在这里重置 volumeAccumulator，否则会丢失小数部分导致卡顿
+                                                    lastAppliedVolumeStep = newVolInt
                                                 }
 
-                                                val volumePercent = if (maxVolume > 0) {
-                                                    newVolInt.toFloat() / maxVolume.toFloat()
-                                                } else {
-                                                    0f
-                                                }
                                                 gestureKind = GestureLevelKind.Volume
-                                                gesturePercent = volumePercent
+                                                gesturePercent = targetFraction
                                             }
                                         }
                                         LiveGestureZone.FullscreenToggle -> {
@@ -526,15 +625,15 @@ fun LivePlayerControls(
             } else {
                 VideoGestureMode.Volume
             },
-            percent = gesturePercent,
+            percentProvider = { gesturePercent },
             glassBackdrop = com.android.purebilibili.feature.video.ui.overlay.LocalPlayerPageBackdrop.current
                 .takeIf { glass },
             glassEnabled = glass,
+            gestureGlassVisible = gestureGlassVisible,
             // 44dp 提示与顶部 34dp 玻璃按钮共用中心线（顶部间距 13dp）。
             glassTopInset = if (isFullscreen) 8.dp else 16.dp,
             glassApplyTopSystemInsets = applyTopSystemBarPadding,
             glassTopSystemInsets = WindowInsets.statusBars,
-            glassContentColorOverride = Color.White,
         )
 
         // 横竖屏共用按钮顺序；短窗口仅把放不下的文字工具收进同一菜单。
@@ -545,7 +644,8 @@ fun LivePlayerControls(
         ) {
             BoxWithConstraints {
                 val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val compactTop = maxWidth < (600 * fontScale).dp
+                val subtitle = if (isFullscreen) subtitleContent() else LivePlayerSubtitle()
+                val compactTop = maxWidth < (600 * fontScale.coerceAtLeast(1f)).dp
                 val showShareButton = maxWidth >= (720 * fontScale).dp
                 Row(
                     modifier = Modifier
@@ -557,10 +657,69 @@ fun LivePlayerControls(
                     horizontalArrangement = Arrangement.spacedBy(if (glass) 6.dp else 0.dp),
                 ) {
                     if (isFullscreen) LivePlayerIconButton(backIcon, stringResource(R.string.w12_back), false, true, onBack, glassShape = CircleShape)
-                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                        AppText(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (isFullscreen && subtitle.isNotBlank()) {
-                            AppText(subtitle, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.appActionClickable(onClick = onOpenRank))
+                    Column(
+                        Modifier.weight(1f).padding(end = 10.dp).then(
+                            if (isFullscreen && subtitle.hasContent) Modifier.appActionClickable(onClick = onOpenRank).heightIn(min = 48.dp)
+                            else Modifier
+                        ),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AppText(
+                                title,
+                                modifier = Modifier.weight(1f, fill = false),
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isFullscreen && subtitle.rank.isNotBlank()) {
+                                AppText(
+                                    subtitle.rank,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (isFullscreen && subtitle.hasContent) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (subtitle.host.isNotBlank()) {
+                                    AppText(
+                                        subtitle.host,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (subtitle.watched.isNotBlank()) {
+                                    AppText(
+                                        subtitle.watched,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (subtitle.duration.isNotBlank()) {
+                                    AppText(
+                                        subtitle.duration,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                     if (isFullscreen && !compactTop) {
@@ -608,7 +767,7 @@ fun LivePlayerControls(
                         compact = true,
                         glassShape = CircleShape,
                         onExpandedChange = { menuExpanded = it },
-                        anchorModifier = if (glass) Modifier.size(PlayerGlassIconButtonSize) else Modifier.size(30.dp),
+                        anchorModifier = if (glass) Modifier.size(PlayerGlassIconButtonSize) else Modifier.size(48.dp),
                         groups = listOf(buildList {
                             if (compactTop) {
                                 if (isFullscreen) add(AppWindowAction(menuSendDm, onClick = onOpenSend))
@@ -638,132 +797,42 @@ fun LivePlayerControls(
                 }
             }
         }
-        AnimatedVisibility(
-            visible = effectiveControlsVisible,
-            enter = fadeIn(), exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomControlsBottomPadding),
-        ) {
-            BoxWithConstraints {
-                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val compact = maxWidth < ((if (glass) 520 else 360) * fontScale).dp
-                val twoRows = isFullscreen && compact
-                val collapseTools = !twoRows && glass && maxWidth < (400 * fontScale).dp
-                val collapseRefresh = !twoRows && glass && maxWidth < (320 * fontScale).dp
-                val buttonSpacing = if (glass) 6.dp else 0.dp
-                val bottomBarModifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (!glass) Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))) else Modifier)
-                    .then(if (applyBottomSystemBarPadding) Modifier.navigationBarsPadding() else Modifier)
-                    .padding(horizontal = 14.dp, vertical = 13.dp)
-                val playbackButtons: @Composable () -> Unit = {
-                    LivePlayerIconButton(if (isPlaying) Icons.Outlined.Pause else playIcon, stringResource(if (isPlaying) R.string.w12_live_ctrl_pause else R.string.w12_live_ctrl_play), false, true, onPlayPause)
-                    if (!collapseRefresh) LivePlayerIconButton(refreshIcon, stringResource(R.string.w12_refresh), false, true, onRefresh)
-                }
-                val danmakuButtons: @Composable () -> Unit = {
-                    if (!collapseTools) LivePlayerIconButton(Icons.Outlined.Block, stringResource(R.string.w12_live_ctrl_block), false, true, onOpenBlockSettings)
-                    LivePlayerDanmakuControls(
-                        enabled = isDanmakuEnabled,
-                        showSettings = isFullscreen || !collapseTools,
-                        onToggle = onToggleDanmaku,
-                        onOpenSettings = onOpenDanmakuSettings,
-                        source = danmakuSettingsSource,
-                    )
-                }
-                val fullscreenButton: @Composable () -> Unit = {
-                    LivePlayerIconButton(
-                        if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                        stringResource(if (isFullscreen) R.string.w12_live_ctrl_exit_fullscreen else R.string.w12_live_ctrl_fullscreen),
-                        false, true, onToggleFullscreen,
-                    )
-                }
-                val pictureMenus: @Composable () -> Unit = {
-                    val anchorSize = Modifier.height(if (glass) 34.dp else 30.dp).widthIn(min = 50.dp, max = 90.dp)
-                    val aspectRatioCd = stringResource(R.string.w12_live_ctrl_aspect_ratio)
-                    LivePlayerActionMenu(
-                        compact = true,
-                        onExpandedChange = { menuExpanded = it },
-                        anchorModifier = anchorSize.semantics { contentDescription = aspectRatioCd },
-                        groups = listOf(videoFitOptions),
-                    ) {
-                        AppText(videoFitDesc, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp), overflow = TextOverflow.Ellipsis)
-                    }
-                    if (qualityOptions.isNotEmpty()) {
-                        val qualityCd = stringResource(R.string.w12_live_ctrl_quality)
-                        LivePlayerActionMenu(
-                            compact = true,
-                            onExpandedChange = { menuExpanded = it },
-                            anchorModifier = anchorSize.semantics { contentDescription = qualityCd },
-                            groups = listOf(qualityOptions),
-                        ) {
-                            AppText(currentQualityDesc, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp), overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                if (twoRows) {
-                    // 窄全屏换行，玻璃和原生控件各自使用已有的触控尺寸。
-                    Column(bottomBarModifier, verticalArrangement = Arrangement.spacedBy(buttonSpacing)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
-                        ) {
-                            playbackButtons()
-                            danmakuButtons()
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(buttonSpacing, Alignment.End),
-                        ) {
-                            pictureMenus()
-                            fullscreenButton()
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = bottomBarModifier,
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
-                    ) {
-                        playbackButtons()
-                        Spacer(Modifier.weight(1f))
-                        danmakuButtons()
-                        if (!compact) {
-                            pictureMenus()
-                        } else {
-                            val actRefresh = stringResource(R.string.w12_refresh)
-                            val actBlock = stringResource(R.string.w12_live_ctrl_block)
-                            val actDmSettings = stringResource(R.string.w12_live_ctrl_dm_settings)
-                            val actAspect = stringResource(R.string.w12_live_ctrl_aspect_fmt, videoFitDesc)
-                            val actQuality = stringResource(R.string.w12_live_ctrl_quality_fmt, currentQualityDesc)
-                            LivePlayerActionMenu(
-                                sourceOverride = danmakuSettingsSource.takeIf { collapseTools },
-                                compact = true,
-                                onExpandedChange = { menuExpanded = it },
-                                anchorModifier = if (glass) Modifier.size(PlayerGlassIconButtonSize) else Modifier.size(30.dp),
-                                groups = listOf(buildList {
-                                    if (collapseRefresh) add(AppWindowAction(actRefresh, onClick = onRefresh))
-                                    if (collapseTools) {
-                                        add(AppWindowAction(actBlock, onClick = onOpenBlockSettings))
-                                        add(AppWindowAction(actDmSettings, onClick = onOpenDanmakuSettings))
-                                    }
-                                    add(AppWindowAction(actAspect, children = videoFitOptions))
-                                    if (qualityOptions.isNotEmpty()) add(AppWindowAction(actQuality, children = qualityOptions))
-                                }),
-                            ) { AppIcon(Icons.Outlined.Tune, stringResource(if (collapseTools) R.string.w12_live_ctrl_player_tools else R.string.w12_live_ctrl_aspect_and_quality), tint = Color.White, modifier = Modifier.size(18.dp)) }
-                        }
-                        fullscreenButton()
-                    }
-                }
-            }
+        val dock = LocalTabletopDetailControls.current?.takeIf { !isFullscreen && !isLocked }
+        val bottomControls: @Composable () -> Unit = {
+            LiveBottomControls(
+                isPlaying = isPlaying,
+                isFullscreen = isFullscreen,
+                applyBottomSystemBarPadding = dock == null && applyBottomSystemBarPadding,
+                onPlayPause = onPlayPause,
+                onRefresh = onRefresh,
+                onToggleFullscreen = onToggleFullscreen,
+                isDanmakuEnabled = isDanmakuEnabled,
+                onToggleDanmaku = onToggleDanmaku,
+                onOpenDanmakuSettings = onOpenDanmakuSettings,
+                danmakuSettingsSource = danmakuSettingsSource,
+                onOpenBlockSettings = onOpenBlockSettings,
+                videoFitDesc = videoFitDesc,
+                videoFitOptions = videoFitOptions,
+                currentQualityDesc = currentQualityDesc,
+                qualityOptions = qualityOptions,
+                onMenuExpandedChange = { menuExpanded = it },
+            )
+        }
+        if (dock != null) {
+            BindTabletopDetailControls(dock, bottomControls)
+        } else {
+            AnimatedVisibility(
+                visible = effectiveControlsVisible,
+                enter = fadeIn(), exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomControlsBottomPadding),
+            ) { bottomControls() }
         }
         if (effectiveControlsVisible && showLockButton) {
             LivePlayerIconButton(Icons.Outlined.LockOpen, stringResource(R.string.w12_live_ctrl_lock), false, true, { isLocked = true }, hapticType = HapticType.MEDIUM, hapticScene = com.android.purebilibili.core.ui.AppHapticScene.PLAYER_GESTURES, glassShape = CircleShape, modifier = Modifier.align(Alignment.CenterStart).padding(start = AppSpacingTokens.Small))
             LivePlayerIconButton(Icons.Outlined.PhotoCamera, stringResource(R.string.w12_live_ctrl_screenshot), false, true, onCaptureScreenshot, glassShape = CircleShape, modifier = Modifier.align(Alignment.CenterEnd).padding(end = AppSpacingTokens.Small))
         }
-        if (effectiveControlsVisible && videoScale != 1f) {
+        val zoomed by remember(videoScale) { androidx.compose.runtime.derivedStateOf { videoScale() != 1f } }
+        if (effectiveControlsVisible && zoomed) {
             LivePlayerGlassDock(
                 enabled = glass,
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = 56.dp),
@@ -793,6 +862,145 @@ fun LivePlayerControls(
                     .align(Alignment.CenterStart)
                     .padding(start = AppSpacingTokens.Large)
             )
+        }
+    }
+}
+
+@Composable
+private fun LiveBottomControls(
+    isPlaying: Boolean,
+    isFullscreen: Boolean,
+    applyBottomSystemBarPadding: Boolean,
+    onPlayPause: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    isDanmakuEnabled: Boolean,
+    onToggleDanmaku: () -> Unit,
+    onOpenDanmakuSettings: () -> Unit,
+    danmakuSettingsSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource?,
+    onOpenBlockSettings: () -> Unit,
+    videoFitDesc: String,
+    videoFitOptions: List<AppWindowAction>,
+    currentQualityDesc: String,
+    qualityOptions: List<AppWindowAction>,
+    onMenuExpandedChange: (Boolean) -> Unit,
+) {
+    val glass = LocalPlayerControlGlassEnabled.current
+    val playIcon = rememberAppPlayIcon()
+    val refreshIcon = rememberAppRefreshIcon()
+    BoxWithConstraints {
+        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val compact = maxWidth < (520 * fontScale.coerceAtLeast(1f)).dp
+        val twoRows = isFullscreen && compact
+        val collapseTools = !twoRows && maxWidth < (400 * fontScale.coerceAtLeast(1f)).dp
+        val collapseRefresh = !twoRows && maxWidth < (320 * fontScale.coerceAtLeast(1f)).dp
+        val buttonSpacing = if (glass) 6.dp else 0.dp
+        val bottomBarModifier = Modifier
+            .fillMaxWidth()
+            .then(if (!glass) Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))) else Modifier)
+            .then(if (applyBottomSystemBarPadding) Modifier.navigationBarsPadding() else Modifier)
+            .padding(horizontal = 14.dp, vertical = 13.dp)
+        val playbackButtons: @Composable () -> Unit = {
+            LivePlayerIconButton(if (isPlaying) Icons.Outlined.Pause else playIcon, stringResource(if (isPlaying) R.string.w12_live_ctrl_pause else R.string.w12_live_ctrl_play), false, true, onPlayPause)
+            if (!collapseRefresh) LivePlayerIconButton(refreshIcon, stringResource(R.string.w12_refresh), false, true, onRefresh)
+        }
+        val danmakuButtons: @Composable () -> Unit = {
+            if (!collapseTools) LivePlayerIconButton(Icons.Outlined.Block, stringResource(R.string.w12_live_ctrl_block), false, true, onOpenBlockSettings)
+            LivePlayerDanmakuControls(
+                enabled = isDanmakuEnabled,
+                showSettings = isFullscreen || !collapseTools,
+                onToggle = onToggleDanmaku,
+                onOpenSettings = onOpenDanmakuSettings,
+                source = danmakuSettingsSource,
+            )
+        }
+        val fullscreenButton: @Composable () -> Unit = {
+            LivePlayerIconButton(
+                if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                stringResource(if (isFullscreen) R.string.w12_live_ctrl_exit_fullscreen else R.string.w12_live_ctrl_fullscreen),
+                false, true, onToggleFullscreen,
+            )
+        }
+        val pictureMenus: @Composable () -> Unit = {
+            val anchorSize = Modifier.height(if (glass) 34.dp else 48.dp).widthIn(min = 50.dp, max = 90.dp)
+            val aspectRatioCd = stringResource(R.string.w12_live_ctrl_aspect_ratio)
+            LivePlayerActionMenu(
+                compact = true,
+                onExpandedChange = onMenuExpandedChange,
+                anchorModifier = anchorSize.semantics { contentDescription = aspectRatioCd },
+                groups = listOf(videoFitOptions),
+            ) {
+                AppText(videoFitDesc, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp), overflow = TextOverflow.Ellipsis)
+            }
+            if (qualityOptions.isNotEmpty()) {
+                val qualityCd = stringResource(R.string.w12_live_ctrl_quality)
+                LivePlayerActionMenu(
+                    compact = true,
+                    onExpandedChange = onMenuExpandedChange,
+                    anchorModifier = anchorSize.semantics { contentDescription = qualityCd },
+                    groups = listOf(qualityOptions),
+                ) {
+                    AppText(currentQualityDesc, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp), overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (twoRows) {
+            // 窄全屏换行，玻璃和原生控件各自使用已有的触控尺寸。
+            Column(bottomBarModifier, verticalArrangement = Arrangement.spacedBy(buttonSpacing)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+                ) {
+                    playbackButtons()
+                    danmakuButtons()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(buttonSpacing, Alignment.End),
+                ) {
+                    pictureMenus()
+                    fullscreenButton()
+                }
+            }
+        } else {
+            Row(
+                modifier = bottomBarModifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+            ) {
+                playbackButtons()
+                Spacer(Modifier.weight(1f))
+                danmakuButtons()
+                if (!compact) {
+                    pictureMenus()
+                } else {
+                    val actRefresh = stringResource(R.string.w12_refresh)
+                    val actBlock = stringResource(R.string.w12_live_ctrl_block)
+                    val actDmSettings = stringResource(R.string.w12_live_ctrl_dm_settings)
+                    val actAspect = stringResource(R.string.w12_live_ctrl_aspect_fmt, videoFitDesc)
+                    val actQuality = stringResource(R.string.w12_live_ctrl_quality_fmt, currentQualityDesc)
+                    LivePlayerActionMenu(
+                        sourceOverride = danmakuSettingsSource.takeIf { collapseTools },
+                        compact = true,
+                        onExpandedChange = onMenuExpandedChange,
+                        anchorModifier = if (glass) Modifier.size(PlayerGlassIconButtonSize) else Modifier.size(48.dp),
+                        groups = listOf(buildList {
+                            if (collapseRefresh) add(AppWindowAction(actRefresh, onClick = onRefresh))
+                            if (collapseTools) {
+                                add(AppWindowAction(actBlock, onClick = onOpenBlockSettings))
+                                add(AppWindowAction(actDmSettings, onClick = onOpenDanmakuSettings))
+                            }
+                            add(AppWindowAction(actAspect, children = videoFitOptions))
+                            if (qualityOptions.isNotEmpty()) add(AppWindowAction(actQuality, children = qualityOptions))
+                        }),
+                    ) { AppIcon(Icons.Outlined.Tune, stringResource(if (collapseTools) R.string.w12_live_ctrl_player_tools else R.string.w12_live_ctrl_aspect_and_quality), tint = Color.White, modifier = Modifier.size(18.dp)) }
+                }
+                fullscreenButton()
+            }
         }
     }
 }

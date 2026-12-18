@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import com.android.purebilibili.feature.video.subtitle.rememberPiliSubtitleTools
 import com.android.purebilibili.feature.video.subtitle.PiliExternalSubtitleOverlay
 import com.android.purebilibili.feature.video.player.rememberPiliVideoContentActions
+import com.android.purebilibili.feature.video.screen.findActivity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.draw.clip
@@ -143,6 +144,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.android.purebilibili.core.store.BottomProgressBehavior
 import com.android.purebilibili.core.store.PlaybackCompletionBehavior
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.VideoDetailSettingsCache
 import com.android.purebilibili.feature.video.screen.resolveVideoDetailSystemBarsVisibilityPolicy
 import com.android.purebilibili.core.store.player.PlayerSettingsStore
 import com.android.purebilibili.core.ui.adaptive.MotionTier
@@ -204,6 +206,7 @@ import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.feature.video.ui.components.localizedDisplayName
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 internal fun shouldShowEpisodeEntryFromVideoData(
     relatedVideosCount: Int,
@@ -462,9 +465,10 @@ internal fun shouldAutoHideInlineControlsAfterDelay(
 
 internal fun shouldCancelSeekScrubWhenControlsHidden(
     controlsVisible: Boolean,
-    isSeekScrubbing: Boolean
+    isSeekScrubbing: Boolean,
+    tabletopControlsVisible: Boolean = false,
 ): Boolean {
-    return !controlsVisible && isSeekScrubbing
+    return !controlsVisible && !tabletopControlsVisible && isSeekScrubbing
 }
 
 internal fun resolveDisplayedOnlineCount(
@@ -529,6 +533,7 @@ private fun VideoPlayerOverlayContent(
     val cid = state.cid
     val videoOwnerName = state.videoOwnerName
     val videoOwnerFace = state.videoOwnerFace
+    val videoOwnerMid = state.videoOwnerMid
     val videoDuration = state.videoDuration
     val videoTitle = state.videoTitle
     val currentAid = state.currentAid
@@ -867,16 +872,44 @@ private fun VideoPlayerOverlayContent(
         )
     }
     val configuration = LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val displayContext = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current.displayContext
+    val hostActivity = remember(context) { context.findActivity() }
+    val isInMultiWindowOrFloatingMode = remember(
+        hostActivity,
+        displayContext,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    ) {
+        hostActivity?.let {
+            com.android.purebilibili.feature.video.screen.isActivityInMultiWindowOrFloatingMode(
+                activity = it,
+                displayContext = displayContext,
+            )
+        } ?: displayContext.isInMultiWindowMode
+    }
     val viewportIsLandscape = playerBoundsInWindow?.let { it.width > it.height }
         ?: (configuration.screenWidthDp > configuration.screenHeightDp)
+    val viewportHeightDp = playerBoundsInWindow?.let { bounds ->
+        with(density) { bounds.height.toDp().value.toInt() }
+    } ?: configuration.screenHeightDp
     // 竖屏页面的内嵌视频与竖屏全屏共用精简策略；宽屏视频视口不能代表页面方向。
-    val hideCenterPlayback = rememberHideCenterPlayback()
-    val simplifiedPortraitChrome = if (isFullscreen) !viewportIsLandscape else
-        configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-    val portraitFullscreenChrome = isFullscreen && simplifiedPortraitChrome
+    val chromeSettings = remember(context) {
+        VideoDetailSettingsCache.get(context).player
+    }.collectAsStateWithLifecycle().value
+    val hideCenterPlayback = chromeSettings?.hideCenterPlayback ?: true
+    val overlayChromeMode = resolveVideoPlayerOverlayChromeMode(
+        isFullscreen = isFullscreen,
+        viewportIsLandscape = viewportIsLandscape,
+        configurationIsPortrait = configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT,
+        isInMultiWindowOrFloatingMode = isInMultiWindowOrFloatingMode,
+        viewportHeightDp = viewportHeightDp,
+    )
+    val simplifiedPortraitChrome = overlayChromeMode.simplifiedPortraitChrome
+    val portraitFullscreenChrome = overlayChromeMode.portraitFullscreenChrome
     val customizeFullscreenMoreMenu = isFullscreen && viewportIsLandscape
     val fullscreenMenuConfiguration = if (customizeFullscreenMoreMenu) {
-        rememberPlayerMenuConfiguration(PlayerMenuStore.FULLSCREEN)
+        chromeSettings?.fullscreenMenu
     } else null
     val bottomControlPlacements = fullscreenMenuConfiguration?.bottomControlPlacements.orEmpty()
     val qualityOnlyInMore = bottomControlPlacements[FullscreenMoreMenuEntry.QUALITY.id] == PlayerBottomControlPlacement.MORE_MENU
@@ -940,17 +973,10 @@ private fun VideoPlayerOverlayContent(
     var playbackIssueSignal by insightDiagnosticState.playbackIssueSignalState
     var dismissedPlaybackIssueTypes by insightDiagnosticState.dismissedPlaybackIssueTypesState
     val exportDiagnosticReport = insightDiagnosticState.exportDiagnosticReport
-    val overlaySettings by remember(context) {
-        SettingsManager.getPlayerOverlaySettings(context)
-    }.collectAsStateWithLifecycle(
-        initialValue = remember(context) {
-            SettingsManager.PlayerOverlaySettings(
-                immersiveVideoPageStatusBar = SettingsManager.getHideVideoPageStatusBarSync(context),
-            )
-        },
-    )
-    val showFullscreenLockButton = overlaySettings.showFullscreenLockButton
-    val showFullscreenScreenshotButton = overlaySettings.showFullscreenScreenshotButton
+    val overlaySettings = chromeSettings?.overlay ?: remember { SettingsManager.PlayerOverlaySettings() }
+    val chromeReady = chromeSettings != null
+    val showFullscreenLockButton = chromeReady && overlaySettings.showFullscreenLockButton
+    val showFullscreenScreenshotButton = chromeReady && overlaySettings.showFullscreenScreenshotButton
     val showFullscreenBatteryLevel = overlaySettings.showFullscreenBatteryLevel
     val showFullscreenTime = overlaySettings.showFullscreenTime
     val showFullscreenActionItems = overlaySettings.showFullscreenActionItems
@@ -1125,8 +1151,11 @@ private fun VideoPlayerOverlayContent(
     val progressSamplingActive = com.android.purebilibili.feature.video.ui.overlay
         .rememberPlayerProgressSamplingActive()
     // 无任何可见进度消费者（控条隐藏且底条/常驻章节/缓冲/诊断均关闭）时停止周期轮询，仅待交互唤起。
+    val detailControls = LocalTabletopDetailControls.current?.takeIf {
+        !isFullscreen && !isScreenLocked && !danmakuComposerVisible && !state.suppressTransientOverlaysForTransition
+    }
     val hasVisibleProgressConsumer =
-        (isVisible && !isScreenLocked && !danmakuComposerVisible) ||
+        detailControls != null || (isVisible && !isScreenLocked && !danmakuComposerVisible) ||
             (!danmakuComposerVisible && shouldShowPersistentBottomProgressBar(
                 controlsVisible = isVisible,
                 isFullscreen = isFullscreen,
@@ -1146,7 +1175,7 @@ private fun VideoPlayerOverlayContent(
         bvid = bvid,
         cid = cid,
         videoDuration = videoDuration,
-        controlsVisible = isVisible,
+        controlsVisible = isVisible || detailControls != null,
         samplingActive = progressSamplingActive && progressInViewport &&
             state.progressSamplingActive && hasVisibleProgressConsumer,
         hasPendingSeekResume = hasPendingSeekResume,
@@ -1200,6 +1229,7 @@ private fun VideoPlayerOverlayContent(
             themePrimary = themePrimary
         )
     }
+    val playbackNetworkSpeedBytesPerSecond = rememberPlaybackNetworkSpeed(player)
 
     val playerMenuVisible = showPortraitMore || showPortraitMoreEditor || showPortraitAiSummarySheet || portraitControlMenuRequest != null || pendingVideoShare != null || bottomControlFloatingPanelVisible || showQualityMenu ||
         showSpeedMenu || showRatioMenu || showEpisodeMenu || showEpisodeSourceMenu ||
@@ -1246,10 +1276,11 @@ private fun VideoPlayerOverlayContent(
         }
     }
 
-    LaunchedEffect(isVisible, isSeekScrubbing) {
+    LaunchedEffect(isVisible, isSeekScrubbing, detailControls) {
         if (
             shouldCancelSeekScrubWhenControlsHidden(
                 controlsVisible = isVisible,
+                tabletopControlsVisible = detailControls != null,
                 isSeekScrubbing = isSeekScrubbing
             )
         ) {
@@ -1313,10 +1344,7 @@ private fun VideoPlayerOverlayContent(
             playPlayerFromUserAction(player)
             isPlaying = true
         } else {
-            applyPlaybackButtonUserAction(
-                player = player,
-                isShowingPauseIcon = isPlaying
-            )
+            applyPlaybackButtonUserAction(player = player)
             isPlaying = resolveOverlayPlaybackButtonPlayingState(
                 isPlaying = player.isPlaying,
                 playWhenReady = player.playWhenReady,
@@ -1368,6 +1396,107 @@ private fun VideoPlayerOverlayContent(
         }
     }
 
+    val openEpisodeSelection: () -> Unit = {
+        showCollectionOnly = false
+        if (hasExternalPlaylist && pages.size > 1) {
+            showEpisodeSourceMenu = true
+        } else if (hasExternalPlaylist) {
+            onExternalPlaylistClick()
+        } else if (hasEpisodeEntry) {
+            onDismissEndDrawer()
+            if (landscapeCommentPanelVisible) onLandscapeCommentClick?.invoke()
+            showVideoSettings = false
+            showEpisodeMenu = true
+        }
+    }
+    val bottomControls: @Composable () -> Unit = {
+        CompositionLocalProvider(
+            LocalVideoProgressScrubbingConfig provides VideoProgressScrubbingConfig(
+                fineScrubbingEnabled = overlaySettings.progressFineScrubbingEnabled,
+                snapAndOriginCancelEnabled = overlaySettings.progressSnapAndOriginCancelEnabled,
+                relativeDragEnabled = overlaySettings.progressRelativeDragEnabled,
+            )
+        ) {
+            key(player, bvid, cid) {
+                BottomControlBar(
+                    showPlayPauseButton = detailControls != null || hideCenterPlayback || portraitFullscreenChrome,
+                    isPlaying = effectiveIsPlaying,
+                    onPlayPauseClick = { togglePlayPause() },
+                    simplifiedPortrait = simplifiedPortraitChrome,
+                    portraitFullscreenChrome = portraitFullscreenChrome,
+                    danmakuEnabled = danmakuEnabled,
+                    onDanmakuToggle = onDanmakuToggle,
+                    onSendDanmakuClick = onDanmakuInputClick,
+                    menuRequest = portraitControlMenuRequest,
+                    onMenuRequestConsumed = { portraitControlMenuRequest = null },
+                    onActionBoundsChanged = { action, bounds -> actionAnchorBounds[action] = bounds },
+                    onActionSourceChanged = { action, source -> actionSources[action] = source },
+                    viewportWidthDpOverride = viewportWidthDpOverride,
+                    viewportIsLandscape = viewportIsLandscape,
+                    progressProvider = progressProvider,
+                    isFullscreen = isFullscreen,
+                    currentSpeed = currentSpeed,
+                    currentRatio = currentAspectRatio,
+                    onSeek = commitSeek,
+                    onChapterSeek = commitChapterSeek,
+                    onSeekStart = onSeekStart,
+                    onSeekDragStart = onSeekDragStart,
+                    onSeekDragUpdate = onSeekDragUpdate,
+                    onSeekDragCancel = onSeekDragCancel,
+                    seekPositionProvider = seekPositionProvider,
+                    isSeekScrubbing = isSeekScrubbing,
+                    onSpeedClick = openSpeedMenu,
+                    showFullscreenSpeedAction = !speedOnlyInMore,
+                    onPortraitFullscreen = onPortraitFullscreen,
+                    onRatioClick = { showRatioMenu = true },
+                    onPreviousEpisodeClick = { navigateEpisode(forward = false) },
+                    onNextEpisodeClick = { navigateEpisode(forward = true) },
+                    onEpisodeClick = openEpisodeSelection,
+                    hasEpisodeEntry = hasEpisodeEntry,
+                    onToggleFullscreen = onToggleFullscreen,
+                    subtitleControlState = subtitleControlState,
+                    subtitleControlCallbacks = subtitleControlCallbacks,
+                    aiAudioInfo = aiAudioInfo,
+                    currentAudioLang = currentAudioLang,
+                    onAudioLangChange = onAudioLangChange,
+                    anime4kEnabled = anime4kEnabled,
+                    // This detail/pager entry hosts UGC. PiliPlus reserves the footer
+                    // shader shortcut for animated PGC (types 1/4); UGC keeps it in More.
+                    anime4kAvailable = false,
+                    videoEnhancementAlgorithm = videoEnhancementAlgorithm,
+                    anime4kPreset = anime4kPreset,
+                    onAnime4kToggle = onAnime4kToggle,
+                    onVideoEnhancementAlgorithmChange = onVideoEnhancementAlgorithmChange,
+                    onAnime4kPresetChange = onAnime4kPresetChange,
+                    currentQualityLabel = currentQualityLabel,
+                    onQualityClick = openQualityMenu,
+                    showFullscreenQualityAction = !qualityOnlyInMore,
+                    onBottomActionOverflow = if (customizeFullscreenMoreMenu) ({ overflow ->
+                        // 原生侧面板可能临时压缩播放器，保留打开菜单前的可用入口。
+                        if (!showVideoSettings) bottomActionOverflow = overflow
+                    }) else null,
+                    videoshotData = videoshotData,
+                    viewPoints = viewPoints,
+                    sponsorMarkers = sponsorMarkers,
+                    pbpRidgeSamples = pbpRidgeSamples,
+                    abLoopPointAMs = state.abLoopState.pointAMs,
+                    abLoopPointBMs = state.abLoopState.pointBMs,
+                    heatmapEnabled = showHeatmap,
+                    onHeatmapToggle = { showHeatmap = !showHeatmap },
+                    showViewPoints = showViewPointMarkers,
+                    showChapterSegmentBar = detailControls == null,
+                    onViewPointsToggle = { onChapterVisibilityChange(!showViewPointMarkers) },
+                    onChapterClick = { showChapterList = true },
+                    onToggleChapterBarPosition = null,
+                    onFloatingPanelVisibilityChange = { bottomControlFloatingPanelVisible = it },
+                )
+            }
+        }
+    }
+    if (detailControls != null) {
+        BindTabletopDetailControls(detailControls, bottomControls)
+        LaunchedEffect(detailControls) { onBottomControlsSizeChanged(0) }
+    }
     Box(
         modifier = Modifier
             .then(autoHide?.focusModifier ?: Modifier)
@@ -1375,7 +1504,7 @@ private fun VideoPlayerOverlayContent(
             .onVisibilityChanged(minFractionVisible = 0f) { progressInViewport = it }
             .playerActionBounds { playerBoundsInWindow = it },
     ) {
-        val subtitleChromeHeightSeed = with(androidx.compose.ui.platform.LocalDensity.current) {
+        val subtitleChromeHeightSeed = if (detailControls != null) 0 else with(androidx.compose.ui.platform.LocalDensity.current) {
             piliPlayerBottomControlsHeightDp(
                 hasChapters = showViewPointMarkers && viewPoints.isNotEmpty(),
                 compactInline = !isFullscreen && configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT,
@@ -1408,8 +1537,8 @@ private fun VideoPlayerOverlayContent(
         val tabletopLowerTop = com.android.purebilibili.core.util.LocalTabletopLowerControlTopDp.current
             ?: tabletopUpperHeight
         val tabletopDeckActive = isFullscreen && !simplifiedPortraitChrome && tabletopUpperHeight != null
-        val showUpperPlayerChrome = isVisible && !isScreenLocked && !danmakuComposerVisible
-        val showLowerPlayerChrome = (isVisible || tabletopDeckActive) && !isScreenLocked && !danmakuComposerVisible
+        val showUpperPlayerChrome = chromeReady && isVisible && !isScreenLocked && !danmakuComposerVisible
+        val showLowerPlayerChrome = chromeReady && (isVisible || tabletopDeckActive) && !isScreenLocked && !danmakuComposerVisible
         // --- 1. 顶部渐变遮罩 ---
         AnimatedVisibility(
             visible = isVisible,
@@ -1448,7 +1577,7 @@ private fun VideoPlayerOverlayContent(
 
         // --- 2. 底部渐变遮罩 ---
         AnimatedVisibility(
-            visible = isVisible && !tabletopDeckActive,
+            visible = isVisible && !tabletopDeckActive && detailControls == null,
             enter = fadeIn(OverlayChromeFadeSpec),
             exit = fadeOut(OverlayChromeFadeSpec),
             modifier = Modifier
@@ -1472,7 +1601,7 @@ private fun VideoPlayerOverlayContent(
         }
 
         // 控件隐藏时保留底部细进度条，便于持续感知当前播放进度
-        if (!danmakuComposerVisible &&
+        if (detailControls == null && !danmakuComposerVisible &&
             shouldShowPersistentBottomProgressBar(
                 controlsVisible = isVisible || showLowerPlayerChrome,
                 isFullscreen = isFullscreen,
@@ -1550,7 +1679,7 @@ private fun VideoPlayerOverlayContent(
                     onTopShortcutCapacityChanged = if (customizeFullscreenMoreMenu) ({ topShortcutFits = it }) else null,
                     simplifiedPortrait = simplifiedPortraitChrome,
                     authorKey = bvid,
-                    authorName = if (portraitFullscreenChrome) "" else videoOwnerName,
+                    authorName = if (simplifiedPortraitChrome) "" else videoOwnerName,
                     authorFace = state.videoOwnerFace,
                     isFollowing = state.isFollowed,
                     followStatusKnown = state.followStatusKnown,
@@ -1634,7 +1763,7 @@ private fun VideoPlayerOverlayContent(
                 )
                 }
                 // 横屏顶部快捷键开关不控制竖屏互动栏。
-                val showPortraitEngagementRail = isFullscreen && simplifiedPortraitChrome && bvid.isNotBlank()
+                val showPortraitEngagementRail = portraitFullscreenChrome && bvid.isNotBlank()
                 if (showPortraitEngagementRail) {
                     Box(
                         modifier = Modifier.fillMaxSize().layout { measurable, constraints ->
@@ -1676,20 +1805,7 @@ private fun VideoPlayerOverlayContent(
                         }
                     }
                 }
-                val openEpisodeSelection: () -> Unit = {
-                    showCollectionOnly = false
-                    if (hasExternalPlaylist && pages.size > 1) {
-                        showEpisodeSourceMenu = true
-                    } else if (hasExternalPlaylist) {
-                        onExternalPlaylistClick()
-                    } else if (hasEpisodeEntry) {
-                        onDismissEndDrawer()
-                        if (landscapeCommentPanelVisible) onLandscapeCommentClick?.invoke()
-                        showVideoSettings = false
-                        showEpisodeMenu = true
-                    }
-                }
-                Column(
+                if (detailControls == null) Column(
                     modifier = Modifier.align(Alignment.BottomStart)
                         .onSizeChanged {
                             subtitleChromeHeightPx = it.height
@@ -1708,6 +1824,7 @@ private fun VideoPlayerOverlayContent(
                                 title = chromeTitle,
                                 authorName = videoOwnerName,
                                 authorFace = state.videoOwnerFace,
+                                authorMid = videoOwnerMid,
                                 isFollowing = state.isFollowed,
                                 followStatusKnown = state.followStatusKnown,
                                 onFollowClick = actions.onToggleFollow,
@@ -1724,6 +1841,7 @@ private fun VideoPlayerOverlayContent(
                                     showEpisodeMenu = true
                                 },
                                 onAuthorClick = actions.onOpenAuthorPreview,
+                                onOpenLiveRoom = actions.onOpenLiveRoom,
                                 onOpenDetails = actions.onOpenVideoDetails,
                                 modifier = Modifier
                                     .windowInsetsPadding(playerControlHorizontalInsets(true, true))
@@ -1739,87 +1857,7 @@ private fun VideoPlayerOverlayContent(
                     Box(
                         modifier = Modifier.onSizeChanged { bottomControlBarHeightPx = it.height },
                     ) {
-                        CompositionLocalProvider(
-                            LocalVideoProgressScrubbingConfig provides VideoProgressScrubbingConfig(
-                                fineScrubbingEnabled = overlaySettings.progressFineScrubbingEnabled,
-                                snapAndOriginCancelEnabled = overlaySettings.progressSnapAndOriginCancelEnabled,
-                                relativeDragEnabled = overlaySettings.progressRelativeDragEnabled,
-                            )
-                        ) {
-                        key(player, bvid, cid) {
-                            BottomControlBar(
-                            showPlayPauseButton = hideCenterPlayback || portraitFullscreenChrome,
-                            isPlaying = effectiveIsPlaying,
-                            onPlayPauseClick = { togglePlayPause() },
-                            simplifiedPortrait = simplifiedPortraitChrome,
-                            danmakuEnabled = danmakuEnabled,
-                            onDanmakuToggle = onDanmakuToggle,
-                            onSendDanmakuClick = onDanmakuInputClick,
-                            menuRequest = portraitControlMenuRequest,
-                            onMenuRequestConsumed = { portraitControlMenuRequest = null },
-                            onActionBoundsChanged = { action, bounds -> actionAnchorBounds[action] = bounds },
-                            onActionSourceChanged = { action, source -> actionSources[action] = source },
-                            viewportWidthDpOverride = viewportWidthDpOverride,
-                            viewportIsLandscape = viewportIsLandscape,
-                            progressProvider = progressProvider,
-                            isFullscreen = isFullscreen,
-                            currentSpeed = currentSpeed,
-                            currentRatio = currentAspectRatio,
-                            onSeek = commitSeek,
-                            onChapterSeek = commitChapterSeek,
-                            onSeekStart = onSeekStart,
-                            onSeekDragStart = onSeekDragStart,
-                            onSeekDragUpdate = onSeekDragUpdate,
-                            onSeekDragCancel = onSeekDragCancel,
-                            seekPositionProvider = seekPositionProvider,
-                            isSeekScrubbing = isSeekScrubbing,
-                            onSpeedClick = openSpeedMenu,
-                            showFullscreenSpeedAction = !speedOnlyInMore,
-                            onPortraitFullscreen = onPortraitFullscreen,
-                            onRatioClick = { showRatioMenu = true },
-                            onPreviousEpisodeClick = { navigateEpisode(forward = false) },
-                            onNextEpisodeClick = { navigateEpisode(forward = true) },
-                            onEpisodeClick = openEpisodeSelection,
-                            hasEpisodeEntry = hasEpisodeEntry,
-                            onToggleFullscreen = onToggleFullscreen,
-                            subtitleControlState = subtitleControlState,
-                            subtitleControlCallbacks = subtitleControlCallbacks,
-                            aiAudioInfo = aiAudioInfo,
-                            currentAudioLang = currentAudioLang,
-                            onAudioLangChange = onAudioLangChange,
-                            anime4kEnabled = anime4kEnabled,
-                            // This detail/pager entry hosts UGC. PiliPlus reserves the footer
-                            // shader shortcut for animated PGC (types 1/4); UGC keeps it in More.
-                            anime4kAvailable = false,
-                            videoEnhancementAlgorithm = videoEnhancementAlgorithm,
-                            anime4kPreset = anime4kPreset,
-                            onAnime4kToggle = onAnime4kToggle,
-                            onVideoEnhancementAlgorithmChange = onVideoEnhancementAlgorithmChange,
-                            onAnime4kPresetChange = onAnime4kPresetChange,
-                            currentQualityLabel = currentQualityLabel,
-                            onQualityClick = openQualityMenu,
-                            showFullscreenQualityAction = !qualityOnlyInMore,
-                            onBottomActionOverflow = if (customizeFullscreenMoreMenu) ({ overflow ->
-                                // 原生侧面板可能临时压缩播放器，保留打开菜单前的可用入口。
-                                if (!showVideoSettings) bottomActionOverflow = overflow
-                            }) else null,
-                            videoshotData = videoshotData,
-                            viewPoints = viewPoints,
-                            sponsorMarkers = sponsorMarkers,
-                            pbpRidgeSamples = pbpRidgeSamples,
-                            abLoopPointAMs = state.abLoopState.pointAMs,
-                            abLoopPointBMs = state.abLoopState.pointBMs,
-                            heatmapEnabled = showHeatmap,
-                            onHeatmapToggle = { showHeatmap = !showHeatmap },
-                            showViewPoints = showViewPointMarkers,
-                            showChapterSegmentBar = true,
-                            onViewPointsToggle = { onChapterVisibilityChange(!showViewPointMarkers) },
-                            onChapterClick = { showChapterList = true },
-                            onToggleChapterBarPosition = null,
-                            onFloatingPanelVisibilityChange = { bottomControlFloatingPanelVisible = it },
-                        )
-                        }
-                        }
+                        bottomControls()
                     }
                 }
             }
@@ -1911,6 +1949,7 @@ private fun VideoPlayerOverlayContent(
             tabletopDeckActive = tabletopDeckActive,
             statusBarBackdropHeight = statusBarBackdropHeight,
             centerLoadingVisualState = centerLoadingVisualState,
+            networkSpeedBytesPerSecond = playbackNetworkSpeedBytesPerSecond,
             progressProvider = progressProvider,
         )
 
@@ -2314,6 +2353,7 @@ private fun BoxScope.OverlaySideAndCenterIndicatorsHost(
     tabletopDeckActive: Boolean = false,
     statusBarBackdropHeight: Dp,
     centerLoadingVisualState: CenterLoadingVisualState,
+    networkSpeedBytesPerSecond: Long?,
     progressProvider: () -> PlayerProgress,
 ) {
     Box(modifier = sideButtonsHostModifier) {
@@ -2324,7 +2364,7 @@ private fun BoxScope.OverlaySideAndCenterIndicatorsHost(
                 exit = fadeOut(OverlayControlFadeSpec),
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .windowInsetsPadding(playerControlHorizontalInsets(isFullscreen, !viewportIsLandscape).only(WindowInsetsSides.Start))
+                    .playerLockSafeArea(playerControlHorizontalInsets(isFullscreen, !viewportIsLandscape))
                     .padding(start = 4.dp),
             ) {
                 FullscreenLockButton(
@@ -2495,6 +2535,7 @@ private fun BoxScope.OverlaySideAndCenterIndicatorsHost(
                 CenterBufferingSlotState.Rebuffering -> {
                     BiliTvBufferingIndicator(
                         tint = centerLoadingVisualState.indicatorColor,
+                        networkSpeedBytesPerSecond = networkSpeedBytesPerSecond,
                         bufferedProvider = { progressProvider().buffered },
                     )
                 }
@@ -2522,6 +2563,14 @@ private fun BoxScope.OverlaySideAndCenterIndicatorsHost(
                                     color = centerLoadingVisualState.secondaryTextColor,
                                     fontSize = (overlayVisualPolicy.qualitySwitchMessageFontSp - 1).sp,
                                     fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            formatPlaybackNetworkSpeed(networkSpeedBytesPerSecond)?.let { speedLabel ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                AppText(
+                                    text = speedLabel,
+                                    color = centerLoadingVisualState.indicatorColor,
+                                    style = MaterialTheme.typography.labelSmall,
                                 )
                             }
                         }
@@ -2599,7 +2648,7 @@ private fun OverlayPortraitMoreMenuHost(
                     action = actions.onDislike,
                 )
             }
-            if (!state.isFullscreen) {
+            if (!portraitFullscreenChrome) {
                 add(
                     PortraitMoreMenuEntry.COIN,
                     currentValue = stringResource(R.string.vp_ov_coined).takeIf { state.isCoined },
@@ -3161,7 +3210,7 @@ private fun OverlaySecondarySheetsHost(
             title = { AppText(stringResource(R.string.vp_ov_enable_sponsor_title)) },
             text = { AppText(stringResource(R.string.vp_ov_enable_sponsor_msg)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     enabled = !enablingSponsorPlugin,
                     onClick = {
                         onEnablingSponsorPluginChange(true)
@@ -3185,7 +3234,7 @@ private fun OverlaySecondarySheetsHost(
                 ) { AppText(stringResource(if (enablingSponsorPlugin) R.string.vp_ov_enabling else R.string.vp_ov_enable)) }
             },
             dismissButton = {
-                AppTextButton(enabled = !enablingSponsorPlugin, onClick = onDismissEnableSponsorPlugin) {
+                AppDialogAction(enabled = !enablingSponsorPlugin, onClick = onDismissEnableSponsorPlugin) {
                     AppText(stringResource(R.string.pb_pip_perm_later))
                 }
             },
@@ -3250,9 +3299,11 @@ private fun BoxScope.OverlayEndDrawerAndAiSummaryHost(
             initialSelectedTab = state.endDrawerInitialTab,
             ownerName = state.videoOwnerName,
             ownerFace = state.videoOwnerFace,
+            ownerMid = state.videoOwnerMid,
             isFollowed = state.isFollowed,
             followStatusKnown = state.followStatusKnown,
             onToggleFollow = actions.onToggleFollow,
+            onOpenLiveRoom = actions.onOpenLiveRoom,
             onVideoClick = { vid, options ->
                 actions.onDismissEndDrawer()
                 actions.onDrawerVideoClick(vid, options)
@@ -3552,11 +3603,13 @@ fun LandscapeEndDrawer(
     // UP Info
     ownerName: String,
     ownerFace: String,
+    ownerMid: Long = 0L,
     // Interaction States
     isFollowed: Boolean,
     followStatusKnown: Boolean,
     // Callbacks
     onToggleFollow: () -> Unit,
+    onOpenLiveRoom: ((String) -> Unit)? = null,
     onVideoClick: (String, android.os.Bundle?) -> Unit,
     hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
@@ -3684,6 +3737,14 @@ fun LandscapeEndDrawer(
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+
+                            if (ownerMid > 0L) {
+                                com.android.purebilibili.feature.video.ui.section.VideoOwnerLiveBadge(
+                                    ownerMid = ownerMid,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                    onOpenLiveRoom = onOpenLiveRoom,
+                                )
+                            }
 
                             Spacer(modifier = Modifier.width(layoutPolicy.headerSpacingDp.dp))
 

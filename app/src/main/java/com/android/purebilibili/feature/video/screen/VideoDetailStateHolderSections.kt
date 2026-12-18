@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.store.AccountSessionStore
 import com.android.purebilibili.core.store.FullscreenMode
+import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.LocalSystemReduceMotion
@@ -247,6 +248,7 @@ internal fun BoxScope.VideoDetailLandscapeCommentPanelHost(
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun VideoDetailTabletLayoutHost(
+    scroll: TabletDetailScroll,
     shouldAvoidHinge: Boolean,
     playerState: VideoPlayerState,
     uiState: VideoPlaybackUiState,
@@ -296,8 +298,7 @@ internal fun VideoDetailTabletLayoutHost(
     primaryContentReady: Boolean,
     commentsContentReady: Boolean,
     relatedContentReady: Boolean,
-    videoAiSummaryEntryEnabled: Boolean,
-    videoNoteEnabled: Boolean,
+    headerSettings: SettingsManager.VideoDetailHeaderSettings?,
     videoNoteDefaultCollapsed: Boolean,
     externalQueueTitle: String,
     externalQueueContent: (@Composable () -> Unit)?,
@@ -320,7 +321,6 @@ internal fun VideoDetailTabletLayoutHost(
     }
     val allowLargeScreenCoverSharedBounds = !hasEnteredHingePartition && !shouldAvoidHinge
     val latestPlayerContent by rememberUpdatedState(playerContent)
-    val latestAnimateBounds by rememberUpdatedState(animatePosturePlayerBounds)
 
     // 避免 BoxWithConstraints（SubcomposeLayout）包裹 movableContentOf：进出全屏或
     // 半折↔全展交接时若跨越子组合边界，会触发 AndroidView.onRelease 重建播放器 Surface。
@@ -351,6 +351,13 @@ internal fun VideoDetailTabletLayoutHost(
     } else {
         fallbackHeightDp
     }
+    // 上下布局的播放器高度直接跟随手指，避免姿态切换动画再次插值。
+    val stackedViewport = !shouldAvoidHinge && remember(resolvedWidthDp, resolvedHeightDp, isVerticalVideo) {
+        resolveLargeScreenVideoMetrics(
+            resolvedWidthDp, resolvedHeightDp, isVerticalVideo, enableVerticalExpand = true,
+        ).mode == LargeScreenVideoLayoutMode.AlmostSquare
+    }
+    val latestAnimateBounds by rememberUpdatedState(animatePosturePlayerBounds && !stackedViewport)
     val hostContext = LocalContext.current
     val fallbackScope = rememberCoroutineScope()
     Box(
@@ -402,6 +409,7 @@ internal fun VideoDetailTabletLayoutHost(
             if (shouldAvoidHinge) {
                 // 半开折痕和展开后的实体铰链都按实际安全区域切分。
                 TabletVideoLayout(
+                    sharedComments = scroll.comments,
                     playerState = playerState,
                     uiState = uiState,
                     detailContentState = detailContentState,
@@ -451,8 +459,7 @@ internal fun VideoDetailTabletLayoutHost(
                     primaryContentReady = primaryContentReady,
                     commentsContentReady = commentsContentReady,
                     relatedContentReady = relatedContentReady,
-                    videoAiSummaryEntryEnabled = videoAiSummaryEntryEnabled,
-                    videoNoteEnabled = videoNoteEnabled,
+                    headerSettings = headerSettings,
                     videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                     externalQueueTitle = externalQueueTitle,
                     externalQueueContent = externalQueueContent,
@@ -462,6 +469,7 @@ internal fun VideoDetailTabletLayoutHost(
                 )
             } else {
                 LargeScreenVideoLayout(
+                    scroll = scroll,
                     windowWidthDp = resolvedWidthDp,
                     windowHeightDp = resolvedHeightDp,
                     modifier = Modifier.fillMaxSize(),
@@ -514,8 +522,7 @@ internal fun VideoDetailTabletLayoutHost(
                     primaryContentReady = primaryContentReady,
                     commentsContentReady = commentsContentReady,
                     relatedContentReady = relatedContentReady,
-                    videoAiSummaryEntryEnabled = videoAiSummaryEntryEnabled,
-                    videoNoteEnabled = videoNoteEnabled,
+                    headerSettings = headerSettings,
                     videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                     externalQueueTitle = externalQueueTitle,
                     externalQueueContent = externalQueueContent,

@@ -99,6 +99,9 @@ import com.android.purebilibili.core.ui.components.LocalContentImageSettings
 import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.util.withBiliImageQuality
 import com.android.purebilibili.core.store.ContentFilterRules
+import com.android.purebilibili.core.store.CommentBlockRuleType
+import com.android.purebilibili.feature.settings.CommentBlockRuleEditor
+import com.android.purebilibili.feature.settings.addCommentBlockRuleWithUndo
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.ui.LocalDetailedCommentTimeEnabled
 import com.android.purebilibili.core.theme.calculateContrastRatio
@@ -673,6 +676,21 @@ internal fun shouldOpenReplyThreadFromRootClick(item: ReplyItem): Boolean {
     return resolveReplyThreadCount(item) > 0
 }
 
+internal enum class ReplyPrimaryTapTarget {
+    Reply,
+    Thread,
+    Default,
+}
+
+internal fun resolveReplyPrimaryTapTarget(
+    hasReplyAction: Boolean,
+    hasThread: Boolean,
+): ReplyPrimaryTapTarget = when {
+    hasReplyAction -> ReplyPrimaryTapTarget.Reply
+    hasThread -> ReplyPrimaryTapTarget.Thread
+    else -> ReplyPrimaryTapTarget.Default
+}
+
 internal fun resolveSubReplyPreviewSummaryLabel(
     replyCount: Int,
     hasUpReply: Boolean,
@@ -783,6 +801,8 @@ internal enum class ReplyActionSheetAction {
     REPLY,
     AI_FEEDBACK,
     BLOCK_USER,
+    BLOCK_COMMENT_KEYWORD,
+    BLOCK_COMMENT_NICKNAME,
     REPORT,
     CHECK_FRAUD,
     TOGGLE_TOP
@@ -790,15 +810,18 @@ internal enum class ReplyActionSheetAction {
 
 /**
  * 长按评论正文只保留与评论内容本身直接相关的操作。
- * 查询作者历史 / 时间样式 / 隐藏回复按钮 / 分享 / 回复仅从右上角三点入口提供。
+ * 查询作者历史 / 时间样式 / 隐藏回复按钮 / 分享仅从右上角三点入口提供。
  */
-private val LONG_PRESS_MENU_ACTIONS: Set<ReplyActionSheetAction> = setOf(
+internal val LONG_PRESS_MENU_ACTIONS: Set<ReplyActionSheetAction> = setOf(
     ReplyActionSheetAction.COPY_ALL,
     ReplyActionSheetAction.FREE_COPY,
     ReplyActionSheetAction.COPY_USERNAME,
     ReplyActionSheetAction.SAVE,
+    ReplyActionSheetAction.REPLY,
     ReplyActionSheetAction.AI_FEEDBACK,
     ReplyActionSheetAction.BLOCK_USER,
+    ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD,
+    ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME,
     ReplyActionSheetAction.REPORT,
     ReplyActionSheetAction.CHECK_FRAUD,
     ReplyActionSheetAction.TOGGLE_TOP,
@@ -814,6 +837,8 @@ internal fun buildReplyActionSheetActions(
     canQueryAuthorHistory: Boolean = false,
     canToggleReplyPreview: Boolean = false,
     canMarkAi: Boolean = false,
+    canBlockCommentKeyword: Boolean = false,
+    canBlockCommentNickname: Boolean = false,
 ): List<ReplyActionSheetAction> {
     return buildList {
         add(ReplyActionSheetAction.COPY_ALL)
@@ -832,6 +857,8 @@ internal fun buildReplyActionSheetActions(
         }
         add(ReplyActionSheetAction.REPLY)
         if (canMarkAi) add(ReplyActionSheetAction.AI_FEEDBACK)
+        if (canBlockCommentKeyword) add(ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD)
+        if (canBlockCommentNickname) add(ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME)
         if (canBlockUser) {
             add(ReplyActionSheetAction.BLOCK_USER)
         }
@@ -867,6 +894,8 @@ private fun resolveReplyActionSheetLabel(
             if (aiConfirmed) R.string.ai_reply_feedback_remove else R.string.ai_reply_feedback_mark,
         )
         ReplyActionSheetAction.BLOCK_USER -> stringResource(R.string.vp_cmt_act_block_user)
+        ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD -> stringResource(R.string.comment_block_add_keyword)
+        ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME -> stringResource(R.string.comment_block_add_nickname)
         ReplyActionSheetAction.REPORT -> stringResource(R.string.vp_cmt_act_report)
         ReplyActionSheetAction.CHECK_FRAUD -> stringResource(R.string.vp_cmt_act_check_fraud)
         ReplyActionSheetAction.TOGGLE_TOP -> topActionLabel.orEmpty()
@@ -1624,6 +1653,15 @@ fun ReplyItemView(
     threadParentUnavailable: Boolean = false,
     onAvatarClick: (String) -> Unit
 ) {
+    if (item.localCommentBlocked) {
+        AppText(
+            text = stringResource(R.string.comment_block_hidden),
+            modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = AppContentColors.secondaryText(),
+        )
+        return
+    }
     val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val replyShareContext = com.android.purebilibili.feature.share.LocalReplyShareContext.current
     var showImagePreview by remember(item.oid, item.rpid) { mutableStateOf(false) }
@@ -1824,6 +1862,17 @@ fun ReplyItemView(
     val openThreadFromRootClick = remember(hideSubPreview, previewRoot) {
         !hideSubPreview && shouldOpenReplyThreadFromRootClick(previewRoot)
     }
+    val primaryTapTarget = resolveReplyPrimaryTapTarget(
+        hasReplyAction = onReplyClick != null,
+        hasThread = openThreadFromRootClick,
+    )
+    val primaryTap = appActionWithFeedback {
+        when (primaryTapTarget) {
+            ReplyPrimaryTapTarget.Reply -> onReplyClick?.invoke()
+            ReplyPrimaryTapTarget.Thread -> onSubClick(previewRoot, 0L)
+            ReplyPrimaryTapTarget.Default -> onClick()
+        }
+    }
     val copyToClipboard = rememberClipboardCopyHandler()
     val blockedUpRepository = remember { BlockedUpRepository.getInstance(context) }
     var showActionSheet by remember(item.rpid) { mutableStateOf(false) }
@@ -1854,15 +1903,6 @@ fun ReplyItemView(
         actionAnchor = point?.let { Rect(it, androidx.compose.ui.geometry.Size(1f, 1f)) }
         showActionSheet = true
     })
-    // 正文单击（AI 标记模式）与长按一样不属于三点入口，只弹出精简菜单。
-    val openBodyTapActions = {
-        actionSheetFromLongPress = true
-        actionCarriedPress = null
-        actionSource = null
-        actionAnchor = null
-        showActionSheet = true
-    }
-
     var showFreeCopyDialog by remember(item.rpid) { mutableStateOf(false) }
     var showReportDialog by remember(item.rpid) { mutableStateOf(false) }
     // [新增] 评论翻译状态：结果由会话级 ReplyTranslationViewModel 缓存，开关只切换显示不重复请求。
@@ -1946,6 +1986,8 @@ fun ReplyItemView(
     }
 
     var confirmBlockUser by remember(item.rpid) { mutableStateOf(false) }
+    var editingBlockKeyword by remember(item.rpid) { mutableStateOf(false) }
+    var editingBlockNickname by remember(item.rpid) { mutableStateOf(false) }
 
     if (showActionSheet) {
         val accountIdentity by TokenManager.accountIdentity.collectAsStateWithLifecycle()
@@ -1987,6 +2029,8 @@ fun ReplyItemView(
             onBlockUser = {
                 confirmBlockUser = true
             },
+            onBlockCommentKeyword = if (item.content.message.isNotBlank()) {{ editingBlockKeyword = true }} else null,
+            onBlockCommentNickname = if (item.member.uname.isNotBlank()) {{ editingBlockNickname = true }} else null,
             onAiFeedback = if (canMarkAi) { confirmed ->
                 val appContext = context.applicationContext
                 com.android.purebilibili.core.coroutines.AppScope.mainScope.launch {
@@ -2004,6 +2048,34 @@ fun ReplyItemView(
             onCheckFraud = {
                 onCheckFraudClick?.invoke()
             }
+        )
+    }
+
+    if (editingBlockKeyword) {
+        CommentBlockRuleEditor(
+            type = CommentBlockRuleType.KEYWORD,
+            initialValue = item.content.message.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
+            singleKeyword = true,
+            onDismiss = { editingBlockKeyword = false },
+            onSave = { entries ->
+                addCommentBlockRuleWithUndo(context, CommentBlockRuleType.KEYWORD, entries.single())
+                editingBlockKeyword = false
+            },
+        )
+    }
+
+    if (editingBlockNickname) {
+        CommentBlockRuleEditor(
+            type = CommentBlockRuleType.NICKNAME,
+            initialValue = item.member.uname.replace('\n', ' ').replace('\r', ' ').trim(),
+            singleKeyword = true,
+            quickEditorTitleRes = R.string.comment_block_add_nickname,
+            quickEditorHintRes = R.string.comment_block_quick_nickname_hint,
+            onDismiss = { editingBlockNickname = false },
+            onSave = { entries ->
+                addCommentBlockRuleWithUndo(context, CommentBlockRuleType.NICKNAME, entries.single())
+                editingBlockNickname = false
+            },
         )
     }
 
@@ -2030,11 +2102,14 @@ fun ReplyItemView(
             title = { AppText(stringResource(R.string.vp_cmt_block_dialog_title)) },
             text = { AppText(stringResource(R.string.vp_cmt_block_dialog_msg, item.member.uname)) },
             confirmButton = {
-                com.android.purebilibili.core.ui.AppDialogAction(onClick = {
-                    confirmBlockUser = false
-                    hatePromptHandled = true
-                    blockReplyUser()
-                }) { AppText(stringResource(R.string.vp_cmt_confirm_block)) }
+                com.android.purebilibili.core.ui.AppDialogAction(
+                    onClick = {
+                        confirmBlockUser = false
+                        hatePromptHandled = true
+                        blockReplyUser()
+                    },
+                    tone = com.android.purebilibili.core.ui.AppDialogActionTone.DESTRUCTIVE,
+                ) { AppText(stringResource(R.string.vp_cmt_confirm_block)) }
             },
             dismissButton = {
                 com.android.purebilibili.core.ui.AppDialogAction(onClick = { confirmBlockUser = false }) { AppText(stringResource(R.string.common_cancel)) }
@@ -2104,17 +2179,7 @@ fun ReplyItemView(
                 else Modifier
             )
             .appCombinedClickable(
-                onClick = appActionWithFeedback {
-                    if (enableAiFeedback) {
-                        openBodyTapActions()
-                    } else if (onReplyClick != null && !hideSubPreview) {
-                        onReplyClick()
-                    } else if (openThreadFromRootClick) {
-                        onSubClick(previewRoot, 0L)
-                    } else {
-                        onClick()
-                    }
-                },
+                onClick = primaryTap,
                 onLongClick = openLongPressActions
             )
     ) {
@@ -2331,12 +2396,7 @@ fun ReplyItemView(
                         onVoteClick = openVote,
                         noteCvidStr = item.noteCvidStr,
                         prefix = contentPrefix,
-                        onLongPress = openLongPressActions,
-                        onPlainTextClick = when {
-                            enableAiFeedback -> appActionWithFeedback(openBodyTapActions)
-                            openThreadFromRootClick -> { { onSubClick(previewRoot, 0L) } }
-                            else -> null
-                        }
+                        onLongPress = openLongPressActions
                     )
 
                     // Images
@@ -3812,6 +3872,8 @@ internal fun ReplyActionSheet(
     onShare: () -> Unit = {},
     onReply: () -> Unit,
     onBlockUser: () -> Unit = {},
+    onBlockCommentKeyword: (() -> Unit)? = null,
+    onBlockCommentNickname: (() -> Unit)? = null,
     onAiFeedback: ((Boolean) -> Unit)? = null,
     onReport: () -> Unit,
     onCheckFraud: () -> Unit = {},
@@ -3846,6 +3908,8 @@ internal fun ReplyActionSheet(
         canBlockUser,
         canCopyUsername,
         canToggleReplyPreview,
+        onBlockCommentKeyword != null,
+        onBlockCommentNickname != null,
         topActionLabel,
         allowedActions,
     ) {
@@ -3859,6 +3923,8 @@ internal fun ReplyActionSheet(
             canQueryAuthorHistory = canQueryAuthorHistory,
             canToggleReplyPreview = canToggleReplyPreview,
             canMarkAi = canMarkAi,
+            canBlockCommentKeyword = onBlockCommentKeyword != null,
+            canBlockCommentNickname = onBlockCommentNickname != null,
         ).filter { action -> allowedActions == null || action in allowedActions }
     }
     val actionItems: @Composable () -> Unit = {
@@ -3902,6 +3968,8 @@ internal fun ReplyActionSheet(
                         ReplyActionSheetAction.REPLY -> onReply()
                         ReplyActionSheetAction.AI_FEEDBACK -> onAiFeedback?.invoke(aiConfirmed != true)
                         ReplyActionSheetAction.BLOCK_USER -> onBlockUser()
+                        ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD -> onBlockCommentKeyword?.invoke()
+                        ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME -> onBlockCommentNickname?.invoke()
                         ReplyActionSheetAction.REPORT -> onReport()
                         ReplyActionSheetAction.CHECK_FRAUD -> onCheckFraud()
                         ReplyActionSheetAction.TOGGLE_TOP -> onToggleTop()

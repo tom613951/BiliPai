@@ -20,6 +20,8 @@ import com.android.purebilibili.core.ui.UserAvatarCornerMarkBadge
 import com.android.purebilibili.core.ui.resolveUserAvatarCornerMark
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
 
 import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appCombinedClickable
@@ -88,6 +90,7 @@ import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.resolveSingleColumnFeedMaxWidth
 import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * 会话行的 lazy item 身份。骨架行与真实会话行共用同一个 contentType，加载完成时
@@ -242,6 +245,11 @@ fun InboxScreen(
                 onRefresh = { viewModel.refresh() },
                 indicatorTopInset = paddingValues.calculateTopPadding()
             ) {
+                val listMotionPhase = rememberAsyncListMotionPhase(
+                    scopeKey = uiState.pageType,
+                    showSkeleton = uiState.isLoading,
+                    contentAvailable = uiState.sessions.isNotEmpty(),
+                )
                 LazyColumn(
                     state = rememberStatusBarLazyListState(),
                     modifier = Modifier.fillMaxSize(),
@@ -273,7 +281,7 @@ fun InboxScreen(
                             ) { index ->
                                 SessionListItemSkeleton(
                                     slotIndex = index,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = asyncListItemMotion(listMotionPhase),
                                 )
                             }
                         }
@@ -353,43 +361,45 @@ fun InboxScreen(
                                         BiliPaiNavKey.Chat(session.talker_id, sessionType = 1)
                                     else -> null
                                 }
-                                CompositionLocalProvider(LocalNavigationControlMotionGroup provides conversationMotionGroup) {
-                                    SessionListItem(
-                                        session = session,
-                                        userInfo = userInfo,
-                                        conversationTarget = conversationTarget,
-                                        onClick = {
-                                            val userName = InboxUserInfoResolver.resolveDisplayName(
-                                                cached = userInfo,
-                                                session = session
-                                            )
-                                            val entry = viewModel.entry(session)
-                                            if (!viewModel.openFolder(session)) {
-                                                when {
-                                                    entry?.systemNotice == true -> onTopItemClick(MessageCenterDestination.SystemNotice)
-                                                    entry?.isPrivate == true -> onSessionClick(session.talker_id, 1, userName)
-                                                    !entry?.chatUrl.isNullOrBlank() -> onOpenLink(entry.chatUrl)
-                                                    session.talker_id > 0 -> onSessionClick(session.talker_id, session.session_type, userName)
+                                Box(modifier = asyncListItemMotion(listMotionPhase)) {
+                                    CompositionLocalProvider(LocalNavigationControlMotionGroup provides conversationMotionGroup) {
+                                        SessionListItem(
+                                            session = session,
+                                            userInfo = userInfo,
+                                            conversationTarget = conversationTarget,
+                                            onClick = {
+                                                val userName = InboxUserInfoResolver.resolveDisplayName(
+                                                    cached = userInfo,
+                                                    session = session
+                                                )
+                                                val entry = viewModel.entry(session)
+                                                if (!viewModel.openFolder(session)) {
+                                                    when {
+                                                        entry?.systemNotice == true -> onTopItemClick(MessageCenterDestination.SystemNotice)
+                                                        entry?.isPrivate == true -> onSessionClick(session.talker_id, 1, userName)
+                                                        !entry?.chatUrl.isNullOrBlank() -> onOpenLink(entry.chatUrl)
+                                                        session.talker_id > 0 -> onSessionClick(session.talker_id, session.session_type, userName)
+                                                    }
                                                 }
-                                            }
-                                        },
-                                        onAvatarClick = imEntry
-                                            ?.takeIf { it.isPrivate }
-                                            ?.profileMid
-                                            ?.takeIf { mid -> mid > 0L && userInfo?.hasSpaceProfile != false }
-                                            ?.let { mid -> { onOpenLink("bilibili://space/$mid") } },
-                                        onRemove = { pendingRemoveSession = session },
-                                        onMarkRead = { viewModel.markRead(session) },
-                                        isPrivate = imEntry?.isPrivate == true,
-                                        unreadDot = imEntry?.unreadDot == true,
-                                        unreadLabel = imEntry?.unreadLabel.orEmpty(),
-                                        pendantUrl = imEntry?.pendantUrl.orEmpty(),
-                                        officialType = imEntry?.officialType,
-                                        vipColor = imEntry?.vipColor == true,
-                                        userLabel = imEntry?.userLabel.orEmpty(),
-                                        onToggleTop = { viewModel.toggleTop(session) },
-                                        onToggleDnd = { viewModel.toggleDnd(session) },
-                                    )
+                                            },
+                                            onAvatarClick = imEntry
+                                                ?.takeIf { it.isPrivate }
+                                                ?.profileMid
+                                                ?.takeIf { mid -> mid > 0L && userInfo?.hasSpaceProfile != false }
+                                                ?.let { mid -> { onOpenLink("bilibili://space/$mid") } },
+                                            onRemove = { pendingRemoveSession = session },
+                                            onMarkRead = { viewModel.markRead(session) },
+                                            isPrivate = imEntry?.isPrivate == true,
+                                            unreadDot = imEntry?.unreadDot == true,
+                                            unreadLabel = imEntry?.unreadLabel.orEmpty(),
+                                            pendantUrl = imEntry?.pendantUrl.orEmpty(),
+                                            officialType = imEntry?.officialType,
+                                            vipColor = imEntry?.vipColor == true,
+                                            userLabel = imEntry?.userLabel.orEmpty(),
+                                            onToggleTop = { viewModel.toggleTop(session) },
+                                            onToggleDnd = { viewModel.toggleDnd(session) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -446,7 +456,7 @@ fun InboxScreen(
             title = { AppText(stringResource(R.string.pm_msg_delete_session_title)) },
             text = { AppText(stringResource(R.string.pm_msg_delete_session_msg)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         viewModel.removeSession(session)
                         pendingRemoveSession = null
@@ -456,7 +466,7 @@ fun InboxScreen(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { pendingRemoveSession = null }) {
+                AppDialogAction(onClick = { pendingRemoveSession = null }) {
                     AppText(stringResource(R.string.common_cancel))
                 }
             }
@@ -545,7 +555,7 @@ private fun MessageCenterShortcutCard(
 }
 
 @Composable
-private fun MessageUnreadBadge(
+internal fun MessageUnreadBadge(
     text: String,
     modifier: Modifier = Modifier,
     isDot: Boolean = false
@@ -571,6 +581,7 @@ private fun MessageUnreadBadge(
     ) {
         AppText(
             text = text,
+            tapToCopyEnabled = false,
             color = AppContentColors.onAccent(),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold

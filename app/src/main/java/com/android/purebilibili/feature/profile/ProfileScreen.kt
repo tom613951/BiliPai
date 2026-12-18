@@ -281,6 +281,8 @@ import kotlinx.coroutines.launch
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
+import com.android.purebilibili.core.ui.AppDialogActionTone
 
 
 internal fun shouldEnableProfileHeaderLoginClick(isLogin: Boolean): Boolean = !isLogin
@@ -922,9 +924,23 @@ private fun ProfileScreenContent(
                     useSplitLayout = windowSizeClass.shouldUseSplitLayout,
                     hasWallpaper = hasTabletBanner,
                 )
+                var tabletFeedTabsHeightPx by remember { mutableIntStateOf(0) }
+                val tabletFeedScrollPxState = remember(
+                    tabletFeedListState,
+                    tabletFeedTabsHeightPx,
+                ) {
+                    derivedStateOf {
+                        val bodyItem = tabletFeedListState.layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.index == 1 }
+                        resolveProfileTabletFeedScrollOffsetPx(
+                            bodyItemOffsetPx = bodyItem?.offset,
+                            stickyHeaderHeightPx = tabletFeedTabsHeightPx,
+                        )
+                    }
+                }
                 val tabletTopBarScrimProgress by remember(
                     tabletRailScrollState,
-                    tabletFeedListState,
+                    tabletFeedScrollPxState,
                     windowSizeClass.shouldUseSplitLayout,
                 ) {
                     derivedStateOf {
@@ -934,8 +950,7 @@ private fun ProfileScreenContent(
                             resolveProfileTabletTopChromeProgress(
                                 scrollOffsetPx = resolveProfileTabletScrollOffsetPx(
                                     railScrollPx = tabletRailScrollState.value,
-                                    feedFirstVisibleItemIndex = tabletFeedListState.firstVisibleItemIndex,
-                                    feedFirstVisibleItemScrollOffset = tabletFeedListState.firstVisibleItemScrollOffset,
+                                    feedScrollPx = tabletFeedScrollPxState.value,
                                 ),
                             )
                         }
@@ -1062,13 +1077,16 @@ private fun ProfileScreenContent(
                     }
                     val density = LocalDensity.current
                     val tabletBannerHeightPx = with(density) { (tabletBannerHeight ?: 0.dp).toPx() }
-                    val tabletBackgroundMotion = remember(tabletRailScrollState, tabletFeedListState, tabletBannerHeightPx) {
+                    val tabletBackgroundMotion = remember(
+                        tabletRailScrollState,
+                        tabletFeedScrollPxState,
+                        tabletBannerHeightPx,
+                    ) {
                         ProfileBackgroundMotion(
                             scrollOffsetPx = {
                                 resolveProfileTabletScrollOffsetPx(
                                     railScrollPx = tabletRailScrollState.value,
-                                    feedFirstVisibleItemIndex = tabletFeedListState.firstVisibleItemIndex,
-                                    feedFirstVisibleItemScrollOffset = tabletFeedListState.firstVisibleItemScrollOffset,
+                                    feedScrollPx = tabletFeedScrollPxState.value,
                                 )
                             },
                             pullOffsetPx = { 0f },
@@ -1076,8 +1094,7 @@ private fun ProfileScreenContent(
                                 resolveProfileTabletBannerParallaxShiftPx(
                                     scrollOffsetPx = resolveProfileTabletScrollOffsetPx(
                                         railScrollPx = tabletRailScrollState.value,
-                                        feedFirstVisibleItemIndex = tabletFeedListState.firstVisibleItemIndex,
-                                        feedFirstVisibleItemScrollOffset = tabletFeedListState.firstVisibleItemScrollOffset,
+                                        feedScrollPx = tabletFeedScrollPxState.value,
                                     ),
                                     bannerHeightPx = tabletBannerHeightPx,
                                 )
@@ -1175,6 +1192,11 @@ private fun ProfileScreenContent(
                             progressiveTopChrome = profileProgressiveChrome,
                             tabletRailScrollState = tabletRailScrollState,
                             tabletFeedListState = tabletFeedListState,
+                            onTabletFeedTabsHeightChanged = { height ->
+                                if (tabletFeedTabsHeightPx != height) {
+                                    tabletFeedTabsHeightPx = height
+                                }
+                            },
                             captureBackground = {
                                 if (!windowSizeClass.shouldUseSplitLayout) {
                                     ProfileBackground(
@@ -1475,6 +1497,7 @@ private fun ProfileSpaceContent(
     progressiveTopChrome: ProfileProgressiveTopChrome = ProfileProgressiveTopChrome(null, false),
     tabletRailScrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     tabletFeedListState: LazyListState = rememberLazyListState(),
+    onTabletFeedTabsHeightChanged: (Int) -> Unit = {},
     captureBackground: @Composable BoxScope.() -> Unit = {},
 ) {
     var showEditDialog by rememberSaveable(user.mid) { mutableStateOf(initialEditAccount) }
@@ -1626,7 +1649,7 @@ private fun ProfileSpaceContent(
                 }
             },
             confirmButton = {
-                AppTextButton(onClick = { showAccountSexDialog = false }) {
+                AppDialogAction(onClick = { showAccountSexDialog = false }) {
                     AppText(stringResource(R.string.common_cancel))
                 }
             }
@@ -1693,7 +1716,7 @@ private fun ProfileSpaceContent(
             title = { AppText(stringResource(R.string.profile_pick_photo_title), fontWeight = FontWeight.Bold) },
             text = { AppText(stringResource(R.string.profile_pick_photo_message)) },
             confirmButton = {
-                AppButton(
+                AppDialogAction(
                     onClick = {
                         showPhotoPickerDialog = false
                         photoPickerLauncher.launch(
@@ -1705,7 +1728,7 @@ private fun ProfileSpaceContent(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { showPhotoPickerDialog = false }) {
+                AppDialogAction(onClick = { showPhotoPickerDialog = false }) {
                     AppText(stringResource(R.string.common_cancel))
                 }
             }
@@ -1805,13 +1828,18 @@ private fun ProfileSpaceContent(
         },
         wallpaperBoundaryPx = profileStatsTopProvider.takeIf { globalWallpaperVisible },
     )
+    val pullExpandContext = LocalContext.current
+    val pullExpandFullImageEnabled by remember(pullExpandContext) {
+        com.android.purebilibili.core.store.ContentDisplayPreferences
+            .profileSpacePullExpandFullImage(pullExpandContext)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val photoConnection = rememberProfileAvatarExpansionConnection(
         state = photoState,
         listState = mobileListState,
         enabled = photoExpansionEnabled,
         rangeProvider = photoRangeProvider,
         photoUrl = user.face,
-        onExpandToFullPreview = openAvatarPreview,
+        onExpandToFullPreview = openAvatarPreview.takeIf { pullExpandFullImageEnabled },
     )
     val photoScope = rememberCoroutineScope()
     val photoMotion = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
@@ -1992,6 +2020,7 @@ private fun ProfileSpaceContent(
                     ),
                     listState = tabletFeedListState,
                     pagerState = pagerState,
+                    onTabsHeightChanged = onTabletFeedTabsHeightChanged,
                 )
             }
 
@@ -2434,6 +2463,7 @@ private fun ProfileSpaceFeedColumn(
     contentPadding: PaddingValues,
     listState: LazyListState,
     pagerState: PagerState,
+    onTabsHeightChanged: (Int) -> Unit = {},
 ) {
     var feedRootTopPx by remember { mutableStateOf(0f) }
     var tabsRootBottomPx by remember { mutableStateOf(Float.POSITIVE_INFINITY) }
@@ -2470,11 +2500,12 @@ private fun ProfileSpaceFeedColumn(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { onTabsHeightChanged(it.height) }
                         .then(
                             if (isTabsPinned) Modifier.background(pinnedTabsBackdrop)
                             else Modifier
                         )
-                        .padding(vertical = if (isTabsPinned) 4.dp else 0.dp),
+                        .padding(vertical = 4.dp),
                 ) {
                     ProfileSpaceTabs(
                         selectedTab = space.selectedTab,
@@ -3339,6 +3370,7 @@ private fun ProfileSpaceTabs(
         onSelectionChange = onTabSelected,
         indicatorPositionProvider = { pagerState.tabIndicatorPosition },
         isScrollInProgressProvider = { pagerState.isScrollInProgress || pagerState.isTabSelectionInProgress },
+        forceEqualWidth = true,
         scrollable = false,
         dragSelectionEnabled = tabs.size > 1,
         tapPressRefractionEnabled = true,
@@ -3602,10 +3634,12 @@ private fun ProfileFavoriteFolderStrip(
     onFolderClick: (Long, Long, String) -> Unit,
     contentChrome: ProfileContentChrome
 ) {
+    val moreControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Favorite, ButtonDefaults.textShape, onMoreClick)
     ProfileSpaceSection(
         title = stringResource(R.string.bottom_nav_favorite),
         count = count,
-        onMoreClick = onMoreClick,
+        onMoreClick = moreControl.onClick,
+        moreModifier = moreControl.modifier,
         textColor = contentChrome.onSurfaceColor
     ) {
         folders.take(6).forEach { folder ->
@@ -3614,6 +3648,7 @@ private fun ProfileFavoriteFolderStrip(
                 subtitle = stringResource(R.string.profile_folder_item_count, folder.media_count),
                 imageUrl = folder.cover,
                 contentChrome = contentChrome,
+                transitionTarget = BiliPaiNavKey.SeasonSeriesDetail("favorite", folder.id, ownerMid, folder.title),
                 onClick = { onFolderClick(folder.id, ownerMid, folder.title) }
             )
         }
@@ -3780,7 +3815,10 @@ private fun ProfileSpacePosterCard(
     val cardWidth = cardTokens.widthDp.dp
     val coverHeight = resolveProfileCardCoverHeightDp(cardTokens).dp
     val cardHeight = resolveProfileCardHeightDp(cardTokens).dp
-    val transition = if (transitionTarget != null) {
+    val folderControl = if (transitionTarget is BiliPaiNavKey.SeasonSeriesDetail) {
+        rememberSystemWindowNavigationControl(transitionTarget, cardShape, onClick)
+    } else null
+    val transition = if (transitionTarget != null && folderControl == null) {
         val density = LocalDensity.current
         val direction = LocalLayoutDirection.current
         val cornerRadius = with(density) {
@@ -3801,9 +3839,9 @@ private fun ProfileSpacePosterCard(
         modifier = Modifier
             .width(cardWidth)
             .height(cardHeight)
-            .then(transition?.modifier ?: Modifier)
+            .then(folderControl?.modifier ?: transition?.modifier ?: Modifier)
             .clip(cardShape)
-            .clickable(onClick = transition?.onClick ?: onClick),
+            .clickable(onClick = folderControl?.onClick ?: transition?.onClick ?: onClick),
         shape = cardShape,
         color = contentChrome.cardMetadataColor,
         border = BorderStroke(0.5.dp, contentChrome.cardBorderColor),
@@ -3880,6 +3918,7 @@ private fun ProfileFavoriteFolderList(ownerMid: Long, folders: List<FavFolder>, 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 folders.forEach { folder ->
                     ProfileSpaceListRow(
+                        target = BiliPaiNavKey.SeasonSeriesDetail("favorite", folder.id, ownerMid, folder.title),
                         title = folder.title,
                         subtitle = stringResource(R.string.profile_folder_item_count, folder.media_count),
                         imageUrl = folder.cover,
@@ -3897,6 +3936,7 @@ private fun ProfileFavoriteFolderList(ownerMid: Long, folders: List<FavFolder>, 
                 folders.forEach { folder ->
                     Box(modifier = Modifier.width(cellWidth)) {
                         ProfileSpaceListRow(
+                            target = BiliPaiNavKey.SeasonSeriesDetail("favorite", folder.id, ownerMid, folder.title),
                             title = folder.title,
                             subtitle = stringResource(R.string.profile_folder_item_count, folder.media_count),
                             imageUrl = folder.cover,
@@ -4134,17 +4174,17 @@ private fun ProfileDynamicCard(
             title = { AppText(action.title) },
             text = { AppText(action.content) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         pendingDeleteAction = null
                         onDeleteClick(action)
                     }
-                ) {
-                    AppText(action.confirmText, color = AppContentColors.error())
+                , tone = AppDialogActionTone.DESTRUCTIVE) {
+                    AppText(action.confirmText)
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { pendingDeleteAction = null }) {
+                AppDialogAction(onClick = { pendingDeleteAction = null }) {
                     AppText(action.cancelText)
                 }
             }
@@ -4449,12 +4489,21 @@ private fun ProfileDynamicAction(icon: ImageVector, text: String) {
 }
 
 @Composable
-private fun ProfileSpaceListRow(title: String, subtitle: String, imageUrl: String, onClick: () -> Unit) {
+private fun ProfileSpaceListRow(
+    target: BiliPaiNavKey.SeasonSeriesDetail,
+    title: String,
+    subtitle: String,
+    imageUrl: String,
+    onClick: () -> Unit,
+) {
+    val shape = AppShapes.container(ContainerLevel.Chip)
+    val control = rememberSystemWindowNavigationControl(target, shape, onClick)
     AppSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(AppShapes.container(ContainerLevel.Chip))
-            .clickable(onClick = onClick),
+            .then(control.modifier)
+            .clip(shape)
+            .clickable(onClick = control.onClick),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
         shadowElevation = 0.dp
     ) {
@@ -4565,7 +4614,7 @@ private fun ProfileEditAccountDialog(
                 }
             }
         },
-        confirmButton = { AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.common_close)) } },
+        confirmButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.common_close)) } },
     )
 }
 
@@ -4656,8 +4705,8 @@ private fun ProfileAvatarConfirmDialog(
                 )
             }
         },
-        confirmButton = { AppButton(onClick = onConfirm) { AppText(stringResource(R.string.profile_submit_avatar)) } },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } },
+        confirmButton = { AppDialogAction(onClick = onConfirm) { AppText(stringResource(R.string.profile_submit_avatar)) } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -4684,8 +4733,8 @@ private fun ProfileAccountSignDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         },
-        confirmButton = { AppButton(onClick = { onSave(sign) }, enabled = error == null && sign != initialValue) { AppText(stringResource(R.string.common_submit)) } },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } },
+        confirmButton = { AppDialogAction(onClick = { onSave(sign) }, enabled = error == null && sign != initialValue) { AppText(stringResource(R.string.common_submit)) } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -4737,8 +4786,8 @@ private fun ProfileAccountFieldDialog(
                 )
             }
         },
-        confirmButton = { AppButton(onClick = { onSubmit(trimmed) }, enabled = valid) { AppText(stringResource(R.string.profile_confirm_edit)) } },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } }
+        confirmButton = { AppDialogAction(onClick = { onSubmit(trimmed) }, enabled = valid) { AppText(stringResource(R.string.profile_confirm_edit)) } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -5019,7 +5068,7 @@ private fun MobileProfileContent(
                 )
             },
             confirmButton = {
-                AppButton(
+                AppDialogAction(
                     onClick = {
                         showPhotoPickerDialog = false
                         photoPickerLauncher.launch(
@@ -5031,7 +5080,7 @@ private fun MobileProfileContent(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { showPhotoPickerDialog = false }) {
+                AppDialogAction(onClick = { showPhotoPickerDialog = false }) {
                     AppText(stringResource(R.string.common_cancel))
                 }
             }
@@ -7160,7 +7209,7 @@ fun ProfileTripleActionEntry(
             title = { AppText(stringResource(R.string.profile_triple_success_title)) },
             text = { AppText(stringResource(R.string.profile_triple_success_message)) },
             confirmButton = {
-                AppTextButton(onClick = {
+                AppDialogAction(onClick = {
                     showDialog = false
                     onVipClick()
                 }) {
@@ -7168,7 +7217,7 @@ fun ProfileTripleActionEntry(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = {
+                AppDialogAction(onClick = {
                     showDialog = false
                     on4KClick()
                 }) {

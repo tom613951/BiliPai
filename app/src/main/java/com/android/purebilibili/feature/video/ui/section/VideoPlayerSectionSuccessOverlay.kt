@@ -2,7 +2,6 @@ package com.android.purebilibili.feature.video.ui.section
 
 import android.content.Context
 import android.content.res.Configuration
-import android.view.TextureView
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -89,6 +88,7 @@ internal class VideoPlayerSuccessOverlayRuntime(
     val adaptiveInfo: AppWindowAdaptiveInfo,
     val playerInsightMode: PlayerSettingsStore.PlayerInsightMode,
     val measuredPlayerViewportSize: MutableState<IntSize>,
+    val playerHostSizePx: IntSize,
     val uiLayoutWidthDp: Int,
     val showControls: Boolean,
     val onShowControlsChange: (Boolean) -> Unit,
@@ -178,9 +178,9 @@ internal fun BoxScope.VideoPlayerSectionSuccessOverlay(
     )
 
     val tabletopPolicy = if (runtime.tabletopPlayback) {
-        val hostWidthPx = runtime.measuredPlayerViewportSize.value.width.takeIf { it > 0 }
+        val hostWidthPx = runtime.playerHostSizePx.width.takeIf { it > 0 }
             ?: with(runtime.localDensity) { runtime.configuration.screenWidthDp.dp.roundToPx() }
-        val hostHeightPx = runtime.measuredPlayerViewportSize.value.height.takeIf { it > 0 }
+        val hostHeightPx = runtime.playerHostSizePx.height.takeIf { it > 0 }
             ?: with(runtime.localDensity) { runtime.configuration.screenHeightDp.dp.roundToPx() }
         resolvePlayerTabletopLayoutPolicy(
             foldPosture = runtime.adaptiveInfo.posture,
@@ -202,11 +202,7 @@ internal fun BoxScope.VideoPlayerSectionSuccessOverlay(
         VideoPlayerOverlayHost(
             panelViewport = runtime.panelViewport.takeIf { runtime.panelAvoidanceEnabled },
             levelGestureActive = runtime.shouldShowLevelIndicator,
-            pageBackdropProvider = {
-                runtime.pageBackdropCapture.readyBackdrop.takeIf {
-                    runtime.playerViewProvider()?.videoSurfaceView is TextureView
-                }
-            },
+            pageBackdropProvider = { runtime.pageBackdropCapture.readyBackdrop },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {

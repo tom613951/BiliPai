@@ -6,6 +6,7 @@ import com.android.purebilibili.core.ui.LocalVisualWorkAllowed
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.resolveDynamicCollectionTarget
 import com.android.purebilibili.navigation3.LocalNavigationControlMotionGroup
 import com.android.purebilibili.navigation3.NavigationControlMotionGroup
 import com.android.purebilibili.navigation3.rememberNavigationControlMotionGroup
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.ReportProblem
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.runtime.rememberUpdatedState
 import com.android.purebilibili.feature.following.FanManagementState
 import com.android.purebilibili.feature.following.FanManagementViewModel
@@ -38,6 +40,7 @@ import com.android.purebilibili.feature.following.RemoveFanConfirmDialog
 import com.android.purebilibili.core.ui.components.rememberFollowActionWithConfirmation
 import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.rememberPlatformIcon
 
 import android.os.Build
 import com.android.purebilibili.core.ui.components.videoListItemModifier
@@ -83,11 +86,15 @@ import androidx.compose.foundation.pager.rememberPagerState
 import com.android.purebilibili.core.ui.components.liquidDockViewport
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import com.android.purebilibili.core.ui.components.AppLazyVerticalStaggeredGrid as LazyVerticalStaggeredGrid
+import com.android.purebilibili.core.ui.components.asyncStaggeredItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import com.android.purebilibili.core.ui.rememberCompatibleStaggeredGridState
@@ -176,9 +183,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
@@ -234,9 +243,7 @@ import com.android.purebilibili.core.ui.resolveOfficialVerifyBadge
 import com.android.purebilibili.core.ui.resolveUserAvatarCornerMark
 import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchField
 import com.android.purebilibili.core.ui.components.AppNativeTabRow
-import com.android.purebilibili.core.ui.components.AppTabRowIndicatorPresentation
 import com.android.purebilibili.core.ui.components.AppSegmentOption
-import com.android.purebilibili.core.ui.components.MiuixNonGlassTabItemWidthMode
 import com.android.purebilibili.core.ui.components.KeepScrollableTabSelectionVisible
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 import com.android.purebilibili.core.store.HomeSettings
@@ -317,6 +324,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import com.android.purebilibili.core.ui.AppStatusPillAction
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 // UP 空间多张头图自动轮播间隔
 private const val SPACE_BANNER_AUTO_ROTATE_INTERVAL_MS = 4_000L
@@ -726,10 +734,11 @@ fun SpaceScreen(
                                                     ),
                                                     AppWindowAction(
                                                         label = context.getString(R.string.pm_spc_sort_prefix, localizedSpaceSortCompactLabel(currentSuccessState.sortOrder, context)),
-                                                        icon = Icons.AutoMirrored.Outlined.Sort,
+                                                        icon = resolveVideoSortOrderIcon(currentSuccessState.sortOrder),
                                                         children = VideoSortOrder.entries.map { order ->
                                                             AppWindowAction(
                                                                 label = localizedSpaceSortLabel(order, context),
+                                                                icon = resolveVideoSortOrderIcon(order),
                                                                 selected = currentSuccessState.sortOrder == order,
                                                                 onClick = { viewModel.selectSortOrder(order) },
                                                             )
@@ -1247,7 +1256,7 @@ fun SpaceScreen(
                 )
             },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         coroutineScope.launch {
                             if (isBlocked) {
@@ -1283,7 +1292,7 @@ fun SpaceScreen(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { showBlockConfirmDialog = false }) {
+                AppDialogAction(onClick = { showBlockConfirmDialog = false }) {
                     AppText(stringResource(R.string.common_cancel))
                 }
             }
@@ -1352,7 +1361,7 @@ fun SpaceScreen(
                 }
             },
             confirmButton = {
-                AppButton(
+                AppDialogAction(
                     onClick = { viewModel.saveFollowGroupSelection() },
                     enabled = !isFollowGroupsLoading && !isSavingFollowGroups
                 ) {
@@ -1368,7 +1377,7 @@ fun SpaceScreen(
                 }
             },
             dismissButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = { viewModel.dismissFollowGroupDialog() },
                     enabled = !isSavingFollowGroups
                 ) {
@@ -2213,9 +2222,22 @@ private fun SpaceContent(
         val bannerPullEnabled = isPageActive && !isInitialLoading && selectedMainTab != SpaceMainTab.SHOP &&
             com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
             !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
+        val bannerPullContext = LocalContext.current
+        val pullExpandFullImageEnabled by remember(bannerPullContext) {
+            com.android.purebilibili.core.store.ContentDisplayPreferences
+                .profileSpacePullExpandFullImage(bannerPullContext)
+        }.collectAsStateWithLifecycle(initialValue = true)
         val bannerMaxPullPx = with(density) { SPACE_BANNER_MAX_PULL_OFFSET_DP.dp.toPx() }
         val bannerPreviewTriggerRef = remember(state.userInfo.mid) { arrayOfNulls<() -> Unit>(1) }
-        val bannerPull = remember(gridState, pagerState, bannerMaxPullPx, density.density, bannerPullEnabled, haptic) {
+        val bannerPull = remember(
+            gridState,
+            pagerState,
+            bannerMaxPullPx,
+            density.density,
+            bannerPullEnabled,
+            pullExpandFullImageEnabled,
+            haptic,
+        ) {
             SpaceBannerPullConnection(
                 scope = coroutineScope,
                 maxPullPx = bannerMaxPullPx,
@@ -2225,7 +2247,11 @@ private fun SpaceContent(
                         haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                     }
                 },
-                onExpandToFullPreview = { bannerPreviewTriggerRef[0]?.invoke() },
+                onExpandToFullPreview = if (pullExpandFullImageEnabled) {
+                    { bannerPreviewTriggerRef[0]?.invoke() }
+                } else {
+                    null
+                },
             ) {
                 !gridState.canScrollBackward && !pagerState.isScrollInProgress
             }
@@ -2238,6 +2264,12 @@ private fun SpaceContent(
             recordingEnabled = isPinchPillVisible &&
                 com.android.purebilibili.feature.home.components.refreshOverlayGlassEnabled() &&
                 com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+        )
+        val cheeseListMotionPhase = rememberAsyncListMotionPhase(
+            scopeKey = state.userInfo.mid,
+            showSkeleton = selectedMainTab == SpaceMainTab.CHEESE &&
+                state.isLoadingCheese && state.cheeseItems.isEmpty(),
+            contentAvailable = selectedMainTab == SpaceMainTab.CHEESE && state.cheeseItems.isNotEmpty(),
         )
         Box(Modifier.fillMaxSize()) {
         LazyVerticalStaggeredGrid(
@@ -2516,16 +2548,10 @@ private fun SpaceContent(
                     ) { folder ->
                         SpaceFavoriteFolderRow(
                             folder = folder,
+                            ownerMid = state.userInfo.mid,
+                            ownerName = state.userInfo.name,
                             modifier = boundedListModifier,
-                            onClick = {
-                                onViewAllClick(
-                                    "favorite",
-                                    folder.id,
-                                    state.userInfo.mid,
-                                    folder.title,
-                                    state.userInfo.name
-                                )
-                            }
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -2879,10 +2905,11 @@ private fun SpaceContent(
                                     },
                                     onMusicClick = onAudioClick,
                                     onCollectionClick = { mediaId, ownerMid, title, url ->
-                                        if (mediaId > 0L && url.contains("medialist/detail/ml", ignoreCase = true)) {
-                                            onViewAllClick("favorite", mediaId, ownerMid, title, "")
-                                        } else if (url.isNotBlank()) {
-                                            onWebClick(url, title)
+                                        when (val target = resolveDynamicCollectionTarget(mediaId, ownerMid, title, url)) {
+                                            is BiliPaiNavKey.SeasonSeriesDetail ->
+                                                onViewAllClick(target.type, target.id, target.mid, target.title, target.ownerName)
+                                            is BiliPaiNavKey.Web -> onWebClick(target.url, target.title)
+                                            else -> Unit
                                         }
                                     },
                                     onCourseClick = { url, title ->
@@ -3204,15 +3231,10 @@ private fun SpaceContent(
                                 cover = season?.meta?.cover.orEmpty(),
                                 total = season?.meta?.total ?: archives.size,
                                 modifier = boundedListModifier,
-                                onClick = {
-                                    onViewAllClick(
-                                        "season",
-                                        selectedContributionTab.seasonId,
-                                        state.userInfo.mid,
-                                        selectedContributionTab.title,
-                                        state.userInfo.name
-                                    )
-                                }
+                                target = BiliPaiNavKey.SeasonSeriesDetail(
+                                    "season", selectedContributionTab.seasonId, state.userInfo.mid, selectedContributionTab.title, state.userInfo.name,
+                                ),
+                                onViewAllClick = onViewAllClick,
                             )
                         }
                         if (archives.isEmpty()) {
@@ -3275,15 +3297,10 @@ private fun SpaceContent(
                                 cover = series?.meta?.cover.orEmpty(),
                                 total = series?.meta?.total ?: archives.size,
                                 modifier = boundedListModifier,
-                                onClick = {
-                                    onViewAllClick(
-                                        "series",
-                                        selectedContributionTab.seriesId,
-                                        state.userInfo.mid,
-                                        selectedContributionTab.title,
-                                        state.userInfo.name
-                                    )
-                                }
+                                target = BiliPaiNavKey.SeasonSeriesDetail(
+                                    "series", selectedContributionTab.seriesId, state.userInfo.mid, selectedContributionTab.title, state.userInfo.name,
+                                ),
+                                onViewAllClick = onViewAllClick,
                             )
                         }
                         if (archives.isEmpty()) {
@@ -3350,11 +3367,19 @@ private fun SpaceContent(
                         }
                         items(state.seasons, key = { "contribution_season_${it.meta.season_id}" }, contentType = { "space_collection_summary" }, span = { StaggeredGridItemSpan.FullLine }) { season ->
                             SpaceCollectionSummaryCard(season.meta.name, season.meta.description, season.meta.cover, season.meta.total,
-                                onClick = { onViewAllClick("season", season.meta.season_id, state.userInfo.mid, season.meta.name, state.userInfo.name) })
+                                target = BiliPaiNavKey.SeasonSeriesDetail(
+                                    "season", season.meta.season_id, state.userInfo.mid, season.meta.name, state.userInfo.name,
+                                ),
+                                onViewAllClick = onViewAllClick,
+                            )
                         }
                         items(state.series, key = { "contribution_series_${it.meta.series_id}" }, contentType = { "space_collection_summary" }, span = { StaggeredGridItemSpan.FullLine }) { series ->
                             SpaceCollectionSummaryCard(series.meta.name, series.meta.description, series.meta.cover, series.meta.total,
-                                onClick = { onViewAllClick("series", series.meta.series_id, state.userInfo.mid, series.meta.name, state.userInfo.name) })
+                                target = BiliPaiNavKey.SeasonSeriesDetail(
+                                    "series", series.meta.series_id, state.userInfo.mid, series.meta.name, state.userInfo.name,
+                                ),
+                                onViewAllClick = onViewAllClick,
+                            )
                         }
                     }
                     SpaceSubTab.COMIC -> {
@@ -3400,16 +3425,10 @@ private fun SpaceContent(
                     ) { folder ->
                         SpaceFavoriteFolderRow(
                             folder = folder,
+                            ownerMid = state.userInfo.mid,
+                            ownerName = state.userInfo.name,
                             modifier = boundedListModifier,
-                            onClick = {
-                                onViewAllClick(
-                                    "favorite",
-                                    folder.id,
-                                    state.userInfo.mid,
-                                    folder.title,
-                                    state.userInfo.name
-                                )
-                            }
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3430,16 +3449,10 @@ private fun SpaceContent(
                     ) { folder ->
                         SpaceFavoriteFolderRow(
                             folder = folder,
+                            ownerMid = state.userInfo.mid,
+                            ownerName = state.userInfo.name,
                             modifier = boundedListModifier,
-                            onClick = {
-                                onViewAllClick(
-                                    "favorite",
-                                    folder.id,
-                                    state.userInfo.mid,
-                                    folder.title,
-                                    state.userInfo.name
-                                )
-                            }
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3517,15 +3530,10 @@ private fun SpaceContent(
                                 .orEmpty()
                                 .take(3)
                                 .map { PreviewMedia(it.pic, it.title) },
-                            onClick = {
-                                onViewAllClick(
-                                    "season",
-                                    season.meta.season_id,
-                                    state.userInfo.mid,
-                                    season.meta.name,
-                                    state.userInfo.name
-                                )
-                            }
+                            target = BiliPaiNavKey.SeasonSeriesDetail(
+                                "season", season.meta.season_id, state.userInfo.mid, season.meta.name, state.userInfo.name,
+                            ),
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3553,15 +3561,10 @@ private fun SpaceContent(
                                 .orEmpty()
                                 .take(3)
                                 .map { PreviewMedia(it.pic, it.title) },
-                            onClick = {
-                                onViewAllClick(
-                                    "series",
-                                    series.meta.series_id,
-                                    state.userInfo.mid,
-                                    series.meta.name,
-                                    state.userInfo.name
-                                )
-                            }
+                            target = BiliPaiNavKey.SeasonSeriesDetail(
+                                "series", series.meta.series_id, state.userInfo.mid, series.meta.name, state.userInfo.name,
+                            ),
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3582,16 +3585,10 @@ private fun SpaceContent(
                     ) { folder ->
                         SpaceFavoriteFolderRow(
                             folder = folder,
+                            ownerMid = state.userInfo.mid,
+                            ownerName = state.userInfo.name,
                             modifier = boundedListModifier,
-                            onClick = {
-                                onViewAllClick(
-                                    "favorite",
-                                    folder.id,
-                                    state.userInfo.mid,
-                                    folder.title,
-                                    state.userInfo.name
-                                )
-                            }
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3612,16 +3609,10 @@ private fun SpaceContent(
                     ) { folder ->
                         SpaceFavoriteFolderRow(
                             folder = folder,
+                            ownerMid = state.userInfo.mid,
+                            ownerName = state.userInfo.name,
                             modifier = boundedListModifier,
-                            onClick = {
-                                onViewAllClick(
-                                    "favorite",
-                                    folder.id,
-                                    state.userInfo.mid,
-                                    folder.title,
-                                    state.userInfo.name
-                                )
-                            }
+                            onViewAllClick = onViewAllClick,
                         )
                     }
                 }
@@ -3672,7 +3663,9 @@ private fun SpaceContent(
                         contentType = { SPACE_CHEESE_ROW_CONTENT_TYPE },
                     ) {
                         SpaceCheeseSkeletonItem(
-                            modifier = boundedListModifier.animateItem()
+                            modifier = boundedListModifier.then(
+                                asyncStaggeredItemMotion(cheeseListMotionPhase)
+                            )
                         )
                     }
                 } else if (state.cheeseItems.isEmpty()) {
@@ -3698,7 +3691,9 @@ private fun SpaceContent(
                     ) { item ->
                         SpaceCheeseCard(
                             item = item,
-                            modifier = boundedListModifier.animateItem(),
+                            modifier = boundedListModifier.then(
+                                asyncStaggeredItemMotion(cheeseListMotionPhase)
+                            ),
                             onClick = {
                                 onCheeseClick(item.seasonId)
                             }
@@ -4174,7 +4169,7 @@ private fun SpaceHeader(
                 Box(
                     modifier = Modifier
                         .size(avatarSize)
-                        .spaceIdentityAnchor(userInfo.mid, avatar = true)
+                        .spaceIdentityAnchor(userInfo.mid, avatar = true) { collapseFractionProvider() < 0.35f }
                         .imagePreviewSourceBounds(avatarRect)
                         .alpha(if (avatarHidden) 0f else 1f)
                         .appActionClickable(
@@ -4255,6 +4250,7 @@ private fun SpaceHeader(
                         userInfo = userInfo,
                         officialBadge = officialBadge,
                         onFollowedUsersClick = onFollowedUsersClick,
+                        collapseFractionProvider = collapseFractionProvider,
                         modifier = Modifier
                             .weight(1f)
                             .graphicsLayer { alpha = 1f - collapseFractionProvider() }
@@ -4328,6 +4324,7 @@ private fun SpaceHeader(
                 userInfo = userInfo,
                 officialBadge = officialBadge,
                 onFollowedUsersClick = onFollowedUsersClick,
+                collapseFractionProvider = collapseFractionProvider,
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { alpha = 1f - collapseFractionProvider() }
@@ -4369,8 +4366,10 @@ private fun SpaceHeaderIdentityInfo(
     userInfo: SpaceUserInfo,
     officialBadge: OfficialVerifyBadgeSpec?,
     onFollowedUsersClick: () -> Unit,
+    collapseFractionProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
+    var realNameMid by rememberSaveable(userInfo.mid) { mutableStateOf<Long?>(null) }
     // 信息区：名字 + 等级 + VIP 标识。
     // Row 的 weight 要传给 SelectionContainer 的顶层布局，不能只挂在其内部 Column。
     SelectionContainer(modifier = modifier) {
@@ -4384,7 +4383,7 @@ private fun SpaceHeaderIdentityInfo(
                     text = userInfo.name,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .spaceIdentityAnchor(userInfo.mid, avatar = false)
+                        .spaceIdentityAnchor(userInfo.mid, avatar = false) { collapseFractionProvider() < 0.35f }
                         .copyOnLongPress(userInfo.name, stringResource(R.string.pm_spc_up_name)),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = resolveUpNameColor(
@@ -4457,10 +4456,16 @@ private fun SpaceHeaderIdentityInfo(
                     }
                     displayTags.forEach { tag ->
                         val hasUri = tag.uri.isNotBlank()
-                        val tagModifier = if (hasUri) {
+                        val realNameTarget = resolveSpaceRealNameMid(tag, userInfo.mid)
+                        val hasAction = realNameTarget != null || hasUri
+                        val tagModifier = if (hasAction) {
                             Modifier
                                 .appActionClickable {
-                                    runCatching { uriHandler.openUri(tag.uri) }
+                                    if (realNameTarget != null) {
+                                        realNameMid = realNameTarget
+                                    } else {
+                                        runCatching { uriHandler.openUri(tag.uri) }
+                                    }
                                 }
                                 .copyOnLongPress(tag.title, tag.title)
                         } else {
@@ -4470,7 +4475,7 @@ private fun SpaceHeaderIdentityInfo(
                             text = tag.title,
                             modifier = tagModifier,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (hasUri) {
+                            color = if (hasAction) {
                                 MaterialTheme.colorScheme.secondary
                             } else {
                                 AppContentColors.secondaryText().copy(alpha = 0.82f)
@@ -4492,6 +4497,12 @@ private fun SpaceHeaderIdentityInfo(
                 SpaceBanBanner()
             }
         }
+    }
+    realNameMid?.let { mid ->
+        SpaceRealNameDialog(
+            mid = mid,
+            onDismiss = { realNameMid = null },
+        )
     }
 }
 
@@ -4634,37 +4645,96 @@ private fun SpaceSecondarySwitchRow(
             uiStyle = uiStyle,
         )
     }
-    val themeConfig = LocalAppThemeConfig.current
-    // Contribution categories keep the same content-sized Miuix buttons with
-    // either glass preference. Scope the override to this row only.
-    val tabThemeConfig = if (uiStyle == AppUiStyle.MIUIX) {
-        themeConfig.copy(liquidGlassEnabled = false, popupGlassEnabled = false, playerGlassEnabled = false)
-    } else {
-        themeConfig
+    val listState = rememberLazyListState()
+    val selectedIndex = spec.selectedIndex
+    LaunchedEffect(selectedIndex, items.size) {
+        if (selectedIndex !in items.indices) return@LaunchedEffect
+        val layoutInfo = listState.layoutInfo
+        val selectedItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+        val isFullyVisible = selectedItem != null &&
+            selectedItem.offset >= layoutInfo.viewportStartOffset &&
+            selectedItem.offset + selectedItem.size <= layoutInfo.viewportEndOffset
+        if (!isFullyVisible) {
+            listState.animateScrollToItem(selectedIndex)
+        }
     }
-    CompositionLocalProvider(LocalAppThemeConfig provides tabThemeConfig) {
+    LazyRow(
+        state = listState,
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = spec.horizontalPaddingDp.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        userScrollEnabled = spec.scrollable,
+    ) {
+        items(
+            items = items,
+            key = { it.id },
+            contentType = { "space_secondary_switch" },
+        ) { item ->
+            SpaceSecondarySwitchTab(
+                title = item.title,
+                selected = item.id == selectedId,
+                touchHeightDp = spec.heightDp,
+                visualHeightDp = spec.indicatorHeightDp,
+                onClick = { onSelect(item.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpaceSecondarySwitchTab(
+    title: String,
+    selected: Boolean,
+    touchHeightDp: Int,
+    visualHeightDp: Int,
+    onClick: () -> Unit,
+) {
+    val shape = AppShapes.SelectionIndicator
+    val background by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            Color.Transparent
+        },
+        label = "space_secondary_switch_background",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            AppContentColors.secondaryText()
+        },
+        label = "space_secondary_switch_content",
+    )
+    Box(
+        modifier = Modifier
+            .heightIn(min = touchHeightDp.dp)
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = Role.Tab,
+            )
+            .padding(vertical = ((touchHeightDp - visualHeightDp) / 2).coerceAtLeast(0).dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = spec.horizontalPaddingDp.dp, vertical = 6.dp),
+            modifier = Modifier
+                .heightIn(min = visualHeightDp.dp)
+                .widthIn(max = 220.dp)
+                .clip(shape)
+                .background(background)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            val tabOptions = remember(items) { items.map { AppSegmentOption(it.id, it.title) } }
-            AppNativeTabRow(
-                options = tabOptions,
-                selectedValue = selectedId,
-                onSelectionChange = onSelect,
-                modifier = Modifier.fillMaxWidth(),
-                scrollable = shouldScrollSpaceSecondarySwitchForNonGlass(items.size),
-                minTabWidth = resolveSpaceSecondarySwitchNonGlassMinTabWidthDp().dp,
-                indicatorPresentation = AppTabRowIndicatorPresentation.TONAL_PILL,
-                compactMiuixWhenTwoOptions = false,
-                // Let the shared renderer size each Miuix item from its own label;
-                // long labels remain fully visible inside the horizontal rail.
-                allowLabelOverflow = true,
-                miuixNonGlassItemWidthMode = MiuixNonGlassTabItemWidthMode.CONTENT,
-                contentSizedMiuixNonGlassMaxItemWidth = Dp.Infinity,
-                // 投稿分类按各项实际宽度横向定位；共享组件默认仍只保证选中项可见。
-                centerSelectedTab = true,
+            AppText(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -4756,7 +4826,7 @@ private fun SpaceContributionVideoSummaryBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 AppIcon(
-                    imageVector = Icons.AutoMirrored.Outlined.Sort,
+                    imageVector = rememberPlatformIcon(resolveVideoSortOrderIcon(currentOrder)),
                     contentDescription = stringResource(R.string.pm_spc_sort_desc),
                     modifier = Modifier.size(16.dp),
                     tint = AppContentColors.secondaryText()
@@ -4776,6 +4846,14 @@ private fun SpaceContributionVideoSummaryBar(
                 VideoSortOrder.entries.forEach { order ->
                     com.android.purebilibili.core.ui.components.AppDropdownMenuItem(
                         text = { AppText(order.displayName) },
+                        leadingIcon = {
+                            AppIcon(
+                                imageVector = rememberPlatformIcon(resolveVideoSortOrderIcon(order)),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = AppContentColors.secondaryText(),
+                            )
+                        },
                         selected = order == currentOrder,
                         onClick = {
                             onSelectSortOrder(order)
@@ -4786,6 +4864,13 @@ private fun SpaceContributionVideoSummaryBar(
             }
         }
     }
+}
+
+private fun resolveVideoSortOrderIcon(order: VideoSortOrder): ImageVector = when (order) {
+    VideoSortOrder.PUBDATE -> Icons.Outlined.Schedule
+    VideoSortOrder.OLDEST_PUBDATE -> Icons.Outlined.History
+    VideoSortOrder.CLICK -> Icons.Outlined.PlayCircleOutline
+    VideoSortOrder.STOW -> Icons.Outlined.StarBorder
 }
 
 @Composable
@@ -5076,7 +5161,12 @@ private fun SpaceHomeVideoCard(
 
     Column(
         modifier = modifier
-            .videoCardSourceAnchor(sharedTransitionKey.orEmpty(), coverShape, landingStyle = NavigationReturnLandingStyle.VIDEO_CARD)
+            .videoCardSourceAnchor(
+                sharedTransitionKey.orEmpty(),
+                coverShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.STACKED,
+            )
             .border(width = 3.dp, color = locateHighlightColor, shape = coverShape)
             .then(nativeCardSnapshot.modifier)
             .clip(coverShape)
@@ -5311,7 +5401,12 @@ private fun SpaceAggregateMediaCard(
     Column(
         modifier = modifier
             .padding(horizontal = 8.dp)
-            .videoCardSourceAnchor(sharedTransitionKey.orEmpty(), coverShape, landingStyle = NavigationReturnLandingStyle.VIDEO_CARD)
+            .videoCardSourceAnchor(
+                sharedTransitionKey.orEmpty(),
+                coverShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.STACKED,
+            )
             .then(nativeCardSnapshot.modifier)
             .clip(coverShape)
             .onGloballyPositioned { coordinates ->
@@ -5695,7 +5790,12 @@ private fun SpaceArchiveListItemRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .videoCardSourceAnchor(sharedTransitionKey.orEmpty(), cardShellShape, landingStyle = NavigationReturnLandingStyle.VIDEO_CARD)
+            .videoCardSourceAnchor(
+                sharedTransitionKey.orEmpty(),
+                cardShellShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
+            )
             .then(nativeCardSnapshot.modifier)
             .clip(cardShellShape)
             .background(AppSurfaceTokens.cardContainer())
@@ -5937,16 +6037,24 @@ private fun dispatchSpaceArticleClick(
 @Composable
 private fun SpaceFavoriteFolderRow(
     folder: FavFolder,
-    onClick: () -> Unit,
+    ownerMid: Long,
+    ownerName: String,
+    onViewAllClick: (String, Long, Long, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val shape = AppShapes.container(ContainerLevel.Card)
+    val target = BiliPaiNavKey.SeasonSeriesDetail("favorite", folder.id, ownerMid, folder.title, ownerName)
+    val control = rememberSystemWindowNavigationControl(target, shape) {
+        onViewAllClick(target.type, target.id, target.mid, target.title, target.ownerName)
+    }
     AppSurface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = AppShapes.container(ContainerLevel.Card),
+            .padding(horizontal = 16.dp)
+            .then(control.modifier),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.26f),
-        onClick = onClick
+        onClick = control.onClick
     ) {
         Row(
             modifier = Modifier
@@ -6204,20 +6312,22 @@ private fun SpaceCollectionSummaryCard(
     subtitle: String,
     cover: String,
     total: Int?,
-    onClick: () -> Unit,
+    target: BiliPaiNavKey.SeasonSeriesDetail,
+    onViewAllClick: (String, Long, Long, String, String) -> Unit,
     modifier: Modifier = Modifier,
-    articleCollectionTarget: BiliPaiNavKey.ArticleCollection? = null,
 ) {
     val shape = AppShapes.container(ContainerLevel.Card)
-    val collection = articleCollectionTarget?.let { rememberSystemWindowNavigationControl(it, shape, onClick) }
+    val control = rememberSystemWindowNavigationControl(target, shape) {
+        onViewAllClick(target.type, target.id, target.mid, target.title, target.ownerName)
+    }
     AppSurface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .then(collection?.modifier ?: Modifier),
+            .then(control.modifier),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
-        onClick = collection?.onClick ?: onClick,
+        onClick = control.onClick,
     ) {
         Row(
             modifier = Modifier
@@ -6286,15 +6396,21 @@ private fun SpaceCollectionWithPreviewCard(
     cover: String,
     total: Int,
     previews: List<PreviewMedia>,
-    onClick: () -> Unit
+    target: BiliPaiNavKey.SeasonSeriesDetail,
+    onViewAllClick: (String, Long, Long, String, String) -> Unit,
 ) {
+    val shape = AppShapes.container(ContainerLevel.Card)
+    val control = rememberSystemWindowNavigationControl(target, shape) {
+        onViewAllClick(target.type, target.id, target.mid, target.title, target.ownerName)
+    }
     AppSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = AppShapes.container(ContainerLevel.Card),
+            .padding(horizontal = 16.dp)
+            .then(control.modifier),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
-        onClick = onClick
+        onClick = control.onClick
     ) {
         Column(
             modifier = Modifier

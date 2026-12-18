@@ -15,6 +15,7 @@ import com.android.purebilibili.feature.home.effectiveGridColumnCountCompact
 import com.android.purebilibili.feature.home.gridColumnPinchEnabled
 import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.rememberPlatformIcon
 
 import com.android.purebilibili.core.ui.components.AppFloatingToolbar
 import android.os.Build
@@ -77,6 +78,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -119,6 +121,8 @@ import com.android.purebilibili.core.ui.videoCardTitleMaxLines
 import com.android.purebilibili.core.ui.videoCardTitleOverflow
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.globalWallpaperAwareChromeColor
 import com.android.purebilibili.core.ui.globalWallpaperAwareBackground
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppWindowAction
@@ -172,9 +176,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Close
 import com.android.purebilibili.feature.personal.MealtimeGachaSheet
 import com.android.purebilibili.feature.personal.toMealtimeGachaCandidate
@@ -187,6 +194,7 @@ import com.android.purebilibili.R
 import androidx.compose.ui.res.stringResource
 import com.android.purebilibili.core.util.localizedString
 import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 // 辅助函数：格式化时长
 private fun formatDuration(seconds: Int): String {
@@ -205,6 +213,15 @@ private fun fixCoverUrl(url: String?): String {
 
 private const val WATCH_LATER_DELETE_MAX_ATTEMPTS = 3
 private const val WATCH_LATER_DELETE_RETRY_BASE_DELAY_MS = 850L
+
+private fun resolveWatchLaterSortIcon(order: WatchLaterSortOrder): ImageVector = when (order) {
+    WatchLaterSortOrder.FORWARD -> Icons.Outlined.Schedule
+    WatchLaterSortOrder.REVERSE -> Icons.Outlined.History
+    WatchLaterSortOrder.DURATION_ASC,
+    WatchLaterSortOrder.DURATION_DESC -> Icons.Outlined.Timer
+    WatchLaterSortOrder.PUBDATE_DESC -> Icons.Outlined.Schedule
+    WatchLaterSortOrder.VIEW_DESC -> Icons.Outlined.PlayCircleOutline
+}
 
 internal fun isRetryableWatchLaterDeleteError(code: Int, message: String): Boolean {
     if (code in setOf(-412, -352, -509, 22015, 34004)) return true
@@ -659,7 +676,7 @@ class WatchLaterViewModel(application: Application) : AndroidViewModel(applicati
         }
         val identity = accountRequests.identity
         accountRequests.launch {
-            val result = com.android.purebilibili.data.repository.ActionRepository.toggleWatchLater(
+            val result = com.android.purebilibili.data.repository.ActionRepository.updateOfficialWatchLater(
                 aid = item.id,
                 add = true,
             )
@@ -1422,6 +1439,8 @@ fun WatchLaterScreen(
     }
 
     AppScaffold(
+        topBarBlurHandledExternally = true,
+        topBarIconBackdropSource = watchLaterChromeSource,
         modifier = Modifier
             .nestedScroll(bottomBarScrollHideConnection)
             .nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -1436,13 +1455,12 @@ fun WatchLaterScreen(
                 backdrop = watchLaterChromeBackdrop,
                 enabled = progressiveChromeActive,
                 headerBlurActive = headerBlurActive,
-                surfaceColor = AppSurfaceTokens.groupedListContainer(),
+                wallpaperBackgroundFallback = LocalGlobalWallpaperBackdropVisible.current,
+                surfaceColor = globalWallpaperAwareChromeColor(AppSurfaceTokens.groupedListContainer()),
                 fadeEnabled = fadeActive,
                 extendBelowBounds = false,
                 modifier = Modifier.fillMaxWidth().then(
-                    if (progressiveChromeActive || fadeActive) {
-                        Modifier.background(Color.Transparent)
-                    } else if (headerBlurActive && hazeState != null) {
+                    if (headerBlurActive && hazeState != null) {
                         Modifier
                             .unifiedBlur(
                                 hazeState = hazeState,
@@ -1452,16 +1470,14 @@ fun WatchLaterScreen(
                                 AppSurfaceTokens.cardContainer()
                                     .copy(alpha = AppSurfaceTokens.FrostedScrimAlpha)
                             )
-                    } else {
-                        Modifier.background(AppSurfaceTokens.groupedListContainer())
-                    }
+                    } else Modifier
                 ),
             ) {
                 Column {
                 AppTopBar(
                     title = if (isBatchMode) stringResource(R.string.w13_wl_selected_fmt, selectedBvids.size) else stringResource(R.string.w13_wl_title),
                     navigationIcon = {
-                        AppIconButton(
+                        com.android.purebilibili.core.ui.transition.AppTopBarBackCapsule(
                             onClick = {
                                 if (isBatchMode) {
                                     isBatchMode = false
@@ -1469,13 +1485,12 @@ fun WatchLaterScreen(
                                 } else {
                                     onBack()
                                 }
-                            }
-                        ) {
-                            AppIcon(
-                                if (isBatchMode) Icons.Rounded.Close else rememberAppBackIcon(),
-                                contentDescription = stringResource(if (isBatchMode) R.string.w13_wl_exit_batch else R.string.w13_back),
-                            )
-                        }
+                            },
+                            contentDescription = stringResource(if (isBatchMode) R.string.w13_wl_exit_batch else R.string.w13_back),
+                            allowAutoLabel = !isBatchMode,
+                            icon = if (isBatchMode) Icons.Rounded.Close else rememberAppBackIcon(),
+                            isCloseIcon = isBatchMode,
+                        )
                     },
                     actions = {
                         if (state.items.isNotEmpty() && !isBatchMode) {
@@ -1494,6 +1509,7 @@ fun WatchLaterScreen(
                                     WatchLaterSortOrder.entries.map { order ->
                                         AppWindowAction(
                                             label = stringResource(order.labelRes),
+                                            icon = resolveWatchLaterSortIcon(order),
                                             selected = state.sortOrder == order,
                                             onClick = { viewModel.updateSortOrder(order) },
                                         )
@@ -1501,7 +1517,9 @@ fun WatchLaterScreen(
                                 ),
                             ) {
                                 AppIcon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Sort,
+                                    imageVector = rememberPlatformIcon(
+                                        resolveWatchLaterSortIcon(state.sortOrder)
+                                    ),
                                     contentDescription = stringResource(R.string.w13_wl_sort_cd_fmt, stringResource(state.sortOrder.labelRes)),
                                 )
                             }
@@ -1973,7 +1991,7 @@ fun WatchLaterScreen(
             title = { AppText(stringResource(R.string.w13_wl_batch_delete)) },
             text = { AppText(stringResource(R.string.w13_wl_batch_delete_confirm_fmt, selectedBvids.size)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         val aidList = state.items
                             .filter { it.bvid in selectedBvids }
@@ -1988,7 +2006,7 @@ fun WatchLaterScreen(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { showBatchDeleteConfirm = false }) {
+                AppDialogAction(onClick = { showBatchDeleteConfirm = false }) {
                     AppText(stringResource(R.string.w13_cancel))
                 }
             }
@@ -2017,7 +2035,7 @@ fun WatchLaterScreen(
                 }
             },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     enabled = selectedTransferFolderId != null && !state.isTransferLoading,
                     onClick = {
                         val aids = state.items
@@ -2035,7 +2053,7 @@ fun WatchLaterScreen(
                 ) { AppText(stringResource(R.string.w13_confirm)) }
             },
             dismissButton = {
-                AppTextButton(onClick = { pendingTransferCopy = null }) { AppText(stringResource(R.string.w13_cancel)) }
+                AppDialogAction(onClick = { pendingTransferCopy = null }) { AppText(stringResource(R.string.w13_cancel)) }
             },
         )
     }
@@ -2060,7 +2078,7 @@ fun WatchLaterScreen(
             },
             text = { AppText(resolveWatchLaterManagementConfirmText(action, affectedCount)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         viewModel.runManagementAction(action)
                         pendingManagementAction = null
@@ -2070,7 +2088,7 @@ fun WatchLaterScreen(
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { pendingManagementAction = null }) {
+                AppDialogAction(onClick = { pendingManagementAction = null }) {
                     AppText(stringResource(R.string.w13_cancel))
                 }
             }
@@ -2248,7 +2266,12 @@ private fun WatchLaterVideoCard(
         coverModifier = sourceBounds.coverModifier,
         selected = isSelected,
         modifier = modifier
-            .videoCardSourceAnchor(item.bvid, cardShellShape)
+            .videoCardSourceAnchor(
+                item.bvid,
+                cardShellShape,
+                landingStyle = com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = if (stacked) VideoCardSourceLayout.STACKED else VideoCardSourceLayout.SIDE_BY_SIDE,
+            )
             .then(sourceBounds.cardModifier),
         nativeSnapshotModifier = nativeCardSnapshot.modifier,
         coverOverlayModifier = nativeCardSnapshot.coverOverlayModifier,

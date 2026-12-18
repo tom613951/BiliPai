@@ -23,6 +23,11 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -31,10 +36,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MiniPlayerManagerLeakCleanupTest {
 
     @BeforeTest
     fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         mockkObject(PlaybackWidgetProvider.Companion)
         every { PlaybackWidgetProvider.requestUpdate(any()) } returns Unit
     }
@@ -42,6 +49,62 @@ class MiniPlayerManagerLeakCleanupTest {
     @AfterTest
     fun tearDown() {
         unmockkAll()
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun bufferingAndPipKeepConnectionsUntilPlaybackIsIdle() {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.registerReceiver(any(), any(), any(), any()) } returns null
+        val manager = newMiniPlayerManager(mockContext())
+        val player = mockk<ExoPlayer>(relaxed = true)
+        externalPlayerState(manager).value = player
+        try {
+            every { player.isPlaying } returns false
+            every { player.playWhenReady } returns true
+            every { player.playbackState } returns Player.STATE_BUFFERING
+            assertTrue(manager.needsPlaybackConnections())
+            every { player.playWhenReady } returns false
+            assertFalse(manager.needsPlaybackConnections())
+            manager.updatePlaybackRoutePipRequest(true)
+            assertTrue(manager.needsPlaybackConnections())
+            manager.updateSystemPipActive(true)
+            assertTrue(manager.needsPlaybackConnections())
+            manager.clearPlaybackRoutePipState()
+            assertFalse(manager.needsPlaybackConnections())
+        } finally {
+            externalPlayerState(manager).value = null
+            manager.release()
+        }
+    }
+
+    @Test
+    fun pausedPipRetainsItsVideoSurfaceUnderMemoryPressure() {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.registerReceiver(any(), any(), any(), any()) } returns null
+        mockkObject(BackgroundManager)
+        every { BackgroundManager.isInBackground } returns true
+        val manager = newMiniPlayerManager(mockContext())
+        val player = mockk<ExoPlayer>(relaxed = true)
+        every { player.playbackState } returns Player.STATE_READY
+        every { player.playWhenReady } returns false
+        externalPlayerState(manager).value = player
+        @Suppress("UNCHECKED_CAST")
+        val active = MiniPlayerManager::class.java.getDeclaredField("isActive\$delegate")
+            .apply { isAccessible = true }.get(manager) as MutableState<Boolean>
+        active.value = true
+        try {
+            manager.updatePlaybackRoutePipRequest(true)
+            manager.onEnterBackground()
+            manager.updateSystemPipActive(true)
+            manager.onMemoryPressureTrim(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE, true)
+            verify(exactly = 0) { player.clearVideoSurface() }
+            verify(exactly = 0) { player.stop() }
+        } finally {
+            manager.clearPlaybackRoutePipState()
+            externalPlayerState(manager).value = null
+            manager.release()
+        }
     }
 
     @Test
@@ -255,6 +318,54 @@ class MiniPlayerManagerLeakCleanupTest {
             manager.release()
             AudioNowPlayingSession.dismiss()
             AudioNowPlayingSession.publishBarOverlayVisible(false)
+        }
+    }
+
+    @Test
+    fun `navigation exit offloads widget update and notification stop IPC off caller thread`() {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.registerReceiver(any(), any(), any(), any()) } returns null
+        mockkObject(SettingsManager)
+        every { SettingsManager.getMiniPlayerModeSync(any()) } returns SettingsManager.MiniPlayerMode.OFF
+        every { SettingsManager.getStopPlaybackOnExitSync(any()) } returns true
+
+        val callerThread = Thread.currentThread()
+        val ipcThreads = java.util.Collections.synchronizedList(mutableListOf<Thread>())
+        val latch = java.util.concurrent.CountDownLatch(3)
+
+        val context = mockk<Context>(relaxed = true)
+        val notificationManager = mockk<NotificationManager>(relaxed = true)
+        every { context.getSystemService(Context.NOTIFICATION_SERVICE) } returns notificationManager
+        every { notificationManager.cancel(any()) } answers {
+            ipcThreads += Thread.currentThread()
+            latch.countDown()
+        }
+        every { context.startService(any()) } answers {
+            ipcThreads += Thread.currentThread()
+            latch.countDown()
+            ComponentName("com.android.purebilibili", "PlaybackService")
+        }
+        every { PlaybackWidgetProvider.requestUpdate(any()) } answers {
+            ipcThreads += Thread.currentThread()
+            latch.countDown()
+        }
+
+        val manager = newMiniPlayerManager(context)
+        val mediaSession = mockk<MediaSession>(relaxed = true)
+        manager.mediaSession = mediaSession
+        @Suppress("UNCHECKED_CAST")
+        val activeState = MiniPlayerManager::class.java.getDeclaredField("isActive\$delegate")
+            .apply { isAccessible = true }.get(manager) as MutableState<Boolean>
+        activeState.value = true
+
+        try {
+            manager.markLeavingByNavigation(forceStop = true)
+
+            verify(exactly = 1) { mediaSession.release() }
+            assertTrue(latch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(ipcThreads.size == 3 && ipcThreads.none { it === callerThread })
+        } finally {
+            manager.release()
         }
     }
 

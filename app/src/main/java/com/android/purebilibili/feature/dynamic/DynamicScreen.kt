@@ -9,6 +9,8 @@ import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.core.ui.common.verticalPriorityHorizontalPagerSwipe
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
+import com.android.purebilibili.core.ui.components.asyncStaggeredItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
 
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -108,7 +110,6 @@ import com.android.purebilibili.core.ui.LocalBottomBarVisible
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.motion.AppMotionTokens
 import com.android.purebilibili.core.ui.LoadingAnimation
-import com.android.purebilibili.core.ui.globalWallpaperAwareBackground
 import com.android.purebilibili.core.ui.rememberBackToTopButtonEnabled
 import com.android.purebilibili.core.ui.rememberAppDynamicIcon
 import com.android.purebilibili.core.store.SettingsManager
@@ -334,15 +335,7 @@ fun DynamicScreen(
     )
     var selectedFollowGroupTagId by remember(selfUid) { mutableStateOf<Long?>(null) }
     val feedFilterState = remember(selectedFollowGroupTagId, persistedFeedTypeFilters) {
-        DynamicFeedFilterState(
-            selectedFollowGroupTagId = selectedFollowGroupTagId,
-            hideForward = persistedFeedTypeFilters.hideForward,
-            hideLottery = persistedFeedTypeFilters.hideLottery,
-            hideGoods = persistedFeedTypeFilters.hideGoods,
-            hideReserve = persistedFeedTypeFilters.hideReserve,
-            hideArticle = persistedFeedTypeFilters.hideArticle,
-            hideLiveRcmd = persistedFeedTypeFilters.hideLiveRcmd,
-        )
+        persistedFeedTypeFilters.toFilterState(selectedFollowGroupTagId)
     }
     var followGroups by remember(selfUid) { mutableStateOf<List<com.android.purebilibili.data.model.response.RelationTagItem>>(emptyList()) }
     var followGroupMembersCache by remember(selfUid) { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
@@ -390,14 +383,7 @@ fun DynamicScreen(
         dynamicMenuScope.launch {
             com.android.purebilibili.core.store.home.DynamicSettingsStore.setFeedTypeFilters(
                 context = context,
-                filters = com.android.purebilibili.core.store.home.DynamicFeedTypeFilterPreferences(
-                    hideForward = next.hideForward,
-                    hideLottery = next.hideLottery,
-                    hideGoods = next.hideGoods,
-                    hideReserve = next.hideReserve,
-                    hideArticle = next.hideArticle,
-                    hideLiveRcmd = next.hideLiveRcmd,
-                ),
+                filters = next.toPreferences(),
             )
         }
     }
@@ -618,9 +604,24 @@ fun DynamicScreen(
         }
     }
 
-    LaunchedEffect(viewModel, isCurrentPage) {
-        viewModel.setPageActive(isCurrentPage)
-        if (!isCurrentPage) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isHostStarted by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { source, _ ->
+            isHostStarted = source.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val isPageEffectivelyActive = isCurrentPage && isHostStarted
+
+    LaunchedEffect(viewModel, isPageEffectivelyActive) {
+        viewModel.setPageActive(isPageEffectivelyActive)
+        if (!isPageEffectivelyActive) {
             pendingAuthorSearchOpen = false
             authorSearchAwaitingContent = false
             authorSearchOpenAttempt = 0
@@ -914,6 +915,15 @@ fun DynamicScreen(
             scrollDynamicFeedToTop(request)
         }
     }
+    val latestDisplayedLogicalTab by rememberUpdatedState(displayedLogicalTab)
+    LaunchedEffect(viewModel, isPageEffectivelyActive) {
+        if (!isPageEffectivelyActive) return@LaunchedEffect
+        viewModel.returnAutoRefreshEvents.collectLatest { targetTab ->
+            if (targetTab == latestDisplayedLogicalTab) {
+                scrollDynamicFeedToTop(DynamicScrollRequest.SCROLL_TO_TOP_AND_REFRESH)
+            }
+        }
+    }
 
     // 瀑布流 lane 会切换首个可见 item，index 不适合判断方向；改用 nested-scroll 增量。
     val globalFeedScrollInProgress = LocalHomeFeedScrollInProgress.current
@@ -1013,7 +1023,7 @@ fun DynamicScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .globalWallpaperAwareBackground()
+                    .dynamicPageBackground()
             ) {
                  // 移除光晕 Canvas，保持纯净背景
             }
@@ -1132,7 +1142,7 @@ fun DynamicScreen(
                                             Modifier
                                         }
                                     )
-                                    .globalWallpaperAwareBackground(AppSurfaceTokens.background())
+                                    .dynamicFeedBackground()
                             ) {
                             HorizontalPager(
                                 state = pagerState,
@@ -1370,7 +1380,7 @@ fun DynamicScreen(
                                         Modifier
                                     }
                                 )
-                                .globalWallpaperAwareBackground(AppSurfaceTokens.background())
+                                .dynamicFeedBackground()
                         ) {
                         HorizontalPager(
                             state = pagerState,
@@ -1946,6 +1956,7 @@ internal fun DynamicList(
             visibleKeyCache.keys(listState.layoutInfo.visibleItemsInfo) { it.key }
         }
     }
+    val wallpaperCardColor = rememberDynamicWallpaperColor()
     val dynamicCard: @Composable (com.android.purebilibili.data.model.response.DynamicItem) -> Unit = { item ->
         val itemKey = "dynamic_${dynamicFeedItemKey(item)}"
         val inViewport by remember(visibleKeys, itemKey) {
@@ -1994,6 +2005,7 @@ internal fun DynamicList(
             presentation = DynamicCardPresentation(
                 isLiked = likedDynamics.contains(item.id_str),
                 likeOverride = likeOverrides[item.id_str],
+                wallpaperColor = wallpaperCardColor,
             ),
         )
         }
@@ -2008,6 +2020,11 @@ internal fun DynamicList(
     }
     // 骨架使用固定色，作者分类跨页查找时沿用同一批占位。
     val skeletonBlockColor = rememberStaticSkeletonBlockColor()
+    val listMotionPhase = rememberAsyncListMotionPhase(
+        scopeKey = logicalTab to selectedUserId,
+        showSkeleton = showSkeleton,
+        contentAvailable = filteredItems.isNotEmpty(),
+    )
 
     val dynamicHorizontalArrangement = Arrangement.spacedBy(resolveDynamicTimelineHorizontalSpacing())
 
@@ -2062,12 +2079,11 @@ internal fun DynamicList(
                 contentType = { "dynamic_skeleton" }
             ) { index ->
                 val dynLoadingUserDesc = stringResource(R.string.sm_dyn_loading_user_desc)
+                val skeletonMotion = asyncStaggeredItemMotion(listMotionPhase)
                 com.android.purebilibili.feature.dynamic.components.DynamicFeedSkeletonCard(
-                    modifier = when {
-                        !isSelectedUserTabActive -> Modifier.animateItem()
-                        index == 0 -> Modifier.semantics { contentDescription = dynLoadingUserDesc }
-                        else -> Modifier
-                    },
+                    modifier = if (isSelectedUserTabActive && index == 0) {
+                        skeletonMotion.semantics { contentDescription = dynLoadingUserDesc }
+                    } else skeletonMotion,
                     blockColor = skeletonBlockColor,
                 )
             }
@@ -2100,7 +2116,7 @@ internal fun DynamicList(
                 key = { index -> dynamicGridKeys[index] },
                 contentType = { index -> "dynamic_card_${filteredItems[index].type}" }
             ) { index ->
-                Box(modifier = Modifier.animateItem()) {
+                Box(modifier = asyncStaggeredItemMotion(listMotionPhase)) {
                     dynamicCard(filteredItems[index])
                 }
             }
@@ -2121,7 +2137,7 @@ internal fun DynamicList(
                     "dynamic_card_${filteredItems[oldContentDividerIndex + offset].type}"
                 }
             ) { offset ->
-                Box(modifier = Modifier.animateItem()) {
+                Box(modifier = asyncStaggeredItemMotion(listMotionPhase)) {
                     dynamicCard(filteredItems[oldContentDividerIndex + offset])
                 }
             }
@@ -2131,7 +2147,7 @@ internal fun DynamicList(
                 key = { index -> dynamicGridKeys[index] },
                 contentType = { index -> "dynamic_card_${filteredItems[index].type}" }
             ) { index ->
-                Box(modifier = Modifier.animateItem()) {
+                Box(modifier = asyncStaggeredItemMotion(listMotionPhase)) {
                     dynamicCard(filteredItems[index])
                 }
             }

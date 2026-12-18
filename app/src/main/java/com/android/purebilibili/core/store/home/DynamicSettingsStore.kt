@@ -17,6 +17,12 @@ internal val dynamicUpListVisiblePreferencesKey = booleanPreferencesKey("dynamic
 
 internal val dynamicUpListSortModePreferencesKey = intPreferencesKey("dynamic_up_list_sort_mode")
 
+internal val dynamicUpUpdateRedDotVisiblePreferencesKey =
+    booleanPreferencesKey("dynamic_up_update_red_dot_visible")
+
+internal val dynamicReturnAutoRefreshMinutesPreferencesKey =
+    intPreferencesKey("dynamic_return_auto_refresh_minutes")
+
 enum class DynamicUpListSortMode(
     val value: Int,
     val label: String,
@@ -44,9 +50,15 @@ data class DynamicFeedTypeFilterPreferences(
     val hideReserve: Boolean = false,
     val hideArticle: Boolean = false,
     val hideLiveRcmd: Boolean = false,
+    val hideChargingExclusive: Boolean = false,
 )
 
 object DynamicSettingsStore {
+
+    const val DEFAULT_RETURN_AUTO_REFRESH_MINUTES = 5
+    val RETURN_AUTO_REFRESH_MINUTE_OPTIONS = listOf(0, 3, 5, 10, 30)
+
+    private val returnAutoRefreshMinuteValues = RETURN_AUTO_REFRESH_MINUTE_OPTIONS.toSet()
 
     private val sidebarLiveUsersVisibleKey = booleanPreferencesKey("dynamic_sidebar_live_users_visible")
     private val filterHideForwardKey = booleanPreferencesKey("dynamic_filter_hide_forward")
@@ -55,6 +67,7 @@ object DynamicSettingsStore {
     private val filterHideReserveKey = booleanPreferencesKey("dynamic_filter_hide_reserve")
     private val filterHideArticleKey = booleanPreferencesKey("dynamic_filter_hide_article")
     private val filterHideLiveRcmdKey = booleanPreferencesKey("dynamic_filter_hide_live_rcmd")
+    private val filterHideChargingExclusiveKey = booleanPreferencesKey("dynamic_filter_hide_charging_exclusive")
 
     fun observeSidebarLiveUsersVisible(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
@@ -83,6 +96,47 @@ object DynamicSettingsStore {
         context.settingsDataStore.edit { it[dynamicUpListSortModePreferencesKey] = mode.value }
     }
 
+    internal fun resolveUpUpdateRedDotVisible(preferences: Preferences): Boolean =
+        preferences[dynamicUpUpdateRedDotVisiblePreferencesKey] ?: true
+
+    fun observeUpUpdateRedDotVisible(context: Context): Flow<Boolean> =
+        context.settingsDataStore.data
+            .map(::resolveUpUpdateRedDotVisible)
+            .distinctUntilChanged()
+
+    suspend fun setUpUpdateRedDotVisible(context: Context, visible: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[dynamicUpUpdateRedDotVisiblePreferencesKey] = visible
+        }
+    }
+
+    fun normalizeReturnAutoRefreshMinutes(value: Int): Int =
+        value.takeIf { it in returnAutoRefreshMinuteValues } ?: DEFAULT_RETURN_AUTO_REFRESH_MINUTES
+
+    fun formatReturnAutoRefreshMinutesLabel(minutes: Int): String = when (
+        val normalized = normalizeReturnAutoRefreshMinutes(minutes)
+    ) {
+        0 -> "关闭"
+        else -> "$normalized 分钟"
+    }
+
+    fun observeReturnAutoRefreshMinutes(context: Context): Flow<Int> =
+        context.settingsDataStore.data
+            .map { prefs ->
+                normalizeReturnAutoRefreshMinutes(
+                    prefs[dynamicReturnAutoRefreshMinutesPreferencesKey]
+                        ?: DEFAULT_RETURN_AUTO_REFRESH_MINUTES
+                )
+            }
+            .distinctUntilChanged()
+
+    suspend fun setReturnAutoRefreshMinutes(context: Context, minutes: Int) {
+        context.settingsDataStore.edit {
+            it[dynamicReturnAutoRefreshMinutesPreferencesKey] =
+                normalizeReturnAutoRefreshMinutes(minutes)
+        }
+    }
+
     internal fun resolveCommentPreviewVisible(preferences: Preferences): Boolean =
         preferences[dynamicCommentPreviewVisiblePreferencesKey] ?: false
 
@@ -107,6 +161,7 @@ object DynamicSettingsStore {
                     hideReserve = prefs[filterHideReserveKey] ?: false,
                     hideArticle = prefs[filterHideArticleKey] ?: false,
                     hideLiveRcmd = prefs[filterHideLiveRcmdKey] ?: false,
+                    hideChargingExclusive = prefs[filterHideChargingExclusiveKey] ?: false,
                 )
             }
             .distinctUntilChanged()
@@ -119,6 +174,7 @@ object DynamicSettingsStore {
             prefs[filterHideReserveKey] = filters.hideReserve
             prefs[filterHideArticleKey] = filters.hideArticle
             prefs[filterHideLiveRcmdKey] = filters.hideLiveRcmd
+            prefs[filterHideChargingExclusiveKey] = filters.hideChargingExclusive
         }
     }
 }
